@@ -141,6 +141,13 @@ func TestOptionsMaxPayload(t *testing.T) {
 			opened, err := f.dial(t, "", nil)
 			require.NoError(t, err)
 			openedConn := f.accept(t)
+			writePacket(t, opened, packet.MESSAGE, strings.Repeat("a", tc.message-1))
+			_, r, err := openedConn.NextReader()
+			require.NoError(t, err)
+			data, err := io.ReadAll(r)
+			require.NoError(t, err)
+			require.NoError(t, r.Close())
+			require.Len(t, data, tc.message-1, "a message of exactly the limit is delivered")
 			go func() { _ = readAll(openedConn) }()
 			requireTooBig(t, opened, tc.message+1)
 

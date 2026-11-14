@@ -137,9 +137,20 @@ func TestDialHandshakeTimeoutPerTransport(t *testing.T) {
 	t.Cleanup(func() { close(held) })
 
 	d := &Dialer{Transports: []transport.Transport{polling.Default, websocket.Default}, HandshakeTimeout: 200 * time.Millisecond}
-	cl, err := d.Dial(ts.URL, nil)
-	require.NoError(t, err)
-	require.NoError(t, cl.Close())
+	errs := make(chan error, 1)
+	go func() {
+		cl, err := d.Dial(ts.URL, nil)
+		if err == nil {
+			err = cl.Close()
+		}
+		errs <- err
+	}()
+	select {
+	case err := <-errs:
+		require.NoError(t, err)
+	case <-time.After(5 * time.Second):
+		t.Fatal("the websocket attempt is not bounded") // the cleanup releases it
+	}
 }
 
 // recordingConn is a connection that records the non-zero deadlines set through
@@ -219,3 +230,4 @@ func TestDialHandshakeDeadline(t *testing.T) {
 		require.True(t, r.set[1].IsZero(), "the deadline is cleared after OPEN")
 	}
 }
+

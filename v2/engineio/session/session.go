@@ -54,7 +54,7 @@ type Session struct {
 	upgradeTimeout  time.Duration // bounds the probe and UPGRADE of the reserved upgrade
 
 	cause    atomic.Pointer[closeCause] // the first close cause observed
-	deadline atomic.Int64               // UnixNano of the deadline setDeadline set on conn
+	deadline atomic.Int64               // UnixNano of the read deadline setDeadline set on conn
 }
 
 // The reasons of the "engineio: session close" record.
@@ -172,12 +172,21 @@ func (s *Session) observe(reason string, err error) {
 	s.cause.CompareAndSwap(nil, &closeCause{reason, err})
 }
 
-// fail observes a non-nil err of a transport read or write as "ping timeout" once the
+// fail observes a non-nil err of a transport read as "ping timeout" once the read
 // deadline of setDeadline has passed, as "transport error" before, and returns it.
 func (s *Session) fail(err error) error {
 	if err != nil && time.Now().UnixNano() >= s.deadline.Load() {
 		s.observe(reasonPingTimeout, nil)
 	} else if err != nil {
+		s.observe(reasonTransportError, err)
+	}
+	return err
+}
+
+// failWrite observes a non-nil err of a transport write as "transport error", which an
+// expired WriteTimeout of the transport is, and returns it.
+func (s *Session) failWrite(err error) error {
+	if err != nil {
 		s.observe(reasonTransportError, err)
 	}
 	return err
@@ -206,10 +215,10 @@ type frameWriter struct {
 
 func (w frameWriter) Write(p []byte) (int, error) {
 	n, err := w.WriteCloser.Write(p)
-	return n, w.s.fail(err)
+	return n, w.s.failWrite(err)
 }
 
-func (w frameWriter) Close() error { return w.s.fail(w.WriteCloser.Close()) }
+func (w frameWriter) Close() error { return w.s.failWrite(w.WriteCloser.Close()) }
 
 // NextReader returns the next MESSAGE of the session. When finished reading, the
 // caller MUST Close the ReadCloser to unlock the connection's FrameReader.
@@ -320,7 +329,7 @@ func (s *Session) RemoteHeader() http.Header {
 // connection's FrameWriter.
 func (s *Session) NextWriter(typ frame.Type) (io.WriteCloser, error) {
 	w, err := s.nextWriter(typ, packet.MESSAGE)
-	if s.fail(err) != nil {
+	if s.failWrite(err) != nil {
 		return nil, err
 	}
 	return frameWriter{w, s}, nil
@@ -381,7 +390,7 @@ func (s *Session) InitSession() error {
 // ping sends a PING and arms the timer that closes the session unless a PONG
 // answers within PingTimeout. It runs when pingTimer fires. The timer is armed
 // before the write, so a write that blocks, as on a polling session whose client
-// stopped polling, ends with the session. The transport deadline is moved before
+// stopped polling, ends with the session. The read deadline is moved before
 // the write too: measured from the previous PONG alone, it would expire before this
 // PING's timeout whenever pingTimer fired late, and cut off a PONG that is in time.
 func (s *Session) ping() {
@@ -414,7 +423,7 @@ func (s *Session) ping() {
 		err = w.Close()
 	}
 	// A failed PING ends the session; its close record carries the failure.
-	if s.fail(err) != nil {
+	if s.failWrite(err) != nil {
 		if closeErr := s.Close(); closeErr != nil {
 			s.logger().Debug("engineio: session close failed", "err", closeErr)
 		}
@@ -422,7 +431,7 @@ func (s *Session) ping() {
 }
 
 // onPong stops the ping timeout, schedules the next PING PingInterval from now, as
-// the Node server does, and extends the transport deadlines.
+// the Node server does, and extends the read deadline.
 func (s *Session) onPong() error {
 	s.upgradeLocker.Lock()
 	if !s.closed && s.pingTimer != nil {
@@ -496,13 +505,13 @@ func (s *Session) nextWriter(ft frame.Type, pt packet.Type) (io.WriteCloser, err
 	}
 }
 
-// setDeadline sets the read and write deadlines of the connection to PingInterval
-// plus PingTimeout from now. It runs when the session is created, when a PING is
-// sent, after each PONG and after an upgrade, so the deadline expires no earlier
-// than PingInterval after the ping timeout of the outstanding PING, however late
-// pingTimer fired. The deadline is a backstop for transport operations the ping
-// timeout cannot interrupt, such as the body read of a polling POST or a blocked
-// write.
+// setDeadline sets the read deadline of the connection to PingInterval plus
+// PingTimeout from now. It runs when the session is created, when a PING is sent,
+// after each PONG and after an upgrade, so the deadline expires no earlier than
+// PingInterval after the ping timeout of the outstanding PING, however late pingTimer
+// fired. The deadline is a backstop for reads the ping timeout cannot interrupt, such
+// as the body read of a polling POST. Writes are bounded by the transport's
+// WriteTimeout, which a write deadline set here would replace.
 func (s *Session) setDeadline() error {
 	s.upgradeLocker.RLock()
 	defer s.upgradeLocker.RUnlock()
@@ -510,12 +519,7 @@ func (s *Session) setDeadline() error {
 	deadline := time.Now().Add(s.params.PingInterval + s.params.PingTimeout)
 	s.deadline.Store(deadline.UnixNano())
 
-	err := s.conn.SetReadDeadline(deadline)
-	if err != nil {
-		return err
-	}
-
-	return s.conn.SetWriteDeadline(deadline)
+	return s.conn.SetReadDeadline(deadline)
 }
 
 func (s *Session) upgrading(t string, conn transport.Conn) {
@@ -647,7 +651,7 @@ func (s *Session) upgrading(t string, conn transport.Conn) {
 		return
 	}
 
-	if err := s.setDeadline(); err != nil { // the deadlines now apply to conn
+	if err := s.setDeadline(); err != nil { // the read deadline now applies to conn
 		s.observe(reasonTransportError, err)
 		_ = s.Close()
 	}

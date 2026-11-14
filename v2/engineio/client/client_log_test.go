@@ -165,16 +165,18 @@ func (c *brokenConn) NextWriter(_ frame.Type, pt packet.Type) (io.WriteCloser, e
 func (c *brokenConn) Close() error { c.close++; return nil }
 
 // deadlineRecorder is a transport and its own connection: it answers with OPEN and records
-// the read deadlines Dial sets. Dial calls no method of the nil embedded interfaces.
+// the read deadlines Dial sets, failing each with err. Dial calls no method of the nil
+// embedded interfaces.
 type deadlineRecorder struct {
 	transport.Transport
 	transport.Conn
 	set []time.Time
+	err error
 }
 
 func (r *deadlineRecorder) Name() string                                       { return "recorder" }
 func (r *deadlineRecorder) Dial(*url.URL, http.Header) (transport.Conn, error) { return r, nil }
-func (r *deadlineRecorder) SetReadDeadline(d time.Time) error                  { r.set = append(r.set, d); return nil }
+func (r *deadlineRecorder) SetReadDeadline(d time.Time) error                  { r.set = append(r.set, d); return r.err }
 func (r *deadlineRecorder) Close() error                                       { return nil }
 
 func (r *deadlineRecorder) NextReader() (frame.Type, packet.Type, io.ReadCloser, error) {

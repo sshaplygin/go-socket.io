@@ -1,6 +1,7 @@
 package client
 
 import (
+	"errors"
 	"io"
 	"net"
 	"net/http"
@@ -231,3 +232,17 @@ func TestDialHandshakeDeadline(t *testing.T) {
 	}
 }
 
+// TestDialReadDeadlineFailure: an attempt fails when its connection cannot set the read
+// deadline of the OPEN wait; a negative HandshakeTimeout sets none, and Dial succeeds.
+func TestDialReadDeadlineFailure(t *testing.T) {
+	errDeadline := errors.New("no read deadline")
+	for _, timeout := range []time.Duration{0, time.Minute, -1} {
+		r := &deadlineRecorder{err: errDeadline}
+		_, err := (&Dialer{Transports: []transport.Transport{r}, HandshakeTimeout: timeout}).Dial("http://x", nil)
+		if timeout < 0 {
+			require.NoError(t, err)
+		} else {
+			require.ErrorIs(t, err, errDeadline, "HandshakeTimeout %v", timeout)
+		}
+	}
+}

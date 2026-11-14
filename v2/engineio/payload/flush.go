@@ -2,6 +2,7 @@ package payload
 
 import (
 	"bytes"
+	"fmt"
 	"io"
 	"sync"
 	"sync/atomic"
@@ -144,7 +145,7 @@ func (p *Payload) submit(f *flush, pkt Packet) error {
 // If Close called when Flushout, it return io.EOF.
 // If Pause called when Flushout, it flushs out a NOOP message and return nil.
 // If NextWriter has timeout, it returns ErrTimeout.
-// If write error while FlushOut, it returns write error.
+// If write error while FlushOut, it returns write error and closes the payload.
 func (p *Payload) FlushOut(w io.Writer) error {
 	select {
 	case <-p.close:
@@ -186,10 +187,14 @@ func (p *Payload) FlushOut(w io.Writer) error {
 		}
 		_, err = w.Write(body)
 		if err != nil {
-			err = p.Store("write", err)
+			// Not retried: a net.Error, such as an expired deadline, reports Temporary.
+			err = p.Store("write", fmt.Errorf("%w", err))
 		}
 		for _, item := range items {
 			item.done <- err
+		}
+		if err != nil {
+			_ = p.Close() // the batch is lost: wake the writers and the reader with err
 		}
 		return err
 	}

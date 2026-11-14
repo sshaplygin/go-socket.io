@@ -1,0 +1,165 @@
+package websocket
+
+import (
+	"bufio"
+	"net"
+	"net/http"
+	"net/http/httptest"
+	"os"
+	"testing"
+	"time"
+
+	"github.com/gobwas/ws"
+	"github.com/stretchr/testify/require"
+
+	"github.com/sshaplygin/go-socket.io/v2/engineio/frame"
+	"github.com/sshaplygin/go-socket.io/v2/engineio/packet"
+	"github.com/sshaplygin/go-socket.io/v2/engineio/transport"
+)
+
+// writeDeadlines is a connection that records the non-zero write deadlines set on it.
+type writeDeadlines struct {
+	net.Conn
+	set []time.Time
+}
+
+func (c *writeDeadlines) SetWriteDeadline(t time.Time) error {
+	if !t.IsZero() {
+		c.set = append(c.set, t)
+	}
+	return c.Conn.SetWriteDeadline(t)
+}
+
+// pipeHijacker is a ResponseWriter whose Hijack returns one end of a net.Pipe that the
+// test does not read, so writing the 101 response blocks.
+type pipeHijacker struct {
+	*httptest.ResponseRecorder
+	conn net.Conn
+}
+
+func (h pipeHijacker) Hijack() (net.Conn, *bufio.ReadWriter, error) {
+	return h.conn, bufio.NewReadWriter(bufio.NewReader(h.conn), bufio.NewWriter(h.conn)), nil
+}
+
+// TestAcceptWriteTimeout: WriteTimeout bounds the write of the 101 response; a negative
+// value leaves it unbounded and arms no write deadline.
+func TestAcceptWriteTimeout(t *testing.T) {
+	const timeout = 100 * time.Millisecond
+	accept := func(d time.Duration) (<-chan error, net.Conn, *writeDeadlines) {
+		pipe, peer := net.Pipe()
+		server := &writeDeadlines{Conn: pipe}
+		t.Cleanup(func() { _ = server.Close(); _ = peer.Close() })
+		r := httptest.NewRequest(http.MethodGet, "/", nil)
+		r.Header.Set("Upgrade", "websocket")
+		r.Header.Set("Connection", "Upgrade")
+		r.Header.Set("Sec-WebSocket-Version", "13")
+		r.Header.Set("Sec-WebSocket-Key", "dGhlIHNhbXBsZSBub25jZQ==")
+		errs := make(chan error, 1)
+		go func() {
+			_, err := (&Transport{WriteTimeout: d}).Accept(pipeHijacker{httptest.NewRecorder(), server}, r)
+			errs <- err
+		}()
+		return errs, peer, server
+	}
+
+	start := time.Now()
+	errs, _, _ := accept(timeout)
+	select {
+	case err := <-errs:
+		require.ErrorIs(t, err, os.ErrDeadlineExceeded)
+		require.Less(t, time.Since(start), timeout+2*time.Second)
+	case <-time.After(5 * time.Second):
+		t.Fatal("the 101 write is not bounded")
+	}
+
+	errs, peer, server := accept(-1)
+	select {
+	case err := <-errs:
+		t.Fatalf("Accept returned %v with WriteTimeout disabled", err)
+	case <-time.After(3 * timeout):
+	}
+	_ = peer.Close()
+	require.Error(t, <-errs)
+	require.Empty(t, server.set, "a negative WriteTimeout armed a write deadline")
+}
+
+// writeUntilError writes messages of 512 KiB to c until one fails, at most 64 MiB, and
+// returns that error and how long the failed write took.
+func writeUntilError(t *testing.T, c transport.Conn) (time.Duration, error) {
+	t.Helper()
+	data := make([]byte, 512<<10)
+	for i := 0; i < 128; i++ {
+		start := time.Now()
+		w, err := c.NextWriter(frame.Binary, packet.MESSAGE)
+		require.NoError(t, err)
+		_, err = w.Write(data)
+		require.NoError(t, err)
+		if err := w.Close(); err != nil {
+			return time.Since(start), err
+		}
+	}
+	t.Fatal("no write failed")
+	return 0, nil
+}
+
+// TestMessageWriteTimeout: a peer that stops reading fails a message write within
+// WriteTimeout, on the client side as on the server side.
+func TestMessageWriteTimeout(t *testing.T) {
+	const timeout = 200 * time.Millisecond
+	for _, side := range []string{"client", "server"} {
+		t.Run(side, func(t *testing.T) {
+			c, peer := connPair(t, &Transport{WriteTimeout: timeout}) // the peer never reads
+			if side == "server" {
+				c = peer
+			}
+			took, err := writeUntilError(t, c)
+			require.ErrorIs(t, err, os.ErrDeadlineExceeded)
+			require.GreaterOrEqual(t, took, timeout)
+			require.Less(t, took, timeout+2*time.Second)
+		})
+	}
+}
+
+// TestMessageWriteDeadlines: the deadline armed for a message is cleared after the write,
+// so a control frame answered after a longer pause is still written; and an earlier
+// deadline set through SetWriteDeadline applies to message writes.
+func TestMessageWriteDeadlines(t *testing.T) {
+	const timeout = 50 * time.Millisecond
+	t.Run("cleared", func(t *testing.T) {
+		client, server := connPair(t, &Transport{WriteTimeout: timeout})
+		sendPacket(t, client, frame.String, packet.MESSAGE, []byte("x"))
+		readPacket(t, server)
+		time.Sleep(3 * timeout)
+		go func() { _, _, _, _ = client.NextReader() }() // answers the ping below
+		raw := server.(*conn).mc.raw
+		require.NoError(t, ws.WriteFrame(raw, ws.NewPingFrame([]byte("p"))))
+		require.NoError(t, raw.SetReadDeadline(time.Now().Add(5*time.Second)))
+		f, err := ws.ReadFrame(raw)
+		require.NoError(t, err)
+		require.Equal(t, ws.OpPong, f.Header.OpCode)
+	})
+	t.Run("earlier deadline", func(t *testing.T) {
+		client, _ := connPair(t, &Transport{})
+		start := time.Now()
+		require.NoError(t, client.SetWriteDeadline(start.Add(timeout)))
+		_, err := writeUntilError(t, client)
+		require.ErrorIs(t, err, os.ErrDeadlineExceeded)
+		require.Less(t, time.Since(start), 2*time.Second)
+	})
+}
+
+// TestStalledMessageHitsReadDeadline: a message whose frame stops arriving midway fails
+// the read at the read deadline, as a polling POST body does.
+func TestStalledMessageHitsReadDeadline(t *testing.T) {
+	client, server := connPair(t, &Transport{})
+	require.NoError(t, server.SetReadDeadline(time.Now().Add(100*time.Millisecond)))
+	raw := client.(*conn).mc.raw
+	h := ws.Header{Fin: true, OpCode: ws.OpBinary, Length: 10, Masked: true, Mask: ws.NewMask()}
+	require.NoError(t, ws.WriteHeader(raw, h))
+	_, err := raw.Write([]byte("4ab"))
+	require.NoError(t, err)
+	start := time.Now()
+	_, _, _, err = server.NextReader()
+	require.ErrorIs(t, err, os.ErrDeadlineExceeded)
+	require.Less(t, time.Since(start), 2*time.Second)
+}

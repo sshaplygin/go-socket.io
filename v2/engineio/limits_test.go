@@ -3,6 +3,7 @@ package engineio_test
 import (
 	"bytes"
 	"io"
+	"net"
 	"net/http"
 	"strings"
 	"testing"
@@ -13,6 +14,7 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"github.com/sshaplygin/go-socket.io/v2/engineio"
+	"github.com/sshaplygin/go-socket.io/v2/engineio/frame"
 	"github.com/sshaplygin/go-socket.io/v2/engineio/packet"
 	"github.com/sshaplygin/go-socket.io/v2/engineio/transport"
 	"github.com/sshaplygin/go-socket.io/v2/engineio/transport/polling"
@@ -162,14 +164,138 @@ func TestOptionsMaxPayload(t *testing.T) {
 	}
 }
 
-// TestMaxPayloadNormalize: Normalize rejects a negative MaxPayload and returns valid
-// options unchanged. NewServer treats a negative value as zero, which
-// TestOptionsMaxPayload checks.
-func TestMaxPayloadNormalize(t *testing.T) {
-	_, err := engineio.Options{MaxPayload: -1}.Normalize()
-	require.Error(t, err)
-	valid := engineio.Options{MaxPayload: 1}
+// TestLimitOptionsNormalize: Normalize rejects a negative MaxPayload or WriteTimeout and
+// returns valid options unchanged. NewServer treats a negative value as zero, which
+// TestOptionsMaxPayload and TestWriteTimeoutStalledPeer check.
+func TestLimitOptionsNormalize(t *testing.T) {
+	for _, o := range []engineio.Options{{MaxPayload: -1}, {WriteTimeout: -time.Second}} {
+		_, err := o.Normalize()
+		require.Error(t, err)
+	}
+	valid := engineio.Options{MaxPayload: 1, WriteTimeout: time.Second}
 	got, err := valid.Normalize()
 	require.NoError(t, err)
 	require.Equal(t, valid, got)
+}
+
+// stallWriters writes n MESSAGE packets of size bytes to conn, each from its own
+// goroutine, and returns their errors.
+func stallWriters(conn engineio.Conn, n, size int) <-chan error {
+	errs := make(chan error, n)
+	data := bytes.Repeat([]byte("a"), size)
+	for i := 0; i < n; i++ {
+		go func() {
+			w, err := conn.NextWriter(frame.String)
+			if err == nil {
+				_, _ = w.Write(data)
+				err = w.Close()
+			}
+			errs <- err
+		}()
+	}
+	return errs
+}
+
+// TestWriteTimeoutStalledPeer: a peer that stops reading ends the session within
+// WriteTimeout plus a margin, on each transport, with writers queued behind the stalled
+// write: every writer returns, at least one with an error, and the session closes with
+// reason "transport error". Options.WriteTimeout overrides the transports; zero or a
+// negative value keeps their value; a negative transport value disables the bound, and
+// the writers stay blocked.
+//
+// The websocket peer never calls NextReader; the polling peer sends a GET and never reads
+// the response. 32 messages of 512 KiB on websocket, and one 16 MiB polling body, exceed
+// what the loopback socket buffers hold. The 4 s margin covers building and copying that
+// body under -race and stays below the 10 s default, so a transport value replaced by the
+// default still fails.
+func TestWriteTimeoutStalledPeer(t *testing.T) {
+	const timeout, margin = 200 * time.Millisecond, 4 * time.Second
+	peers := []struct {
+		name    string
+		n, size int
+		open    func(t *testing.T, f *guardFixture)
+	}{
+		{"websocket", 32, 512 << 10, func(t *testing.T, f *guardFixture) {
+			_, err := f.dial(t, "", nil)
+			require.NoError(t, err)
+		}},
+		{"polling", 4, 16 << 20, func(t *testing.T, f *guardFixture) {
+			sid := openPolling(t, f.url)
+			c, err := net.Dial("tcp", strings.TrimPrefix(f.url, "http://"))
+			require.NoError(t, err)
+			t.Cleanup(func() { _ = c.Close() })
+			_, err = io.WriteString(c, "GET /?EIO=4&transport=polling&sid="+sid+" HTTP/1.1\r\nHost: x\r\n\r\n")
+			require.NoError(t, err)
+		}},
+	}
+	transports := func(d time.Duration) []transport.Transport {
+		return []transport.Transport{&polling.Transport{WriteTimeout: d}, &websocket.Transport{WriteTimeout: d}}
+	}
+	for _, tc := range []struct {
+		name    string
+		opts    engineio.Options
+		bounded bool
+	}{
+		{"options", engineio.Options{WriteTimeout: timeout, Transports: transports(-1)}, true},
+		{"zero options", engineio.Options{Transports: transports(timeout)}, true},
+		{"negative options", engineio.Options{WriteTimeout: -1, Transports: transports(timeout)}, true},
+		{"negative transport", engineio.Options{Transports: transports(-1)}, false},
+	} {
+		for _, peer := range peers {
+			t.Run(tc.name+"/"+peer.name, func(t *testing.T) {
+				opts := tc.opts
+				f := newGuardFixture(t, &opts)
+				peer.open(t, f)
+				conn := f.accept(t)
+				go func() { _ = readAll(conn) }()
+				errs := stallWriters(conn, peer.n, peer.size)
+				if !tc.bounded {
+					returned := 0
+					for wait := time.After(3 * timeout); returned < peer.n; returned++ {
+						select {
+						case <-errs:
+						case <-wait:
+							require.Empty(t, f.rec.Find("engineio: session close"))
+							return // writers are blocked; the cleanup closes the peer
+						}
+					}
+					t.Fatal("every write returned with WriteTimeout disabled")
+				}
+				failed, deadline := 0, time.After(timeout+margin)
+				for i := 0; i < peer.n; i++ {
+					select {
+					case err := <-errs:
+						if err != nil {
+							failed++
+						}
+					case <-deadline:
+						t.Fatalf("%d of %d writers still blocked", peer.n-i, peer.n)
+					}
+				}
+				require.NotZero(t, failed)
+				require.Eventually(t, func() bool { return len(f.rec.Find("engineio: session close")) == 1 },
+					5*time.Second, time.Millisecond)
+				require.Equal(t, "transport error", f.rec.Find("engineio: session close")[0]["reason"])
+			})
+		}
+	}
+}
+
+// TestPollingWriteTimeoutSparesPollWait: WriteTimeout bounds the write of a response, not
+// the wait for the next poll. A packet queued while the client waits longer than
+// WriteTimeout, and within the heartbeat, before its next GET is delivered on that GET.
+// The GET reuses the keep-alive connection of the handshake, whose write deadline was
+// cleared after the OPEN response.
+func TestPollingWriteTimeoutSparesPollWait(t *testing.T) {
+	const timeout = 100 * time.Millisecond
+	f := newGuardFixture(t, &engineio.Options{WriteTimeout: timeout})
+	sid := openPolling(t, f.url)
+	writeLater(f.accept(t), "queued")
+	time.Sleep(3 * timeout)
+	resp, err := http.Get(f.url + "/?EIO=4&transport=polling&sid=" + sid)
+	require.NoError(t, err)
+	body, err := io.ReadAll(resp.Body)
+	require.NoError(t, err)
+	require.NoError(t, resp.Body.Close())
+	require.Equal(t, "4queued", string(body))
 }

@@ -45,6 +45,11 @@ type Options struct {
 	// zero.
 	WriteTimeout time.Duration
 
+	// DisableCORS, when true, sets DisableCORS on the server's polling transport: no
+	// polling response, the OPTIONS preflight included, carries an Access-Control-*
+	// header, whatever CheckOrigin returns. The websocket origin check is unchanged.
+	DisableCORS bool
+
 	Transports         []transport.Transport
 	SessionIDGenerator session.IDGenerator
 

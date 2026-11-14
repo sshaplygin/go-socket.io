@@ -78,6 +78,10 @@ func (c *serverConn) SetHeaders(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("X-XSS-Protection", "0")
 	}
 
+	if c.transport.DisableCORS {
+		return
+	}
+
 	// just in case the default behaviour gets changed and it has to handle an origin check
 	checkOrigin := c.transport.CheckOrigin
 	if checkOrigin == nil {
@@ -117,7 +121,9 @@ func (c *serverConn) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	switch r.Method {
 	case http.MethodOptions:
 		c.SetHeaders(w, r)
-		w.Header().Set("Access-Control-Allow-Headers", "Content-Type")
+		if !c.transport.DisableCORS {
+			w.Header().Set("Access-Control-Allow-Headers", "Content-Type")
+		}
 		w.WriteHeader(200)
 
 	case http.MethodGet:

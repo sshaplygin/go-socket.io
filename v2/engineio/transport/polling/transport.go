@@ -27,6 +27,11 @@ type Transport struct {
 	// is complete. An expired write ends the session. The wait for the client's next poll is not a write and is
 	// not bounded by it. Zero means 10 s; a negative value means no bound.
 	WriteTimeout time.Duration
+
+	// DisableCORS, on the server, keeps every Access-Control-* header off the polling
+	// responses, the OPTIONS preflight included, whatever CheckOrigin returns, so that
+	// CORS headers written in front of the server stand. The Go client ignores it.
+	DisableCORS bool
 }
 
 // Default is the default transport.

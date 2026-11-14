@@ -26,6 +26,14 @@ are recorded in Git commits and PRs; see the [contribution policy](../CONTRIBUTI
   to the `OPEN` packet. When it expires, the attempt fails with an error that wraps
   `os.ErrDeadlineExceeded`; a shorter bound of the transport fails it with the transport's
   own error. Zero means 10 s; a negative value means no bound.
+- `WriteTimeout` (roadmap 2.1) on `websocket.Transport`, `polling.Transport` and
+  `engineio.Options`. It bounds each network write: a websocket message on both sides, the
+  101 response, and a server polling response body. Zero means 10 s; a negative transport
+  value means no bound; a positive `Options` value replaces the transport values on the
+  server, and `Normalize` rejects a negative one.
+- `DisableCORS` (roadmap 2.1) on `polling.Transport` and `engineio.Options`. With it, no
+  polling response carries an `Access-Control-*` header, the preflight included; the
+  websocket origin check is unchanged.
 - In-memory adapter (roadmap 2.2), unexported, built from a `LocalSockets` value, with the
   default `AdapterFactory` over `Namespace.LocalSockets()`: room union with deduplication,
   `Except` rooms, empty selection of every socket, `LocalRecipients` counting successful
@@ -268,6 +276,19 @@ are recorded in Git commits and PRs; see the [contribution policy](../CONTRIBUTI
   tried after a failed websocket attempt is dialed with the caller's scheme. Before, the
   websocket attempt left its `ws` scheme in the shared URL and the next attempt failed with
   `unsupported protocol scheme "ws"`.
+- Server writes are bounded by `WriteTimeout`, 10 s by default: a websocket message, the 101
+  response and a polling response body. Before, a peer that stopped reading held a write
+  until the heartbeat deadline (`pingInterval + pingTimeout`, 80 s by default), and a
+  polling response body had no deadline. An expired write closes the session with reason
+  `transport error`.
+- The Go websocket client bounds each message write by `websocket.Transport.WriteTimeout`,
+  10 s by default; before, its writes had no deadline.
+- The session's heartbeat deadline bounds reads only. A write that fails after it is a
+  `transport error`; before, any failure after that deadline was a `ping timeout`.
+- A poll response whose write fails ends the session: the writers waiting for the next
+  poll and the reader return the error. Before, the payload stayed open with the error
+  stored, and a reader or writer woken on it retried it forever when it was a timeout, which
+  a `net.Error` reports as temporary.
 
 ### Removed
 

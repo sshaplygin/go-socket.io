@@ -3,13 +3,13 @@ package polling
 import (
 	"context"
 	"errors"
-	"io"
 	"log/slog"
 	"net"
 	"net/http"
 	"net/url"
 	"strings"
 	"sync/atomic"
+	"time"
 
 	"github.com/sshaplygin/go-socket.io/v2/engineio/internal"
 	"github.com/sshaplygin/go-socket.io/v2/engineio/payload"
@@ -18,8 +18,9 @@ import (
 
 type serverConn struct {
 	*payload.Payload
-	transport  *Transport
-	maxPayload int
+	transport    *Transport
+	maxPayload   int
+	writeTimeout time.Duration // zero means no bound
 
 	closed       atomic.Bool // Close was called: the session or the server ended it
 	reported     atomic.Bool // a poll answered the failure that ended the payload with a 500
@@ -41,6 +42,7 @@ func newServerConn(t *Transport, r *http.Request) *serverConn {
 		Payload:      payload.New(maxPayload, 0),
 		transport:    t,
 		maxPayload:   maxPayload,
+		writeTimeout: internal.WriteTimeout(t.WriteTimeout),
 		remoteHeader: r.Header,
 		localAddr:    Addr{r.Host},
 		remoteAddr:   Addr{r.RemoteAddr},
@@ -93,14 +95,21 @@ func (c *serverConn) SetHeaders(w http.ResponseWriter, r *http.Request) {
 	}
 }
 
-// progressWriter records whether a write to w was attempted.
+// progressWriter writes a response body and records whether a write was attempted.
+// With a positive timeout, a write deadline of timeout bounds the write and the rest of
+// the response; net/http clears it once the response is complete.
 type progressWriter struct {
-	w     io.Writer
-	wrote bool
+	w       http.ResponseWriter
+	timeout time.Duration
+	wrote   bool
 }
 
 func (p *progressWriter) Write(b []byte) (int, error) {
 	p.wrote = true
+	if p.timeout > 0 {
+		// http.ErrNotSupported, as with a recorder, leaves the write unbounded.
+		_ = http.NewResponseController(p.w).SetWriteDeadline(time.Now().Add(p.timeout))
+	}
 	return p.w.Write(b)
 }
 
@@ -117,7 +126,7 @@ func (c *serverConn) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 
 		// FlushOut has returned, so the session writer no longer uses w. If it had
 		// already started the response, a second one would corrupt it.
-		pw := &progressWriter{w: w}
+		pw := &progressWriter{w: w, timeout: c.writeTimeout}
 		if err := c.Payload.FlushOut(pw); err != nil {
 			if pw.wrote {
 				logger.Log.Debug("engineio: poll response failed after it was started", "err", err)
@@ -156,7 +165,7 @@ func (c *serverConn) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 
-		_, err := w.Write([]byte("ok"))
+		_, err := (&progressWriter{w: w, timeout: c.writeTimeout}).Write([]byte("ok"))
 		if err != nil {
 			logger.Log.Debug("engineio: post answer failed", "err", err)
 		}

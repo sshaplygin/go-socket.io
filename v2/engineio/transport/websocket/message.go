@@ -50,6 +50,14 @@ type messageConn struct {
 	draining atomic.Bool
 
 	total int64 // Data bytes declared across the current message's fragments.
+
+	// writeTimeout bounds each data message write; zero means no bound. Under
+	// deadlineMu, userDeadline is the deadline set through setWriteDeadline and armed
+	// the deadline of the message write in progress; the zero time means none.
+	writeTimeout time.Duration
+	deadlineMu   sync.Mutex
+	userDeadline time.Time
+	armed        time.Time
 }
 
 // newMessageConn wraps an upgraded connection. source supplies bytes already
@@ -133,6 +141,10 @@ func (c *messageConn) writeMessage(op ws.OpCode, data []byte) error {
 	if c.closed.Load() || c.closing.Load() {
 		return net.ErrClosed
 	}
+	if c.writeTimeout > 0 {
+		c.arm(time.Now().Add(c.writeTimeout))
+		defer c.arm(time.Time{})
+	}
 	size := c.writeBuf
 	if size <= 0 {
 		size = len(data) + ws.MaxHeaderSize
@@ -146,6 +158,31 @@ func (c *messageConn) writeMessage(op ws.OpCode, data []byte) error {
 		return c.fail(err)
 	}
 	return nil
+}
+
+// arm sets the deadline of a message write, or clears it with the zero time; the
+// socket's write deadline is the earlier of it and the deadline of setWriteDeadline.
+func (c *messageConn) arm(d time.Time) {
+	c.deadlineMu.Lock()
+	defer c.deadlineMu.Unlock()
+	c.armed = d
+	_ = c.raw.SetWriteDeadline(earlier(c.userDeadline, d))
+}
+
+// setWriteDeadline sets the deadline of every write, which stays across message writes.
+func (c *messageConn) setWriteDeadline(t time.Time) error {
+	c.deadlineMu.Lock()
+	defer c.deadlineMu.Unlock()
+	c.userDeadline = t
+	return c.raw.SetWriteDeadline(earlier(t, c.armed))
+}
+
+// earlier returns the earlier of two deadlines, where the zero time means none.
+func earlier(a, b time.Time) time.Time {
+	if a.IsZero() || (!b.IsZero() && b.Before(a)) {
+		return b
+	}
+	return a
 }
 
 // control handles one control frame. A close frame is answered under the write

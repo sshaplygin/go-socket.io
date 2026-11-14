@@ -21,6 +21,12 @@ type Transport struct {
 	// bounds the bodies of its POSTs until the server advertises its own
 	// maxPayload. Zero means payload.DefaultMaxPayload.
 	MaxPayload int
+
+	// WriteTimeout bounds, on the server only, the write of each response body: the
+	// deadline is set when the body is written and net/http clears it once the response
+	// is complete. An expired write ends the session. The wait for the client's next poll is not a write and is
+	// not bounded by it. Zero means 10 s; a negative value means no bound.
+	WriteTimeout time.Duration
 }
 
 // Default is the default transport.

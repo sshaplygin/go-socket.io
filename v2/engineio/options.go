@@ -36,6 +36,15 @@ type Options struct {
 	// bytes); Normalize rejects a negative value and NewServer treats it as zero.
 	MaxPayload int
 
+	// WriteTimeout, when positive, replaces the WriteTimeout of the server's polling and
+	// websocket transports: the bound of each network write of a polling response
+	// body, of a websocket message and of the 101 response. An expired write closes
+	// the session with reason "transport error". Zero keeps the transport values, 10 s
+	// by default, where a negative value disables the bound (Node's server has no
+	// write timeout); Normalize rejects a negative value and NewServer treats it as
+	// zero.
+	WriteTimeout time.Duration
+
 	Transports         []transport.Transport
 	SessionIDGenerator session.IDGenerator
 
@@ -67,8 +76,8 @@ type Options struct {
 	PayloadPreviewBytes int
 }
 
-// Normalize validates a copy of the options: the observer fields, and UpgradeTimeout and
-// MaxPayload, which must not be negative. It fills no default, does not invoke user
+// Normalize validates a copy of the options: the observer fields, and UpgradeTimeout,
+// MaxPayload and WriteTimeout, which must not be negative. It fills no default, does not invoke user
 // callbacks, resolve loggers or change the application default logger.
 func (c Options) Normalize() (Options, error) {
 	if c.PayloadPreviewBytes < 0 || c.PayloadPreviewBytes > 256 {
@@ -79,6 +88,9 @@ func (c Options) Normalize() (Options, error) {
 	}
 	if c.MaxPayload < 0 {
 		return Options{}, fmt.Errorf("engineio: negative MaxPayload %d", c.MaxPayload)
+	}
+	if c.WriteTimeout < 0 {
+		return Options{}, fmt.Errorf("engineio: negative WriteTimeout %v", c.WriteTimeout)
 	}
 	return c, nil
 }

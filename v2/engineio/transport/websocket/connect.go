@@ -141,7 +141,7 @@ func (c *conn) SetReadDeadline(t time.Time) error {
 }
 
 func (c *conn) SetWriteDeadline(t time.Time) error {
-	return c.mc.raw.SetWriteDeadline(t)
+	return c.mc.setWriteDeadline(t)
 }
 
 // ServeHTTP returns at once: the upgrade hijacked the connection, so the request

@@ -55,6 +55,7 @@ individual protocol features.
 | `redis-adapter` | the Redis adapter over TCP; page at `/public/` |
 | `redis-adapter-unix-socket` | the same through a Unix socket, in Docker; port 8080, page at `/public/` |
 | `client` | the Go client joining the chat of another example |
+| `wasm` | the Go client built for WebAssembly in a browser page, with the server of that page; see [WebAssembly client](#webassembly-client) |
 
 `client` joins the chat of a running example and prints what it receives. It waits up
 to five seconds for `login` and fails without it, then sends one message and listens
@@ -71,8 +72,38 @@ arrives, or when the Engine.IO session ends on the client's CLOSE packet, on a
 closed connection, or at the latest at the server's ping timeout. A program that
 must deliver its last events waits for their ACKs before it exits.
 
+### WebAssembly client
+
+`wasm` runs the Go client in a browser. `wasm/client` builds only for
+`GOOS=js GOARCH=wasm`; `wasm/server` serves the page `index.html`, the client as
+`main.wasm` with `Content-Type: application/wasm`, `wasm_exec.js` and the Socket.IO
+endpoint on one origin. `main.wasm` and `wasm_exec.js` are build outputs, not committed.
+`wasm_exec.js` must come from the Go release that builds `main.wasm`. From
+`_examples/wasm`:
+
+```sh
+GOOS=js GOARCH=wasm go build -o main.wasm ./client
+cp "$(go env GOROOT)/lib/wasm/wasm_exec.js" .    # Go 1.24 and later
+# cp "$(go env GOROOT)/misc/wasm/wasm_exec.js" .  # Go 1.22 and 1.23
+go run ./server
+```
+
+The server looks for both files in its working directory; `-dir` selects another one,
+and it does not start when one is missing. Open <http://127.0.0.1:8000> and the browser
+console. The client logs `init_ms`, the time from just before
+`WebAssembly.instantiateStreaming` in the page to the start of its `main` (download,
+compilation and Go initialization), then `connect` with its session ID, the `emit` of
+`echo` and the server's `ack`. It connects with the default transports, polling and then
+an upgrade to websocket. Its `main` then blocks, because the connection ends when the Go
+program returns from `main`; the page keeps it until it is closed or reloaded.
+
+`make wasm-size` prints the size of the client built with `-ldflags='-s -w'`, raw and
+after `gzip -9`. `make bench-browser` measures the time from `Connect` to the CONNECT of
+the root namespace in headless Chrome (see [CLAUDE.md](../CLAUDE.md#commands)).
+[Browser client](../docs/V1.md#browser-client) describes the client on js/wasm.
+
 All server examples accept `-addr`: the default is `127.0.0.1:8000` for `ack`, `binary`,
-`namespaces` and `middleware`, `:8080` for the Unix Redis example and `:8000` for the
+`namespaces`, `middleware` and `wasm`, `:8080` for the Unix Redis example and `:8000` for the
 others. pprof also accepts `-debug-addr` (default `:8001`). The examples own their HTTP servers, report service failures back to
 `run`, close Socket.IO, drain active HTTP requests with a five-second shutdown
 bound, and wait for serving goroutines before returning. Startup or serving
@@ -81,11 +112,12 @@ SIGINT/SIGTERM follows
 the same cleanup; `graceful-shutdown` keeps its three-second signal delay but stops
 immediately on a service failure. GoFrame is mounted as an HTTP handler because
 its built-in runner can terminate the process. Each standalone module carries the
-same private `lifecycle.go`; `make examples` compares these copies.
+same private `lifecycle.go` (`wasm` in `server/`); `make examples` compares these copies.
 
 `make examples` builds and vets every standalone module and the Engine.IO echo
-example (`engineio/_examples`), checks the shared chat/lifecycle files and race-tests
-chat, service-failure cleanup, the `gin-cors` origin checks and echo I/O cleanup. The executable Node clients check ACKs, binary buffers, namespace
+example (`engineio/_examples`), builds the js/wasm client of `wasm`, checks the shared
+chat/lifecycle files and race-tests chat, service-failure cleanup, the `gin-cors` origin
+checks, the files and content types that the `wasm` server serves and echo I/O cleanup. The executable Node clients check ACKs, binary buffers, namespace
 authentication, room isolation, event middleware, and chat broadcasts excluding
 the sender. Start Redis with TCP and Unix socket listeners, then install either
 supported client into a temporary prefix and run from the repository root:

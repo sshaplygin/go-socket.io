@@ -551,6 +551,16 @@ jobs:
           check-latest: true
       - name: Build every example module
         run: make examples
+      - name: Size of the WebAssembly example client
+        run: |
+          set -euo pipefail
+          {
+            echo '### WebAssembly example size'
+            echo '```'
+            go version
+            make -s wasm-size
+            echo '```'
+          } >> "$GITHUB_STEP_SUMMARY"
 
   examples-v2:
     name: Check examples v2

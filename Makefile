@@ -1,7 +1,7 @@
 EXAMPLES := $(patsubst %/go.mod,%,$(wildcard _examples/*/go.mod))
 CHAT_SKIP :=
 CHAT_COPIES := $(filter-out $(CHAT_SKIP),$(patsubst %/chat.go,%,$(wildcard _examples/*/chat.go)))
-LIFECYCLE_COPIES := $(wildcard _examples/*/lifecycle.go)
+LIFECYCLE_COPIES := $(wildcard _examples/*/lifecycle.go _examples/*/server/lifecycle.go)
 
 # Packages of test, test-race, test-stress and bench; CI passes the affected packages
 # chosen by .github/changes.
@@ -148,8 +148,9 @@ lint: vet lint-go
 
 # golangci-lint of the root module, the packages that ./... skips (the Go client example,
 # the Engine.IO example, the README quick-start fixture and the .github tools), the
-# js/wasm files of the browser client and its tests, the browsertest-tagged fixture server
-# and every example module with the root configuration. The CI lint job runs this target
+# js/wasm files of the browser client and its tests, the browsertest-tagged fixture server,
+# every example module with the root configuration and the js/wasm client of the WebAssembly
+# example. The CI lint job runs this target
 # after its own Format step.
 .PHONY: lint-go
 lint-go:
@@ -159,13 +160,15 @@ lint-go:
 	golangci-lint run --build-tags browsertest ./internal/browsertest/...
 	@set -e; for d in $(EXAMPLES); do echo "==> golangci-lint $$d"; \
 		(cd $$d && golangci-lint run --config "$(CURDIR)/.golangci.yml" ./...); done
+	cd _examples/wasm && GOOS=js GOARCH=wasm golangci-lint run --config "$(CURDIR)/.golangci.yml" ./client
 
 # go vet of every Go file that a CI job compiles, so that a change of comments alone, which
 # runs only the lint job, cannot fail a job that the change skips: the root module under
 # each GOOS of the test matrix (a file excluded on linux, the GOOS of the lint job, is
 # checked only by its own GOOS), the conformance-tagged tests, the js/wasm files of the
-# browser client and its tests, the browsertest-tagged fixture server, the example modules
-# and engineio/_examples (vetted again by make examples), and the .github tools.
+# browser client and its tests, the browsertest-tagged fixture server, the example modules,
+# the js/wasm client of the WebAssembly example and engineio/_examples (vetted again by
+# make examples), and the .github tools.
 .PHONY: vet
 vet:
 	go vet ./.github/architecture ./.github/changes ./.github/stress
@@ -175,6 +178,7 @@ vet:
 	GOOS=js GOARCH=wasm go vet ./client/... ./engineio/... ./internal/browsertest/...
 	go vet -tags browsertest ./internal/browsertest/...
 	@set -e; for d in $(EXAMPLES); do echo "==> $$d"; (cd $$d && go vet ./...); done
+	cd _examples/wasm && GOOS=js GOARCH=wasm go vet ./client
 	go vet ./engineio/_examples
 
 # Runtime package boundaries are defined in docs/ARCHITECTURE.md.
@@ -236,6 +240,17 @@ examples:
 	@set -e; for f in $(LIFECYCLE_COPIES); do cmp $$f _examples/default-http/lifecycle.go; done
 	cd _examples/default-http && go test -race -count=1 ./...
 	cd _examples/gin-cors && go test -race -count=1 ./...
+	cd _examples/wasm && go test -race -count=1 ./server
+	cd _examples/wasm && GOOS=js GOARCH=wasm go build -o /dev/null ./client
+
+# The size of the WebAssembly example client, built without symbol and DWARF tables, raw and
+# compressed with gzip -9. The examples-v1 CI job writes it to its job summary.
+.PHONY: wasm-size
+wasm-size:
+	@set -eu; out=$$(mktemp); trap 'rm -f "$$out"' EXIT; \
+	(cd _examples/wasm && GOOS=js GOARCH=wasm go build -ldflags='-s -w' -o "$$out" ./client); \
+	echo "_examples/wasm/client, GOOS=js GOARCH=wasm go build -ldflags='-s -w':"; \
+	echo "main.wasm: $$(wc -c <"$$out" | tr -d ' ') bytes, $$(gzip -9 -c "$$out" | wc -c | tr -d ' ') bytes with gzip -9"
 
 .PHONY: examples-node
 # CONFORMANCE_NODE_MODULES selects the pinned socket.io-client used by the runner.

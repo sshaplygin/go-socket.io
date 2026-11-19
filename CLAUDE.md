@@ -46,6 +46,7 @@ make sync-check         # compare the explicit pairs in .github/sync-manifest
 make test-browser       # js/wasm tests in headless Chrome against the fixture server
 make bench-browser      # BenchmarkBrowserConnect in headless Chrome against the fixture server
 make examples           # build/vet applications and test shared chat/lifecycle code
+make wasm-size          # raw and gzip byte sizes of the WebAssembly example client
 make bench              # benchmarks with allocation counts
 make vuln               # scan the root and example modules
 ```
@@ -107,7 +108,8 @@ full run, when the selected tests include `internal/browsertest`, its fixture se
 `engineio/transport/browser`, which a change of the client, the root package or
 `engineio` reaches, and when the code of a Go file that only js/wasm compiles changes. Source changes run tests;
 ordinary comment/formatting changes run lint. Example changes select their
-build and interoperability jobs. Module, workflow and unclassified changes
+build and interoperability jobs; the example build job writes `go version` and
+`make wasm-size` to its job summary. Module, workflow and unclassified changes
 select all jobs. Pushes to `master`, scheduled runs and manual runs test both
 modules fully. Pull requests and pushes use Linux; scheduled and manual runs
 also test on macOS and Windows.

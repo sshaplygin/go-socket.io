@@ -322,7 +322,7 @@ from one of the native Go client:
   poll included.
 - The websocket handshake request carries only the headers that the browser sets: its
   `Origin` is the page's origin, its cookies are the browser's cookies for the server's
-  site, and no application header is sent. The browser does not expose the handshake
+  host, and no application header is sent. The browser does not expose the handshake
   response. `socket.io-client` in a browser has the same limits.
 - A page can send close codes 1000 and 3000–4999 only. The client sends 1000 on
   `Close`, as the native client does. Where the native client drops the TCP connection

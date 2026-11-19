@@ -44,6 +44,7 @@ make gates              # architecture, lifecycle and public consumer fixtures
 make cover-check        # statement coverage floor and uncovered public functions
 make sync-check         # compare the explicit pairs in .github/sync-manifest
 make test-browser       # js/wasm tests in headless Chrome against the fixture server
+make bench-browser      # BenchmarkBrowserConnect in headless Chrome against the fixture server
 make examples           # build/vet applications and test shared chat/lifecycle code
 make bench              # benchmarks with allocation counts
 make vuln               # scan the root and example modules
@@ -67,7 +68,9 @@ when it exits, fails or is interrupted. It fails on a test failure or a JavaScri
 in the output; `BROWSER_COUNT` (1) sets `-count`, and `BROWSER_COVER` (`browser-cover.out`)
 receives the statement profile of `engineio/transport/browser`, which `cover-check` does
 not see. `SOCKETIO_BROWSER_LEAK=1` makes a test leak a client to show that the goroutine
-gate fails under wasm.
+gate fails under wasm. `bench-browser` runs `BenchmarkBrowserConnect` of
+`internal/browsertest` (`-run '^$' -bench BrowserConnect -count 10`) with the same server
+and failure checks.
 For v2, use `make -C v2 <target>`; `graph`, `freeze` and `fixtures` check its API
 contract, and `experiments` validates its standalone modules. The v2 examples
 are not built by its current `examples` target.
@@ -98,7 +101,8 @@ Pull requests select affected packages and their reverse dependencies on Linux
 and run the conformance build tag when selected. The classifier also lists the
 packages for `GOOS=js GOARCH=wasm` and with the `browsertest` tag; those listings
 never add a package to the native test jobs. `browser_v1` selects the `test-v1-browser`
-job (`make test-browser BROWSER_COUNT=3` on Linux, Go stable, part of `ci-ok`) on a
+job (`make test-browser BROWSER_COUNT=3` on Linux, Go stable, part of `ci-ok`, then
+`make bench-browser`, whose result goes to the job summary with no threshold) on a
 full run, when the selected tests include `internal/browsertest`, its fixture server or
 `engineio/transport/browser`, which a change of the client, the root package or
 `engineio` reaches, and when the code of a Go file that only js/wasm compiles changes. Source changes run tests;

@@ -523,6 +523,19 @@ jobs:
         run: sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
       - name: Browser tests, three runs
         run: make test-browser BROWSER_COUNT=3
+      # Reported only: no comparison with the base and no timing threshold.
+      - name: Browser connect benchmark
+        run: |
+          set -euo pipefail
+          make bench-browser | tee bench-browser.txt
+          {
+            echo '### Browser connect benchmark'
+            echo '```'
+            google-chrome --version
+            go version
+            grep -E '^(goos|goarch|pkg|cpu|Benchmark)' bench-browser.txt
+            echo '```'
+          } >> "$GITHUB_STEP_SUMMARY"
 
   examples-v1:
     name: Build examples v1

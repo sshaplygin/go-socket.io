@@ -85,7 +85,9 @@ test-stress-load:
 # environment to the wasm program, whose wasm_exec.js fails when arguments and environment
 # pass about 8 KB, so go test runs with only the variables that it and the tests need.
 # BROWSER_COVER receives the statement profile of engineio/transport/browser, which
-# cover-check cannot see.
+# cover-check cannot see. bench-browser runs BenchmarkBrowserConnect of internal/browsertest
+# in the same way, ten times, in place of the tests: the time from Connect to the CONNECT
+# of the root namespace, over polling and over websocket. It has no timing threshold.
 WASMBROWSERTEST_VERSION := v0.11.0
 BROWSER_COUNT ?= 1
 BROWSER_COVER ?= browser-cover.out
@@ -95,10 +97,10 @@ BROWSER_PKGS := ./internal/browsertest/... ./engineio/transport/browser/...
 install-wasmbrowsertest:
 	go install github.com/agnivade/wasmbrowsertest@$(WASMBROWSERTEST_VERSION)
 
-.PHONY: test-browser
-test-browser:
+.PHONY: test-browser bench-browser
+test-browser bench-browser:
 	@set -eu; \
-	runner=$$(command -v wasmbrowsertest) || { echo "test-browser: wasmbrowsertest is not on PATH; run make install-wasmbrowsertest" >&2; exit 1; }; \
+	runner=$$(command -v wasmbrowsertest) || { echo "$@: wasmbrowsertest is not on PATH; run make install-wasmbrowsertest" >&2; exit 1; }; \
 	tmp=$$(mktemp -d); pid=; \
 	trap 'exec 3>&-; test -z "$$pid" || wait $$pid || true; rm -f "$$tmp/stdin" "$$tmp/server.log" "$$tmp/test.log"; rmdir "$$tmp"' EXIT; \
 	trap 'exit 130' INT; trap 'exit 143' TERM; \
@@ -107,9 +109,9 @@ test-browser:
 	exec 3>"$$tmp/stdin"; \
 	i=0; until grep -q '^SOCKETIO_BROWSER_CLOSED_URL=' "$$tmp/server.log"; do \
 		if ! kill -0 $$pid 2>/dev/null; then \
-			cat "$$tmp/server.log" >&2; echo "test-browser: the server exited before it printed its URLs" >&2; exit 1; fi; \
+			cat "$$tmp/server.log" >&2; echo "$@: the server exited before it printed its URLs" >&2; exit 1; fi; \
 		i=$$((i + 1)); if test $$i -gt 300; then \
-			cat "$$tmp/server.log" >&2; echo "test-browser: the server printed no URL within 30 s" >&2; exit 1; fi; \
+			cat "$$tmp/server.log" >&2; echo "$@: the server printed no URL within 30 s" >&2; exit 1; fi; \
 		sleep 0.1; done; \
 	SOCKETIO_BROWSER_URL=$$(sed -n 's/^SOCKETIO_BROWSER_URL=//p' "$$tmp/server.log"); \
 	SOCKETIO_BROWSER_CLOSED_URL=$$(sed -n 's/^SOCKETIO_BROWSER_CLOSED_URL=//p' "$$tmp/server.log"); \
@@ -120,15 +122,20 @@ test-browser:
 		SOCKETIO_BROWSER_CLOSED_URL="$$SOCKETIO_BROWSER_CLOSED_URL" \
 		SOCKETIO_BROWSER_LEAK="$${SOCKETIO_BROWSER_LEAK:-}" go test "$$@"; }; \
 	status=0; \
-	browser_test -v -count=$(BROWSER_COUNT) -timeout 5m -exec "$$runner" -coverpkg=./engineio/transport/browser \
-		-coverprofile="$(BROWSER_COVER)" $(BROWSER_PKGS) >"$$tmp/test.log" 2>&1 3>&- || status=$$?; \
-	browser_test -v -count=$(BROWSER_COUNT) -timeout 5m -exec "$$runner" -run '^TestPlatformTransport' \
-		./client >>"$$tmp/test.log" 2>&1 3>&- || status=$$?; \
+	if test "$@" = bench-browser; then \
+		browser_test -run '^$$' -bench BrowserConnect -count 10 -timeout 10m -exec "$$runner" \
+			./internal/browsertest >"$$tmp/test.log" 2>&1 3>&- || status=$$?; \
+	else \
+		browser_test -v -count=$(BROWSER_COUNT) -timeout 5m -exec "$$runner" -coverpkg=./engineio/transport/browser \
+			-coverprofile="$(BROWSER_COVER)" $(BROWSER_PKGS) >"$$tmp/test.log" 2>&1 3>&- || status=$$?; \
+		browser_test -v -count=$(BROWSER_COUNT) -timeout 5m -exec "$$runner" -run '^TestPlatformTransport' \
+			./client >>"$$tmp/test.log" 2>&1 3>&- || status=$$?; \
+	fi; \
 	cat "$$tmp/test.log"; \
 	if grep -E 'call to released function|Go program has already exited|Uncaught' "$$tmp/test.log" >/dev/null; then \
-		echo "test-browser: JavaScript error in the test output" >&2; test $$status -ne 0 || status=1; fi; \
+		echo "$@: JavaScript error in the test output" >&2; test $$status -ne 0 || status=1; fi; \
 	if test $$status -ne 0; then echo "==> server output" >&2; cat "$$tmp/server.log" >&2; fi; \
-	test ! -s "$(BROWSER_COVER)" || go tool cover -func="$(BROWSER_COVER)" | tail -n 1; \
+	test "$@" = bench-browser || test ! -s "$(BROWSER_COVER)" || go tool cover -func="$(BROWSER_COVER)" | tail -n 1; \
 	exit $$status
 
 .PHONY: bench

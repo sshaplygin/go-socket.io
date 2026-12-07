@@ -104,3 +104,26 @@ func TestRootOverflowAbortsOrderlyEngine(t *testing.T) {
 	recv(t, tr.closed, "overflow abort")
 	require.Eventually(t, func() bool { return s.ReadyState() == engineio.StateClosed }, time.Second, time.Millisecond)
 }
+
+// A write that the engine refuses because Close has started its orderly close is
+// dropped and does not abort the engine, which still delivers CLOSE (engine.io drops
+// packets sent while its socket is closing). The drain deadline still bounds that close.
+func TestRootRefusedWriteKeepsOrderlyEngineClose(t *testing.T) {
+	c, s, tr := rootWithOrderlyEngine(t, time.Hour)
+	require.NoError(t, s.Close())
+	recv(t, tr.entered, "engine orderly close")
+	c.write(parser.Header{Type: parser.Event})
+	require.NoError(t, c.Close())
+	done := make(chan struct{})
+	go func() { defer close(done); c.serveWrite() }()
+	recv(t, done, "writer end after the refused write and the drain")
+	require.Never(t, func() bool { return isDone(tr.closed) }, 100*time.Millisecond, time.Millisecond,
+		"the refused write aborted the orderly close")
+	require.Equal(t, engineio.StateClosing, s.ReadyState())
+
+	c.mu.Lock()
+	c.drainTimer.Reset(10 * time.Millisecond)
+	c.mu.Unlock()
+	recv(t, tr.closed, "root deadline interrupts engine orderly wait")
+	require.Eventually(t, func() bool { return s.ReadyState() == engineio.StateClosed }, time.Second, time.Millisecond)
+}

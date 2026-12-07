@@ -147,7 +147,10 @@ Package `engineio` of the v1 module at the repository root.
   orderly close (`Conn.Close`, `engineio.Conn.Close`) lets the response carrying
   CLOSE keep its deadline, so the packet reaches a slow client; the session stays
   live until that response is written, until `Server.Close` or `engineio.Abort`, or
-  for at most 30 seconds. `Server.Close` and `engineio.Abort` interrupt a started
+  for at most 30 seconds. A Socket.IO packet written after an orderly close has
+  started, such as the root `CONNECT` that follows an `OnConnect` handler that called
+  `EngineConn().Close()`, is dropped, as engine.io 3.6.2 drops packets while its
+  socket is closing. `Server.Close` and `engineio.Abort` interrupt a started
   response at once, also during that wait and on the polling connection an upgrade
   replaced. Behind a `ResponseWriter` wrapper without deadline support or `Unwrap`, a
   response cannot be interrupted: the session still ends as above, and the handler

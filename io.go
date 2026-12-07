@@ -65,11 +65,17 @@ func (c *connection) serveWrite() {
 			if !expected(err, c.writer.failed) {
 				c.report(pkg.Header.Namespace, err, c.unhandled)
 			}
+			if c.writer.refused() {
+				// The packet is dropped, as engine.io drops packets once its socket is
+				// closing; aborting would cut short the close that Close started. The
+				// connection ends when the reader observes the end of the session.
+				continue
+			}
 			if c.writer.failed != nil {
 				c.stop()
 			} else {
 				c.writer.noCompress = false
-				if err := c.encoder.Encode(parser.Header{Type: parser.Error}, "encode error"); err != nil || c.writer.failed != nil {
+				if err := c.encoder.Encode(parser.Header{Type: parser.Error}, "encode error"); (err != nil || c.writer.failed != nil) && !c.writer.refused() {
 					c.stop()
 				}
 			}

@@ -71,8 +71,8 @@ receives the statement profile of `engineio/transport/browser`, which `cover-che
 not see. `SOCKETIO_BROWSER_LEAK=1` makes a test leak a client to show that the goroutine
 gate fails under wasm. `bench-browser` runs `BenchmarkBrowserConnect` of
 `internal/browsertest` (`-run '^$' -bench BrowserConnect -count 10`) with the same server
-and failure checks. Both targets also fail on a `--- FAIL` line in the output, because
-`go test` exits 0 when a benchmark fails in a repetition after the first.
+and failure checks. Both targets also fail when `--- FAIL` appears anywhere in the output,
+because `go test` exits 0 when a benchmark fails in a repetition after the first.
 For v2, use `make -C v2 <target>`; `graph`, `freeze` and `fixtures` check its API
 contract, and `experiments` validates its standalone modules. The v2 examples
 are not built by its current `examples` target.

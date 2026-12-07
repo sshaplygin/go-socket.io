@@ -88,8 +88,9 @@ test-stress-load:
 # cover-check cannot see. bench-browser runs BenchmarkBrowserConnect of internal/browsertest
 # in the same way, ten times, in place of the tests: the time from Connect to the CONNECT
 # of the root namespace, over polling and over websocket. It has no timing threshold. Both
-# targets also fail on a "--- FAIL" line: go test exits 0 when a benchmark fails in a
-# repetition after the first.
+# targets also fail when "--- FAIL" appears anywhere in the output: go test exits 0 when a
+# benchmark fails in a repetition after the first, and prints that failure after the
+# benchmark name on the same line unless it failed in the b.N=1 probe.
 WASMBROWSERTEST_VERSION := v0.11.0
 BROWSER_COUNT ?= 1
 BROWSER_COVER ?= browser-cover.out
@@ -136,7 +137,7 @@ test-browser bench-browser:
 	cat "$$tmp/test.log"; \
 	if grep -E 'call to released function|Go program has already exited|Uncaught' "$$tmp/test.log" >/dev/null; then \
 		echo "$@: JavaScript error in the test output" >&2; test $$status -ne 0 || status=1; fi; \
-	if grep -E '^[[:space:]]*--- FAIL' "$$tmp/test.log" >/dev/null; then \
+	if grep -F -e '--- FAIL' "$$tmp/test.log" >/dev/null; then \
 		echo "$@: a failure in the test output" >&2; test $$status -ne 0 || status=1; fi; \
 	if test $$status -ne 0; then echo "==> server output" >&2; cat "$$tmp/server.log" >&2; fi; \
 	test "$@" = bench-browser || test ! -s "$(BROWSER_COVER)" || go tool cover -func="$(BROWSER_COVER)" | tail -n 1; \

@@ -36,7 +36,6 @@ func BenchmarkBrowserConnect(b *testing.B) {
 				if err := cl.Connect(); err != nil {
 					b.Fatal(err)
 				}
-				// A stopped timer leaves no JavaScript timeout behind when the program exits.
 				timeout := time.NewTimer(5 * time.Second)
 				select {
 				case <-connected:

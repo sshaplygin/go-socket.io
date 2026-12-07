@@ -68,5 +68,11 @@ func TestMain(m *testing.M) {
 		}
 		time.Sleep(10 * time.Millisecond)
 	}
+	// When the program goes idle, the js/wasm runtime schedules a JavaScript timeout for its
+	// earliest timer and keeps it when that timer is stopped. If it comes due after the
+	// program exits, the page logs "Go program has already exited", which make
+	// test-browser and make bench-browser reject. A short sleep makes the runtime replace
+	// that timeout with one that fires before the exit.
+	time.Sleep(time.Millisecond)
 	os.Exit(code)
 }

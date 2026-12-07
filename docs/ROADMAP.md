@@ -2486,8 +2486,8 @@ PARITY mark it as such.
 
 Tests run in a helper process started with the switch, because the standard library reads
 it once at start. Every Go release that v2 supports (1.26 and later) has the switch, so
-they do not skip. The test client is the standard library HTTP/2 client with the RFC 8441 handshake and
-the existing framing.
+they do not skip. The test client is the standard library HTTP/2 client with the RFC 8441
+handshake and the existing framing.
 
 | Test | Asserts |
 | --- | --- |
@@ -2503,8 +2503,8 @@ the existing framing.
 | H2-10 | no connection or goroutine remains after cleanup |
 
 DoD for 7.2: H2-1 to H2-10 pass with `-race -shuffle=on`; `BenchmarkH2Websocket*` sits
-beside the WebSocket benchmarks and the CI benchmark job runs it with the switch set; the Go
-1.22 job passes with the tests skipped; V2_PROTOCOL, PARITY, `engineio/README.md` and
+beside the WebSocket benchmarks and the CI benchmark job runs it with the switch set; the
+`min-go-v2` job runs the tests; V2_PROTOCOL, PARITY, `engineio/README.md` and
 CHANGELOG are updated.
 
 Acceptance for 7.2: the owner opens the example over HTTPS in Chrome. The network panel

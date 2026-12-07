@@ -74,6 +74,9 @@ type Conn interface {
 	Namespace
 	// EngineConn returns the underlying server Engine.IO connection for metadata
 	// such as ID, Transport, Upgraded, ReadyState and RemoteAddr, and for Close.
+	// That Close is orderly (see engineio.Conn.Close): packets the connection writes
+	// after it, such as the root CONNECT that follows OnConnect, are dropped and do not
+	// interrupt the CLOSE packet or close frame that ends the session.
 	// Socket.IO owns the connection's frame I/O: applications must not call
 	// NextReader, NextWriter or NextWriterCompress, which would interfere with the
 	// library's reader and writer and corrupt the packet stream.

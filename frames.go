@@ -37,6 +37,15 @@ func (w *queueWriter) NextWriter(ft parser.FrameType) (io.WriteCloser, error) {
 	return frameIO{w: fw, c: fw, failed: &w.failed}, nil
 }
 
+// refused reports whether NextWriter failed because Close or Abort of the engine
+// connection had closed its session (CloseError with ReasonForcedClose). The session
+// wraps every NextWriter failure in a CloseError; a transport failure observed first
+// has its own reason, so that write is not refused.
+func (w *queueWriter) refused() bool {
+	var closed *engineio.CloseError
+	return errors.As(w.failed, &closed) && closed.Reason == engineio.ReasonForcedClose
+}
+
 // frameReader is queueWriter's counterpart for the decoder.
 type frameReader struct {
 	FrameReader interface {

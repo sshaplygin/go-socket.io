@@ -523,19 +523,25 @@ jobs:
         run: sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
       - name: Browser tests, three runs
         run: make test-browser BROWSER_COUNT=3
-      # Reported only: no comparison with the base and no timing threshold.
+      # Reported only: no comparison with the base and no timing threshold. A failed run marks
+      # this step and its summary but not the job, so a lost Chrome during the three-minute run
+      # cannot fail ci-ok; the browser tests above still do.
       - name: Browser connect benchmark
+        continue-on-error: true
         run: |
-          set -euo pipefail
+          set -uo pipefail
           make bench-browser | tee bench-browser.txt
+          status=${PIPESTATUS[0]}
           {
             echo '### Browser connect benchmark'
             echo '```'
             google-chrome --version
             go version
-            grep -E '^(goos|goarch|pkg|cpu|Benchmark)' bench-browser.txt
+            grep -E '^(goos|goarch|pkg|cpu|Benchmark)' bench-browser.txt || true
+            echo "make bench-browser: exit $status"
             echo '```'
           } >> "$GITHUB_STEP_SUMMARY"
+          exit "$status"
 
   examples-v1:
     name: Build examples v1

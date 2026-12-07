@@ -16,8 +16,9 @@ import (
 
 func main() {
 	// The page sets socketioInitStart before it fetches and compiles this module.
-	start := js.Global().Get("socketioInitStart").Float()
-	fmt.Printf("init_ms=%.1f\n", js.Global().Get("performance").Call("now").Float()-start)
+	if start := js.Global().Get("socketioInitStart"); start.Type() == js.TypeNumber {
+		fmt.Printf("init_ms=%.1f\n", js.Global().Get("performance").Call("now").Float()-start.Float())
+	}
 	if err := run(js.Global().Get("location").Get("origin").String()); err != nil {
 		panic(err)
 	}
@@ -32,8 +33,12 @@ func run(origin string) error {
 		return err
 	}
 	connected := make(chan client.Conn, 1)
+	// Reconnection is on: later connects must not block the callback.
 	cl.OnConnect(func(c client.Conn) error {
-		connected <- c
+		select {
+		case connected <- c:
+		default:
+		}
 		return nil
 	})
 	cl.OnDisconnect(func(_ client.Conn, reason string) { fmt.Println("disconnect:", reason) })

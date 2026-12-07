@@ -77,9 +77,9 @@ must deliver its last events waits for their ACKs before it exits.
 `wasm` runs the Go client in a browser. `wasm/client` builds only for
 `GOOS=js GOARCH=wasm`; `wasm/server` serves the page `index.html`, the client as
 `main.wasm` with `Content-Type: application/wasm`, `wasm_exec.js` and the Socket.IO
-endpoint on one origin. `main.wasm` and `wasm_exec.js` are build outputs, not committed.
-`wasm_exec.js` must come from the Go release that builds `main.wasm`. From
-`_examples/wasm`:
+endpoint on one origin. `main.wasm` and `wasm_exec.js` are build outputs, not committed;
+[Browser client](../docs/V1.md#browser-client) states how to build and load a client.
+From `_examples/wasm`:
 
 ```sh
 GOOS=js GOARCH=wasm go build -o main.wasm ./client
@@ -94,8 +94,8 @@ console. The client logs `init_ms`, the time from just before
 `WebAssembly.instantiateStreaming` in the page to the start of its `main` (download,
 compilation and Go initialization), then `connect` with its session ID, the `emit` of
 `echo` and the server's `ack`. It connects with the default transports, polling and then
-an upgrade to websocket. Its `main` then blocks, because the connection ends when the Go
-program returns from `main`; the page keeps it until it is closed or reloaded.
+an upgrade to websocket. Its `main` then blocks and keeps the connection until the page
+is closed or reloaded.
 
 `make wasm-size` prints the size of the client built with `-ldflags='-s -w'`, raw and
 after `gzip -9`. `make bench-browser` measures the time from `Connect` to the CONNECT of

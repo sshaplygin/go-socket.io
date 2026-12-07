@@ -45,7 +45,7 @@ make cover-check        # statement coverage floor and uncovered public function
 make sync-check         # compare the explicit pairs in .github/sync-manifest
 make test-browser       # js/wasm tests in headless Chrome against the fixture server
 make bench-browser      # BenchmarkBrowserConnect in headless Chrome against the fixture server
-make examples           # build/vet applications and test shared chat/lifecycle code
+make examples           # build/vet applications, test shared chat/lifecycle code and the wasm example server, build its js/wasm client
 make wasm-size          # raw and gzip byte sizes of the WebAssembly example client
 make bench              # benchmarks with allocation counts
 make vuln               # scan the root and example modules

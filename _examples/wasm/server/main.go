@@ -33,7 +33,7 @@ func main() {
 func run(ctx context.Context, addr, dir string) error {
 	for _, name := range []string{"main.wasm", "wasm_exec.js"} {
 		if _, err := os.Stat(filepath.Join(dir, name)); err != nil {
-			return fmt.Errorf("%w; build it as _examples/README.md describes", err)
+			return fmt.Errorf("%w; build the client first, as the examples README describes", err)
 		}
 	}
 	server, handler := newHandler(dir)

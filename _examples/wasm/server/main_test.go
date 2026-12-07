@@ -1,11 +1,15 @@
 package main
 
 import (
+	"context"
+	"errors"
 	"io"
+	"io/fs"
 	"net/http"
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 )
 
@@ -42,5 +46,17 @@ func TestServesPageAndBuild(t *testing.T) {
 			t.Errorf("GET %s: %d %q %q; want 200 %q %q", tc.path, resp.StatusCode,
 				resp.Header.Get("Content-Type"), body, tc.contentType, tc.body)
 		}
+	}
+}
+
+// The server does not start without the build outputs.
+func TestRunRequiresBuild(t *testing.T) {
+	dir := t.TempDir()
+	if err := os.WriteFile(filepath.Join(dir, "main.wasm"), []byte("wasm"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	err := run(context.Background(), "127.0.0.1:0", dir)
+	if !errors.Is(err, fs.ErrNotExist) || !strings.Contains(err.Error(), "wasm_exec.js") {
+		t.Fatalf("run without wasm_exec.js: %v", err)
 	}
 }

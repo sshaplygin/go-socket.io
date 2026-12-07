@@ -14,8 +14,9 @@ import (
 )
 
 // BenchmarkBrowserConnect measures the time from Connect to the CONNECT of the root
-// namespace in the browser, over polling only and over websocket only. Close of each
-// client runs outside the timer.
+// namespace in the browser, over polling only and over websocket only. Client creation,
+// Close and the wait for the closed client's goroutines to end run outside the timer, so
+// the close of one client does not overlap the next Connect.
 func BenchmarkBrowserConnect(b *testing.B) {
 	for _, bc := range []struct {
 		name      string
@@ -35,15 +36,19 @@ func BenchmarkBrowserConnect(b *testing.B) {
 				if err := cl.Connect(); err != nil {
 					b.Fatal(err)
 				}
+				// A stopped timer leaves no JavaScript timeout behind when the program exits.
+				timeout := time.NewTimer(5 * time.Second)
 				select {
 				case <-connected:
-				case <-time.After(5 * time.Second):
+				case <-timeout.C:
 					b.Fatal("timeout: CONNECT")
 				}
 				b.StopTimer()
+				timeout.Stop()
 				if err := cl.Close(); err != nil {
 					b.Fatal(err)
 				}
+				awaitNoLibraryGoroutines(b, 5*time.Second)
 				b.StartTimer()
 			}
 		})

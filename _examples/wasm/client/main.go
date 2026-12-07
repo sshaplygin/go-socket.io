@@ -47,7 +47,13 @@ func run(origin string) error {
 	if err := cl.Connect(); err != nil {
 		return fmt.Errorf("connect %s: %w", origin, err)
 	}
-	conn := <-connected
+	// Connect returns when the namespace CONNECT is sent, not when the server answers.
+	var conn client.Conn
+	select {
+	case conn = <-connected:
+	case <-time.After(5 * time.Second):
+		return errors.New("no CONNECT within 5 s")
+	}
 	fmt.Println("connect:", conn.ID())
 
 	acks := make(chan string, 1)

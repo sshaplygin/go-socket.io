@@ -87,7 +87,9 @@ test-stress-load:
 # BROWSER_COVER receives the statement profile of engineio/transport/browser, which
 # cover-check cannot see. bench-browser runs BenchmarkBrowserConnect of internal/browsertest
 # in the same way, ten times, in place of the tests: the time from Connect to the CONNECT
-# of the root namespace, over polling and over websocket. It has no timing threshold.
+# of the root namespace, over polling and over websocket. It has no timing threshold. Both
+# targets also fail on a "--- FAIL" line: go test exits 0 when a benchmark fails in a
+# repetition after the first.
 WASMBROWSERTEST_VERSION := v0.11.0
 BROWSER_COUNT ?= 1
 BROWSER_COVER ?= browser-cover.out
@@ -134,6 +136,8 @@ test-browser bench-browser:
 	cat "$$tmp/test.log"; \
 	if grep -E 'call to released function|Go program has already exited|Uncaught' "$$tmp/test.log" >/dev/null; then \
 		echo "$@: JavaScript error in the test output" >&2; test $$status -ne 0 || status=1; fi; \
+	if grep -E '^[[:space:]]*--- FAIL' "$$tmp/test.log" >/dev/null; then \
+		echo "$@: a failure in the test output" >&2; test $$status -ne 0 || status=1; fi; \
 	if test $$status -ne 0; then echo "==> server output" >&2; cat "$$tmp/server.log" >&2; fi; \
 	test "$@" = bench-browser || test ! -s "$(BROWSER_COVER)" || go tool cover -func="$(BROWSER_COVER)" | tail -n 1; \
 	exit $$status

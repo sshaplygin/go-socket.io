@@ -253,7 +253,7 @@ declarations are not examined, and `TestAnyUsesDetects` pins the shapes it catch
 and `make freeze` in the `lint-v2` job and `make fixtures` (the fixtures and the inventory check)
 in the `gates-v2` job, both for every change that reaches these gates without selecting the
 root package for testing, and all of them as tests of the root package in every `go test` of
-`v2/` that selects it (every package on a push to master), including `min-go-v2` on Go 1.22
+`v2/` that selects it (every package on a push to master), including `min-go-v2` on Go 1.26
 with `GOTOOLCHAIN=local`.
 
 ## Package graph
@@ -304,5 +304,5 @@ taking `ctx`, both hook structs, hook chaining, option composition, `Server` as 
 emitted or broadcast payload, `Args2` order, auth handler, client handler, adapter
 factory without `ctx`, adapter method set, creating call without `ctx` or error, hook
 return, layer and constructor argument, Engine.IO packet identity. `TestCompileContracts`
-runs both and is part of `go test ./...`, so the `min-go-v2` job runs it on Go 1.22 with
+runs both and is part of `go test ./...`, so the `min-go-v2` job runs it on Go 1.26 with
 `GOTOOLCHAIN=local`.

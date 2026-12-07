@@ -6,6 +6,7 @@ import (
 	"go/token"
 	"go/types"
 	"os"
+	"path/filepath"
 	"regexp"
 	"strings"
 	"testing"
@@ -21,14 +22,8 @@ func TestInventoryListsEveryExportedSignature(t *testing.T) {
 	}
 	doc := string(raw)
 	fset := token.NewFileSet()
-	pkgs, err := parser.ParseDir(fset, ".", func(fi os.FileInfo) bool {
-		return !strings.HasSuffix(fi.Name(), "_test.go")
-	}, 0)
-	if err != nil {
-		t.Fatal(err)
-	}
-	pkg, ok := pkgs["socketio"]
-	if !ok {
+	files := parseRootPackage(t, fset)
+	if len(files) == 0 {
 		t.Fatal("package socketio not found")
 	}
 	check := func(name string) {
@@ -36,7 +31,7 @@ func TestInventoryListsEveryExportedSignature(t *testing.T) {
 			t.Errorf("docs/API.md does not list %s", name)
 		}
 	}
-	for _, file := range pkg.Files {
+	for _, file := range files {
 		for _, decl := range file.Decls {
 			switch d := decl.(type) {
 			case *ast.FuncDecl:
@@ -175,13 +170,7 @@ func TestInventoryResultTypesMatchDeclarations(t *testing.T) {
 		t.Errorf("docs/API.md abbreviates parser.Arguments as Args; write the declared type")
 	}
 	fset := token.NewFileSet()
-	pkgs, err := parser.ParseDir(fset, ".", func(fi os.FileInfo) bool {
-		return !strings.HasSuffix(fi.Name(), "_test.go")
-	}, 0)
-	if err != nil {
-		t.Fatal(err)
-	}
-	for _, file := range pkgs["socketio"].Files {
+	for _, file := range parseRootPackage(t, fset) {
 		for _, decl := range file.Decls {
 			switch d := decl.(type) {
 			case *ast.FuncDecl:
@@ -227,4 +216,28 @@ func TestInventoryResultTypesMatchDeclarations(t *testing.T) {
 			}
 		}
 	}
+}
+
+// parseRootPackage parses the non-test Go files of the current directory that belong to
+// package socketio, regardless of build constraints, as the deprecated parser.ParseDir did.
+func parseRootPackage(t *testing.T, fset *token.FileSet) []*ast.File {
+	t.Helper()
+	names, err := filepath.Glob("*.go")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var files []*ast.File
+	for _, name := range names {
+		if strings.HasSuffix(name, "_test.go") {
+			continue
+		}
+		file, err := parser.ParseFile(fset, name, nil, 0)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if file.Name.Name == "socketio" {
+			files = append(files, file)
+		}
+	}
+	return files
 }

@@ -26,7 +26,7 @@ internal tests live beside the implementation they verify.
 
 ## Commands
 
-Go 1.22+ is required. Linting uses golangci-lint v2.15.0; vulnerability checks use
+Go 1.22+ is required for v1 and Go 1.26+ for v2. Linting uses golangci-lint v2.15.0; vulnerability checks use
 `govulncheck` v1.9.0; browser tests use `wasmbrowsertest` v0.11.0
 (`make install-wasmbrowsertest`, version `WASMBROWSERTEST_VERSION` in the Makefile) and
 Google Chrome. Build those tools with a current Go toolchain.

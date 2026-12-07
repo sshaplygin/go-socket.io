@@ -72,7 +72,7 @@ func TestFragmentationAndIntermediatePing(t *testing.T) {
 				return
 			}
 		}
-		pong, err := ws.ReadFrame(peer)
+		pong, err := readFrame(peer)
 		if err != nil || pong.Header.OpCode != ws.OpPong || pong.Header.Masked || string(pong.Payload) != "probe" {
 			done <- fmt.Errorf("invalid pong %+v: %v", pong, err)
 			return
@@ -108,7 +108,7 @@ func TestStandaloneControlFrames(t *testing.T) {
 				return
 			}
 		}
-		pong, err := ws.ReadFrame(peer)
+		pong, err := readFrame(peer)
 		if err != nil || pong.Header.OpCode != ws.OpPong || len(pong.Payload) != 0 {
 			done <- fmt.Errorf("invalid empty pong %+v: %v", pong, err)
 			return
@@ -158,7 +158,7 @@ func TestReadFailures(t *testing.T) {
 			// before the connection closes, not a bare TCP close.
 			reply := make(chan ws.Frame, 1)
 			go func() {
-				f, err := ws.ReadFrame(peer)
+				f, err := readFrame(peer)
 				if err != nil {
 					t.Errorf("no close frame: %v", err)
 				}
@@ -191,7 +191,7 @@ func TestClientSideViolationClosesMasked(t *testing.T) {
 		_ = ws.WriteFrame(server, ws.NewBinaryFrame([]byte("123456"))) // server frames are unmasked
 	}()
 	go func() {
-		f, err := ws.ReadFrame(server)
+		f, err := readFrame(server)
 		if err != nil {
 			t.Errorf("no close frame: %v", err)
 		}
@@ -238,7 +238,7 @@ func TestTruncatedAndClosed(t *testing.T) {
 			done <- err
 			return
 		}
-		reply, err := ws.ReadFrame(peer)
+		reply, err := readFrame(peer)
 		if err == nil && reply.Header.OpCode != ws.OpClose {
 			err = errors.New("missing close reply")
 		}
@@ -313,12 +313,12 @@ func TestCloseReplyPreventsConcurrentDataWrite(t *testing.T) {
 			peerDone <- err
 			return
 		}
-		reply, err := ws.ReadFrame(peer)
+		reply, err := readFrame(peer)
 		if err != nil || reply.Header.OpCode != ws.OpClose {
 			peerDone <- fmt.Errorf("missing close reply: %+v %v", reply, err)
 			return
 		}
-		if next, err := ws.ReadFrame(peer); err == nil {
+		if next, err := readFrame(peer); err == nil {
 			peerDone <- fmt.Errorf("frame after close reply: %+v", next)
 			return
 		}
@@ -481,7 +481,7 @@ func TestCloseDuringDrainKeepsFrameDeliverable(t *testing.T) {
 			if err := p.SetReadDeadline(time.Now().Add(5 * time.Second)); err != nil {
 				t.Fatal(err)
 			}
-			f, err := ws.ReadFrame(p)
+			f, err := readFrame(p)
 			if err != nil {
 				t.Fatalf("close frame: %v", err)
 			}
@@ -491,7 +491,7 @@ func TestCloseDuringDrainKeepsFrameDeliverable(t *testing.T) {
 			if code, _ := ws.ParseCloseFrameData(f.Payload); code != tc.code {
 				t.Errorf("status %d; want %d", code, tc.code)
 			}
-			if _, err := ws.ReadFrame(p); !errors.Is(err, io.EOF) {
+			if _, err := readFrame(p); !errors.Is(err, io.EOF) {
 				t.Errorf("after the close frame: %v; want EOF", err)
 			}
 			// The peer keeps its side open, so only the drain timeout ends this.
@@ -521,4 +521,23 @@ func TestCloseWithoutFrameClosesAtOnce(t *testing.T) {
 	default:
 		t.Fatal("Close left the socket open")
 	}
+}
+
+// readFrame reads one frame from r without unmasking its payload, as the deprecated
+// ws.ReadFrame does. The payload limit keeps a broken peer in a test from exhausting
+// memory; the frames of these tests are small.
+func readFrame(r io.Reader) (ws.Frame, error) {
+	h, err := ws.ReadHeader(r)
+	if err != nil {
+		return ws.Frame{Header: h}, err
+	}
+	if h.Length > 1<<20 {
+		return ws.Frame{Header: h}, fmt.Errorf("frame payload of %d bytes exceeds the test limit", h.Length)
+	}
+	f := ws.Frame{Header: h}
+	if h.Length > 0 {
+		f.Payload = make([]byte, h.Length)
+		_, err = io.ReadFull(r, f.Payload)
+	}
+	return f, err
 }

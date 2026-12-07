@@ -2367,7 +2367,7 @@ Root-module changes are additive to the frozen contract, as in M3A: no exported 
 `Options`, `Hooks`, the root API, `transport.Transport` or `transport.Conn` changes. The
 default `Options.Transports` stays `[polling, websocket]`. The root module gets no new
 dependency: `quic-go`, `webtransport-go` and `golang.org/x/net` stay out of its build list,
-and its `go` directive stays at 1.22.
+and its `go` directive stays at 1.26.
 
 | Transport | HTTP version | Reference | Clients it serves |
 | --- | --- | --- | --- |

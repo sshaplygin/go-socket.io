@@ -71,8 +71,19 @@ func TestMain(m *testing.M) {
 	// When the program goes idle, the js/wasm runtime schedules a JavaScript timeout for its
 	// earliest timer and keeps it when that timer is stopped. If it comes due after the
 	// program exits, the page logs "Go program has already exited", which make
-	// test-browser and make bench-browser reject. A short sleep makes the runtime replace
-	// that timeout with one that fires before the exit.
-	time.Sleep(time.Millisecond)
+	// test-browser and make bench-browser reject. The runtime replaces that timeout only
+	// when it goes idle with an earlier timer, and clears it only when the timeout itself
+	// resumes the program; a garbage collection, a running goroutine or another JavaScript
+	// event can keep one short sleep from doing either. drainIdleTimeout finishes the
+	// collection and sleeps several times, so that a sleep ends through its own timeout.
+	drainIdleTimeout()
 	os.Exit(code)
+}
+
+// drainIdleTimeout leaves no runtime timeout pending before the program exits; see TestMain.
+func drainIdleTimeout() {
+	runtime.GC()
+	for i := 0; i < 10; i++ {
+		time.Sleep(time.Millisecond)
+	}
 }

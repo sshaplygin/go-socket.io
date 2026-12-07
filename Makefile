@@ -90,7 +90,7 @@ test-stress-load:
 # of the root namespace, over polling and over websocket. It has no timing threshold. Both
 # targets also fail when "--- FAIL" appears anywhere in the output: go test exits 0 when a
 # benchmark fails in a repetition after the first, and prints that failure after the
-# benchmark name on the same line unless it failed in the b.N=1 probe.
+# benchmark name on the same line; only a failed b.N=1 probe adds a line that starts with it.
 WASMBROWSERTEST_VERSION := v0.11.0
 BROWSER_COUNT ?= 1
 BROWSER_COVER ?= browser-cover.out

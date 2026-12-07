@@ -11,7 +11,7 @@ import (
 )
 
 // TestCompileContracts compiles the positive fixture and every negative one with the
-// active go toolchain, which CI runs on Go 1.22 with GOTOOLCHAIN=local (job min-go).
+// active go toolchain, which CI runs on Go 1.26 with GOTOOLCHAIN=local (job min-go-v2).
 // A negative fixture must fail inside its invalid.go with every fragment of its
 // diagnostic.txt, so an import or toolchain failure alone cannot pass it.
 func TestCompileContracts(t *testing.T) {

@@ -1550,7 +1550,7 @@ the `v2/README.md` badge and links target v2 (the grep below and the Acceptance)
 Update the links in `engineio/README.md` and the import paths of `contrib/otel` and
 `adapters/*`. Task 2.5D migrates all non-Redis examples to
 `socket.io-client@4` and the generic API, pinning maintained framework versions
-compatible with Go 1.22; Redis examples remain deferred to 4b.
+compatible with Go 1.26, the v2 minimum; Redis examples remain deferred to 4b.
 
 `docs/MIGRATION.md` owns the v1-to-v2 facts; 2.5M diagnostics and the v2 godoc link to
 its anchors. Besides the two items above it covers:
@@ -2457,7 +2457,7 @@ transport, an upgrade from a non-pausing transport that is neither advertised no
 the heartbeat, close, and a first packet that is missing, malformed or names an unknown
 `sid`; each test checks connection and goroutine cleanup. The existing Engine.IO tests pass
 unmodified under `-race`. A test fails when the method set of `transport.Transport` or
-`transport.Conn` changes. `make graph freeze fixtures` and the Go 1.22 job pass. API.md,
+`transport.Conn` changes. `make graph freeze fixtures` and the `min-go-v2` job pass. API.md,
 V2_PROTOCOL and CHANGELOG list the additions.
 
 Acceptance for 7.1: with default options the `upgrades` list of the OPEN packet and every
@@ -2485,8 +2485,8 @@ PARITY mark it as such.
 - An example serves TLS with the switch set.
 
 Tests run in a helper process started with the switch, because the standard library reads
-it once at start. Below Go 1.24 they skip with a logged reason; one CI job requires them to
-run. The test client is the standard library HTTP/2 client with the RFC 8441 handshake and
+it once at start. Every Go release that v2 supports (1.26 and later) has the switch, so
+they do not skip. The test client is the standard library HTTP/2 client with the RFC 8441 handshake and
 the existing framing.
 
 | Test | Asserts |
@@ -2583,7 +2583,7 @@ exchanges events and acknowledgements in both directions.
 Entry: 7.5 and the owner's confirmation that it is needed. V2 extension without a Node
 reference. The transport carries Engine.IO packets on plain HTTP/2 request and response
 bodies, without a WebSocket handshake and without the extended CONNECT switch, so the
-server runs on Go 1.22. A proxy that buffers request bodies or speaks HTTP/1.1 to the
+server does not depend on it. A proxy that buffers request bodies or speaks HTTP/1.1 to the
 server breaks it.
 
 The transport has its own name, uses the WebTransport packet framing and the 7.2 stream

@@ -383,8 +383,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        # oldstable is below the go directive of v2/go.mod; min-go-v2 tests the minimum.
-        go: ['stable']
+        go: ['stable', 'oldstable']
         os: ${{ fromJSON((github.event_name == 'schedule' || github.event_name == 'workflow_dispatch') && '["ubuntu-latest","macos-latest","windows-latest"]' || '["ubuntu-latest"]') }}
     env:
       PKGS: ${{ needs.changes.outputs.v2_packages }}

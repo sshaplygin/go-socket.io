@@ -144,6 +144,11 @@ are recorded in Git commits and PRs; see the [contribution policy](../CONTRIBUTI
 
 ### Changed
 
+- The module requires Go 1.26 (was 1.22), because `github.com/gobwas/ws` v1.5.0 declares it.
+  That release fixes GO-2026-6940 (GHSA-4xr6-hc3h-f6jq): the `wsutil` readers allocated a
+  buffer of the payload length that a peer declared in the frame header before reading the
+  payload, so an unauthenticated peer could exhaust memory.
+
 - The module path is `github.com/sshaplygin/go-socket.io/v2`, and the module lives in `v2/`
   of the repository (repository restructure, step B). Imports of the v2 packages change from
   `github.com/sshaplygin/go-socket.io/<pkg>` to `github.com/sshaplygin/go-socket.io/v2/<pkg>`.

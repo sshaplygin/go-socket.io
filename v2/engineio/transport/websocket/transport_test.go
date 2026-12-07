@@ -103,7 +103,7 @@ func TestWireFormat(t *testing.T) {
 		op   ws.OpCode
 		body string
 	}{{ws.OpText, "4hello"}, {ws.OpBinary, "\x00\x01\x02"}, {ws.OpText, "2"}} {
-		f, err := ws.ReadFrame(src)
+		f, err := readFrame(src)
 		require.NoError(t, err)
 		assert.Equal(t, want.op, f.Header.OpCode)
 		assert.True(t, f.Header.Fin)
@@ -138,12 +138,12 @@ func TestInvalidPacketClosesWith1002(t *testing.T) {
 			_, _, _, err = sc.NextReader()
 			require.ErrorIs(t, err, ErrInvalidPacket)
 			require.NoError(t, raw.SetReadDeadline(time.Now().Add(5*time.Second)))
-			f, err := ws.ReadFrame(raw)
+			f, err := readFrame(raw)
 			require.NoError(t, err)
 			code, _ := ws.ParseCloseFrameData(f.Payload)
 			assert.Equal(t, ws.OpClose, f.Header.OpCode)
 			assert.Equal(t, ws.StatusProtocolError, code)
-			_, err = ws.ReadFrame(raw)
+			_, err = readFrame(raw)
 			require.Error(t, err, "the close frame is followed by the end of the stream")
 		})
 	}
@@ -185,7 +185,7 @@ func TestMaxPayload(t *testing.T) {
 	_, _, _, err = srv.NextReader()
 	require.ErrorIs(t, err, ErrTooLarge)
 	require.NoError(t, raw.SetReadDeadline(time.Now().Add(5*time.Second)))
-	f, err := ws.ReadFrame(raw)
+	f, err := readFrame(raw)
 	require.NoError(t, err)
 	code, _ := ws.ParseCloseFrameData(f.Payload)
 	assert.Equal(t, ws.StatusMessageTooBig, code)
@@ -216,11 +216,11 @@ func TestCloseFrameSurvivesUnreadData(t *testing.T) {
 	// frame must still reach the peer.
 	require.NoError(t, srv.Close())
 	require.NoError(t, raw.SetReadDeadline(time.Now().Add(5*time.Second)))
-	f, err := ws.ReadFrame(raw)
+	f, err := readFrame(raw)
 	require.NoError(t, err)
 	code, _ := ws.ParseCloseFrameData(f.Payload)
 	assert.Equal(t, ws.StatusMessageTooBig, code)
-	_, err = ws.ReadFrame(raw)
+	_, err = readFrame(raw)
 	assert.ErrorIs(t, err, io.EOF)
 
 	// The reads and writes of the failed connection stop at once.
@@ -308,7 +308,7 @@ func TestPeerCloseFrame(t *testing.T) {
 	require.ErrorAs(t, err, &closed)
 	assert.Equal(t, ws.StatusGoingAway, closed.Code)
 	require.NoError(t, raw.SetReadDeadline(time.Now().Add(5*time.Second)))
-	f, err := ws.ReadFrame(raw)
+	f, err := readFrame(raw)
 	require.NoError(t, err)
 	code, _ := ws.ParseCloseFrameData(f.Payload)
 	assert.Equal(t, ws.OpClose, f.Header.OpCode)

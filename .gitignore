@@ -10,3 +10,6 @@ profile.cov
 *.prof
 *.svg
 */node_modules
+# Build outputs of the WebAssembly example (_examples/README.md).
+/_examples/wasm/main.wasm
+/_examples/wasm/wasm_exec.js

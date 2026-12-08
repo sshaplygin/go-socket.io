@@ -42,7 +42,7 @@ func transportOf(c client.Conn) string {
 }
 
 // awaitNoLibraryGoroutines waits up to bound for the goroutine gate of TestMain to pass.
-func awaitNoLibraryGoroutines(t *testing.T, bound time.Duration) {
+func awaitNoLibraryGoroutines(t testing.TB, bound time.Duration) {
 	t.Helper()
 	deadline := time.Now().Add(bound)
 	for leaks := libraryGoroutines(); len(leaks) != 0; leaks = libraryGoroutines() {

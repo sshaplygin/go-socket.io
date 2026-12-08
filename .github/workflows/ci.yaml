@@ -523,6 +523,26 @@ jobs:
         run: sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
       - name: Browser tests, three runs
         run: make test-browser BROWSER_COUNT=3
+      # Reported only: no comparison with the base and no timing threshold. A failed run is shown
+      # in the summary, the step log and an annotation, but does not fail the job, so a lost
+      # Chrome during the three-minute run cannot fail ci-ok; the browser tests above still do.
+      - name: Browser connect benchmark
+        continue-on-error: true
+        run: |
+          # The runner starts this script with bash -e; keep going to write the summary.
+          set +e -uo pipefail
+          make bench-browser | tee bench-browser.txt
+          status=${PIPESTATUS[0]}
+          {
+            echo '### Browser connect benchmark'
+            echo '```'
+            google-chrome --version
+            go version
+            grep -E '^(goos|goarch|pkg|cpu|Benchmark)' bench-browser.txt || true
+            echo "make bench-browser: exit $status"
+            echo '```'
+          } >> "$GITHUB_STEP_SUMMARY"
+          exit "$status"
 
   examples-v1:
     name: Build examples v1
@@ -538,6 +558,16 @@ jobs:
           check-latest: true
       - name: Build every example module
         run: make examples
+      - name: Size of the WebAssembly example client
+        run: |
+          set -euo pipefail
+          {
+            echo '### WebAssembly example size'
+            echo '```'
+            go version
+            make -s wasm-size
+            echo '```'
+          } >> "$GITHUB_STEP_SUMMARY"
 
   examples-v2:
     name: Check examples v2

@@ -1,0 +1,19 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <title>Go Socket.IO client in WebAssembly</title>
+</head>
+<body>
+  <p>The Go client runs in this page. Open the browser console to see its output.</p>
+  <script src="wasm_exec.js"></script>
+  <script>
+    const go = new Go();
+    // The client logs init_ms, the time from here to the start of its main.
+    globalThis.socketioInitStart = performance.now();
+    WebAssembly.instantiateStreaming(fetch("main.wasm"), go.importObject)
+      .then((result) => go.run(result.instance))
+      .catch((err) => console.error(err));
+  </script>
+</body>
+</html>

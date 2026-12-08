@@ -1,7 +1,7 @@
 EXAMPLES := $(patsubst %/go.mod,%,$(wildcard _examples/*/go.mod))
 CHAT_SKIP :=
 CHAT_COPIES := $(filter-out $(CHAT_SKIP),$(patsubst %/chat.go,%,$(wildcard _examples/*/chat.go)))
-LIFECYCLE_COPIES := $(wildcard _examples/*/lifecycle.go)
+LIFECYCLE_COPIES := $(wildcard _examples/*/lifecycle.go _examples/*/server/lifecycle.go)
 
 # Packages of test, test-race, test-stress and bench; CI passes the affected packages
 # chosen by .github/changes.
@@ -85,7 +85,12 @@ test-stress-load:
 # environment to the wasm program, whose wasm_exec.js fails when arguments and environment
 # pass about 8 KB, so go test runs with only the variables that it and the tests need.
 # BROWSER_COVER receives the statement profile of engineio/transport/browser, which
-# cover-check cannot see.
+# cover-check cannot see. bench-browser runs BenchmarkBrowserConnect of internal/browsertest
+# in the same way, ten times, in place of the tests: the time from Connect to the CONNECT
+# of the root namespace, over polling and over websocket. It has no timing threshold. Both
+# targets also fail when "--- FAIL" appears anywhere in the output: go test exits 0 when a
+# benchmark fails in a repetition after the first, and prints that failure after the
+# benchmark name on the same line; only a failed b.N=1 probe adds a line that starts with it.
 WASMBROWSERTEST_VERSION := v0.11.0
 BROWSER_COUNT ?= 1
 BROWSER_COVER ?= browser-cover.out
@@ -95,10 +100,10 @@ BROWSER_PKGS := ./internal/browsertest/... ./engineio/transport/browser/...
 install-wasmbrowsertest:
 	go install github.com/agnivade/wasmbrowsertest@$(WASMBROWSERTEST_VERSION)
 
-.PHONY: test-browser
-test-browser:
+.PHONY: test-browser bench-browser
+test-browser bench-browser:
 	@set -eu; \
-	runner=$$(command -v wasmbrowsertest) || { echo "test-browser: wasmbrowsertest is not on PATH; run make install-wasmbrowsertest" >&2; exit 1; }; \
+	runner=$$(command -v wasmbrowsertest) || { echo "$@: wasmbrowsertest is not on PATH; run make install-wasmbrowsertest" >&2; exit 1; }; \
 	tmp=$$(mktemp -d); pid=; \
 	trap 'exec 3>&-; test -z "$$pid" || wait $$pid || true; rm -f "$$tmp/stdin" "$$tmp/server.log" "$$tmp/test.log"; rmdir "$$tmp"' EXIT; \
 	trap 'exit 130' INT; trap 'exit 143' TERM; \
@@ -107,9 +112,9 @@ test-browser:
 	exec 3>"$$tmp/stdin"; \
 	i=0; until grep -q '^SOCKETIO_BROWSER_CLOSED_URL=' "$$tmp/server.log"; do \
 		if ! kill -0 $$pid 2>/dev/null; then \
-			cat "$$tmp/server.log" >&2; echo "test-browser: the server exited before it printed its URLs" >&2; exit 1; fi; \
+			cat "$$tmp/server.log" >&2; echo "$@: the server exited before it printed its URLs" >&2; exit 1; fi; \
 		i=$$((i + 1)); if test $$i -gt 300; then \
-			cat "$$tmp/server.log" >&2; echo "test-browser: the server printed no URL within 30 s" >&2; exit 1; fi; \
+			cat "$$tmp/server.log" >&2; echo "$@: the server printed no URL within 30 s" >&2; exit 1; fi; \
 		sleep 0.1; done; \
 	SOCKETIO_BROWSER_URL=$$(sed -n 's/^SOCKETIO_BROWSER_URL=//p' "$$tmp/server.log"); \
 	SOCKETIO_BROWSER_CLOSED_URL=$$(sed -n 's/^SOCKETIO_BROWSER_CLOSED_URL=//p' "$$tmp/server.log"); \
@@ -120,15 +125,22 @@ test-browser:
 		SOCKETIO_BROWSER_CLOSED_URL="$$SOCKETIO_BROWSER_CLOSED_URL" \
 		SOCKETIO_BROWSER_LEAK="$${SOCKETIO_BROWSER_LEAK:-}" go test "$$@"; }; \
 	status=0; \
-	browser_test -v -count=$(BROWSER_COUNT) -timeout 5m -exec "$$runner" -coverpkg=./engineio/transport/browser \
-		-coverprofile="$(BROWSER_COVER)" $(BROWSER_PKGS) >"$$tmp/test.log" 2>&1 3>&- || status=$$?; \
-	browser_test -v -count=$(BROWSER_COUNT) -timeout 5m -exec "$$runner" -run '^TestPlatformTransport' \
-		./client >>"$$tmp/test.log" 2>&1 3>&- || status=$$?; \
+	if test "$@" = bench-browser; then \
+		browser_test -run '^$$' -bench BrowserConnect -count 10 -timeout 10m -exec "$$runner" \
+			./internal/browsertest >"$$tmp/test.log" 2>&1 3>&- || status=$$?; \
+	else \
+		browser_test -v -count=$(BROWSER_COUNT) -timeout 5m -exec "$$runner" -coverpkg=./engineio/transport/browser \
+			-coverprofile="$(BROWSER_COVER)" $(BROWSER_PKGS) >"$$tmp/test.log" 2>&1 3>&- || status=$$?; \
+		browser_test -v -count=$(BROWSER_COUNT) -timeout 5m -exec "$$runner" -run '^TestPlatformTransport' \
+			./client >>"$$tmp/test.log" 2>&1 3>&- || status=$$?; \
+	fi; \
 	cat "$$tmp/test.log"; \
 	if grep -E 'call to released function|Go program has already exited|Uncaught' "$$tmp/test.log" >/dev/null; then \
-		echo "test-browser: JavaScript error in the test output" >&2; test $$status -ne 0 || status=1; fi; \
+		echo "$@: JavaScript error in the test output" >&2; test $$status -ne 0 || status=1; fi; \
+	if grep -F -e '--- FAIL' "$$tmp/test.log" >/dev/null; then \
+		echo "$@: a failure in the test output" >&2; test $$status -ne 0 || status=1; fi; \
 	if test $$status -ne 0; then echo "==> server output" >&2; cat "$$tmp/server.log" >&2; fi; \
-	test ! -s "$(BROWSER_COVER)" || go tool cover -func="$(BROWSER_COVER)" | tail -n 1; \
+	test "$@" = bench-browser || test ! -s "$(BROWSER_COVER)" || go tool cover -func="$(BROWSER_COVER)" | tail -n 1; \
 	exit $$status
 
 .PHONY: bench
@@ -141,8 +153,9 @@ lint: vet lint-go
 
 # golangci-lint of the root module, the packages that ./... skips (the Go client example,
 # the Engine.IO example, the README quick-start fixture and the .github tools), the
-# js/wasm files of the browser client and its tests, the browsertest-tagged fixture server
-# and every example module with the root configuration. The CI lint job runs this target
+# js/wasm files of the browser client and its tests, the browsertest-tagged fixture server,
+# every example module with the root configuration and the js/wasm client of the WebAssembly
+# example. The CI lint job runs this target
 # after its own Format step.
 .PHONY: lint-go
 lint-go:
@@ -152,13 +165,15 @@ lint-go:
 	golangci-lint run --build-tags browsertest ./internal/browsertest/...
 	@set -e; for d in $(EXAMPLES); do echo "==> golangci-lint $$d"; \
 		(cd $$d && golangci-lint run --config "$(CURDIR)/.golangci.yml" ./...); done
+	cd _examples/wasm && GOOS=js GOARCH=wasm golangci-lint run --config "$(CURDIR)/.golangci.yml" ./client
 
 # go vet of every Go file that a CI job compiles, so that a change of comments alone, which
 # runs only the lint job, cannot fail a job that the change skips: the root module under
 # each GOOS of the test matrix (a file excluded on linux, the GOOS of the lint job, is
 # checked only by its own GOOS), the conformance-tagged tests, the js/wasm files of the
-# browser client and its tests, the browsertest-tagged fixture server, the example modules
-# and engineio/_examples (vetted again by make examples), and the .github tools.
+# browser client and its tests, the browsertest-tagged fixture server, the example modules,
+# the js/wasm client of the WebAssembly example and engineio/_examples (vetted again by
+# make examples), and the .github tools.
 .PHONY: vet
 vet:
 	go vet ./.github/architecture ./.github/changes ./.github/stress
@@ -168,6 +183,7 @@ vet:
 	GOOS=js GOARCH=wasm go vet ./client/... ./engineio/... ./internal/browsertest/...
 	go vet -tags browsertest ./internal/browsertest/...
 	@set -e; for d in $(EXAMPLES); do echo "==> $$d"; (cd $$d && go vet ./...); done
+	cd _examples/wasm && GOOS=js GOARCH=wasm go vet ./client
 	go vet ./engineio/_examples
 
 # Runtime package boundaries are defined in docs/ARCHITECTURE.md.
@@ -229,6 +245,17 @@ examples:
 	@set -e; for f in $(LIFECYCLE_COPIES); do cmp $$f _examples/default-http/lifecycle.go; done
 	cd _examples/default-http && go test -race -count=1 ./...
 	cd _examples/gin-cors && go test -race -count=1 ./...
+	cd _examples/wasm && go test -race -count=1 ./server
+	cd _examples/wasm && GOOS=js GOARCH=wasm go build -o /dev/null ./client
+
+# The size of the WebAssembly example client, built without symbol and DWARF tables, raw and
+# compressed with gzip -9. The examples-v1 CI job writes it to its job summary.
+.PHONY: wasm-size
+wasm-size:
+	@set -eu; out=$$(mktemp); trap 'rm -f "$$out"' EXIT; \
+	(cd _examples/wasm && GOOS=js GOARCH=wasm go build -ldflags='-s -w' -o "$$out" ./client); \
+	echo "_examples/wasm/client, GOOS=js GOARCH=wasm go build -ldflags='-s -w':"; \
+	echo "main.wasm: $$(wc -c <"$$out" | tr -d ' ') bytes, $$(gzip -9 -c "$$out" | wc -c | tr -d ' ') bytes with gzip -9"
 
 .PHONY: examples-node
 # CONFORMANCE_NODE_MODULES selects the pinned socket.io-client used by the runner.

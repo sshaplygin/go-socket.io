@@ -90,7 +90,9 @@ ACK `welcome, Ann`.
 Runnable applications and launch instructions are in [_examples/](_examples/README.md).
 Start with the [net/http server](_examples/default-http/) or the
 [Go client](_examples/client/). The directory also includes ACKs, binary events,
-namespaces, middleware, framework integrations, Redis and graceful shutdown.
+namespaces, middleware, framework integrations, Redis and graceful shutdown. The
+[WebAssembly example](_examples/README.md#webassembly-client) runs the Go client in a
+browser page.
 
 To try Socket.IO in the browser, open the [online lab](https://sshaplygin.dev/labs/socketio/).
 

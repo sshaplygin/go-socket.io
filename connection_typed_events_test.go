@@ -3,8 +3,10 @@ package socketio
 import (
 	"context"
 	"errors"
+	"fmt"
 	eventImpl "github.com/sshaplygin/go-socket.io/internal/event"
 	"github.com/stretchr/testify/require"
+	"sync"
 	"testing"
 	"time"
 )
@@ -73,20 +75,43 @@ func TestTypedCheckedAdmissionAndLifetime(t *testing.T) {
 	require.ErrorIs(t, nc.SendEvent(context.Background(), "closed", eventImpl.ValueOf(1)), eventImpl.ErrSocketClosed)
 }
 
+// expiringContext is a caller context whose deadline the test reaches, not a
+// clock: after expire, Done is closed and Err returns context.DeadlineExceeded.
+type expiringContext struct {
+	context.Context
+	done chan struct{}
+	once sync.Once
+}
+
+func newExpiringContext() *expiringContext {
+	return &expiringContext{Context: context.Background(), done: make(chan struct{})}
+}
+
+func (c *expiringContext) Done() <-chan struct{} { return c.done }
+
+func (c *expiringContext) Err() error {
+	select {
+	case <-c.done:
+		return context.DeadlineExceeded
+	default:
+		return nil
+	}
+}
+
+func (c *expiringContext) expire() { c.once.Do(func() { close(c.done) }) }
+
 func TestTypedRequestAckCompletionCancellationAndDisconnect(t *testing.T) {
-	for _, mode := range []string{"success", "remote error", "malformed", "canceled", "deadline", "timeout", "disconnect"} {
+	for _, mode := range []string{"success", "remote error", "malformed", "canceled", "deadline", "disconnect"} {
 		t.Run(mode, func(t *testing.T) {
 			p := startConnectionPeer(t, 'S', connectionHooks{})
 			nc := p.nc.(*namespaceConn)
 			ctx, cancel := context.WithCancel(context.Background())
 			defer cancel()
+			// A deadline reached before admission sends nothing; this one is
+			// reached only after the request packet is observed.
+			deadline := newExpiringContext()
 			if mode == "deadline" {
-				var stop context.CancelFunc
-				ctx, stop = context.WithTimeout(ctx, 20*time.Millisecond)
-				defer stop()
-			}
-			if mode == "timeout" {
-				nc.ackTimeout = 20 * time.Millisecond
+				ctx = deadline
 			}
 			done := make(chan typedResult, 1)
 			go func() {
@@ -104,6 +129,8 @@ func TestTypedRequestAckCompletionCancellationAndDisconnect(t *testing.T) {
 				p.send(t, `31[null,"wrong"]`)
 			case "canceled":
 				cancel()
+			case "deadline":
+				deadline.expire()
 			case "disconnect":
 				nc.Disconnect()
 			}
@@ -124,8 +151,6 @@ func TestTypedRequestAckCompletionCancellationAndDisconnect(t *testing.T) {
 				require.ErrorIs(t, result.err, context.Canceled)
 			case "deadline":
 				require.ErrorIs(t, result.err, context.DeadlineExceeded)
-			case "timeout":
-				require.ErrorIs(t, result.err, eventImpl.ErrAckTimeout)
 			case "disconnect":
 				require.ErrorIs(t, result.err, eventImpl.ErrSocketClosed)
 			}
@@ -136,6 +161,27 @@ func TestTypedRequestAckCompletionCancellationAndDisconnect(t *testing.T) {
 			}
 		})
 	}
+}
+
+// RequestAck starts its acknowledgement bound before admission. An attempt
+// delayed past the bound returns ErrAckTimeout without an ACK ID or a packet;
+// the test repeats such attempts until the bound ends an admitted request.
+func TestTypedRequestAckTimeoutRemovesAdmittedEntry(t *testing.T) {
+	p := startConnectionPeer(t, 'S', connectionHooks{})
+	nc := p.nc.(*namespaceConn)
+	nc.ackTimeout = 20 * time.Millisecond
+	for attempt := 0; attempt < 50; attempt++ {
+		_, err := nc.RequestAck(context.Background(), "question", eventImpl.ValueOf(1), eventImpl.SchemaOf[int64]())
+		require.ErrorIs(t, err, eventImpl.ErrAckTimeout)
+		require.Zero(t, ackEntries(nc))
+		if id := nc.id.Load(); id != 0 {
+			require.Equal(t, fmt.Sprintf("2%d[\"question\",1]\n", id), recv(t, p.fc.out, "typed request"))
+			p.send(t, fmt.Sprintf("3%d[null,99]", id))
+			require.False(t, isDone(p.conn().closing))
+			return
+		}
+	}
+	t.Fatal("no request was admitted before its acknowledgement bound")
 }
 
 type reentrantTypedValue struct{ send func() }

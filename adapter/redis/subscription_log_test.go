@@ -207,11 +207,29 @@ func TestCloseLogsNoSubscriptionLoss(t *testing.T) {
 	require.NoError(t, blocked.Close())
 	requireQuiet(t, rec, n)
 
-	// Closing during an outage also ends the reconnect attempts quietly.
+	// Closing during an outage also ends the reconnect attempts quietly. Each
+	// attempt that Redis refuses before Close is logged, so the dispatcher is
+	// held in its third reconnect delay, after two such records, before n is
+	// taken: an attempt between n and Close would be logged as it should be.
 	other := newTestRedisBroadcast(t, s)
+	parked := make(chan struct{})
+	var waits atomic.Int32
+	wait := func(d time.Duration) <-chan time.Time {
+		if waits.Add(1) < 3 {
+			return time.After(d)
+		}
+		close(parked)
+		return nil
+	}
+	other.reconnectWait.Store(&wait)
 	s.Close()
-	require.Eventually(t, func() bool { return len(rec.records(n, msgSubscriptionLost)) == 1 },
-		5*time.Second, time.Millisecond)
+	select {
+	case <-parked:
+	case <-time.After(5 * time.Second):
+		t.Fatal("no third reconnect delay")
+	}
+	require.Len(t, rec.records(n, msgSubscriptionLost), 1)
+	require.Len(t, rec.records(n, msgResubscribeFailed), 2)
 	n = rec.len()
 	require.NoError(t, other.Close())
 	requireQuiet(t, rec, n)

@@ -1,17 +1,45 @@
 version: 2
 updates:
   - package-ecosystem: gomod
-    # The v1 module at the repository root and the v2 module in v2/.
-    directories: ["/", "/v2"]
+    # The v1 module at the repository root. golang.org/x/net v0.36.0 and later
+    # require Go 1.23, and an update would raise the go directive above the
+    # supported Go 1.22. The module reaches only x/net/proxy, through
+    # gorilla/websocket; `make vuln` checks that no x/net advisory is called.
+    directory: "/"
+    schedule:
+      interval: weekly
+    ignore:
+      - dependency-name: golang.org/x/net
+        versions: [">= 0.36.0"]
+    groups:
+      go-minor-patch:
+        update-types: ["minor", "patch"]
+  - package-ecosystem: gomod
+    # The v2 module, which requires Go 1.26.
+    directory: "/v2"
     schedule:
       interval: weekly
     groups:
       go-minor-patch:
         update-types: ["minor", "patch"]
   - package-ecosystem: gomod
-    # Standalone example and experiment modules, each with its own go.mod; add
-    # /v2/adapters/* and /v2/contrib/* here when those modules exist.
-    directories: ["/_examples/*", "/v2/_examples/*", "/v2/_experiments/*"]
+    # Standalone v1 example modules, each with its own go.mod. Most declare
+    # go 1.22 like the root module, so x/net has the same limit. The limit also
+    # applies to the framework examples that declare Go 1.26; `make vuln`
+    # scans them for called x/net advisories.
+    directories: ["/_examples/*"]
+    schedule:
+      interval: weekly
+    ignore:
+      - dependency-name: golang.org/x/net
+        versions: [">= 0.36.0"]
+    groups:
+      go-minor-patch:
+        update-types: ["minor", "patch"]
+  - package-ecosystem: gomod
+    # Standalone v2 example and experiment modules; add /v2/adapters/* and
+    # /v2/contrib/* here when those modules exist.
+    directories: ["/v2/_examples/*", "/v2/_experiments/*"]
     schedule:
       interval: weekly
     groups:

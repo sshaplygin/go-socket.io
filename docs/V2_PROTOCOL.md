@@ -53,16 +53,16 @@ described in [PROTOCOL.md](PROTOCOL.md#engineio-protocol-v3).
 - Write timeout: the `WriteTimeout` of the transports (default 10 s; a negative transport
   value disables it; `engineio.Options.WriteTimeout`, when positive, replaces it on the
   server) bounds each network write:
-  - a websocket message, on both sides, under the earlier of it and a deadline set through
-    `SetWriteDeadline`;
+  - a websocket message, on both sides, and the pong or close frame that answers the peer's;
   - the 101 response;
   - on the server, a polling response body, whose deadline net/http clears once the response
     is complete.
 
-  The wait for the next poll is not a write and is not bounded by it, and the control frames
-  the websocket transport answers (pong, close) are not either. An expired write closes the
-  session with reason `transport error`, also when a `PING` and other writers are queued
-  behind it. The Node server has no write timeout.
+  A deadline set through the connection's `SetWriteDeadline` also applies to these writes,
+  and the earlier of the two wins. The wait for the next poll is not a write and is not
+  bounded by it; the Go polling client's requests stay bounded by its `http.Client`. An
+  expired write closes the session with reason `transport error`, also when a `PING` and
+  other writers are queued behind it. The Node server has no write timeout.
 - Polling payload: packets are
   separated by the record separator `0x1e`; binary packets are base64 behind a `b`
   prefix; every body is `text/plain; charset=UTF-8`, and a POST of `application/octet-stream`
@@ -84,7 +84,9 @@ described in [PROTOCOL.md](PROTOCOL.md#engineio-protocol-v3).
   preflight included, so CORS headers written in front of the server stand. The websocket
   origin decision (`CheckOrigin`, or the same-origin rule when it is nil) does not depend on
   `DisableCORS`. v1 allowed every origin with credentials by default; v2 has no permissive
-  default.
+  default. The v2 default behaves as v1 `engineio.WithCORS(false)`, under which a
+  transport `CheckOrigin` still produced the headers for the origins it allowed;
+  `DisableCORS` is stricter and writes none.
 - WebSocket framing: one packet per data
   message. A text message is the type byte and the data; a binary message is the raw data of
   a MESSAGE packet with no type byte, and the text form `b` + base64 is read as a binary

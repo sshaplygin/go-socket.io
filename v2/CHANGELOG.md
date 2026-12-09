@@ -27,8 +27,9 @@ are recorded in Git commits and PRs; see the [contribution policy](../CONTRIBUTI
   `os.ErrDeadlineExceeded`; a shorter bound of the transport fails it with the transport's
   own error. Zero means 10 s; a negative value means no bound.
 - `WriteTimeout` (roadmap 2.1) on `websocket.Transport`, `polling.Transport` and
-  `engineio.Options`. It bounds each network write: a websocket message on both sides, the
-  101 response, and a server polling response body. Zero means 10 s; a negative transport
+  `engineio.Options`. It bounds each network write: a websocket message on both sides and
+  the pong or close frame that answers the peer's, the 101 response, and a server polling
+  response body; an earlier deadline set through `SetWriteDeadline` also applies. Zero means 10 s; a negative transport
   value means no bound; a positive `Options` value replaces the transport values on the
   server, and `Normalize` rejects a negative one.
 - `DisableCORS` (roadmap 2.1) on `polling.Transport` and `engineio.Options`. With it, no
@@ -276,13 +277,17 @@ are recorded in Git commits and PRs; see the [contribution policy](../CONTRIBUTI
   tried after a failed websocket attempt is dialed with the caller's scheme. Before, the
   websocket attempt left its `ws` scheme in the shared URL and the next attempt failed with
   `unsupported protocol scheme "ws"`.
-- Server writes are bounded by `WriteTimeout`, 10 s by default: a websocket message, the 101
-  response and a polling response body. Before, a peer that stopped reading held a write
+- Server writes are bounded by `WriteTimeout`, 10 s by default: a websocket message, the pong
+  or close frame that answers the peer's, the 101 response and a polling response body. Before, a peer that stopped reading held a write
   until the heartbeat deadline (`pingInterval + pingTimeout`, 80 s by default), and a
   polling response body had no deadline. An expired write closes the session with reason
   `transport error`.
-- The Go websocket client bounds each message write by `websocket.Transport.WriteTimeout`,
-  10 s by default; before, its writes had no deadline.
+- The Go websocket client bounds each message write, and each pong or close frame it
+  answers with, by `websocket.Transport.WriteTimeout`, 10 s by default; before, its writes
+  had no deadline.
+- A deadline set through `SetWriteDeadline` on a polling server connection also bounds the
+  write of a response body, where the earlier of it and `WriteTimeout` applies; before, it
+  bounded only the wait of `NextWriter` for a poll.
 - The session's heartbeat deadline bounds reads only. A write that fails after it is a
   `transport error`; before, any failure after that deadline was a `ping timeout`.
 - A poll response whose write fails ends the session: the writers waiting for the next

@@ -53,12 +53,13 @@ type messageConn struct {
 
 	// writeTimeout bounds each data message write and each control frame answer; zero
 	// means no bound. Under deadlineMu, userDeadline is the deadline set through
-	// setWriteDeadline and armed the deadline of the write in progress; the zero time
-	// means none.
+	// setWriteDeadline, armed the deadline of the write in progress and closeBy the
+	// deadline of closeWith; the zero time means none. The socket has the earliest.
 	writeTimeout time.Duration
 	deadlineMu   sync.Mutex
 	userDeadline time.Time
 	armed        time.Time
+	closeBy      time.Time
 }
 
 // newMessageConn wraps an upgraded connection. source supplies bytes already
@@ -161,13 +162,12 @@ func (c *messageConn) writeMessage(op ws.OpCode, data []byte) error {
 	return nil
 }
 
-// arm sets the deadline of a message write, or clears it with the zero time; the
-// socket's write deadline is the earlier of it and the deadline of setWriteDeadline.
+// arm sets the deadline of a message write, or clears it with the zero time.
 func (c *messageConn) arm(d time.Time) {
 	c.deadlineMu.Lock()
 	defer c.deadlineMu.Unlock()
 	c.armed = d
-	_ = c.raw.SetWriteDeadline(earlier(c.userDeadline, d))
+	_ = c.applyDeadline()
 }
 
 // setWriteDeadline sets the deadline of every write, which stays across message writes.
@@ -175,7 +175,12 @@ func (c *messageConn) setWriteDeadline(t time.Time) error {
 	c.deadlineMu.Lock()
 	defer c.deadlineMu.Unlock()
 	c.userDeadline = t
-	return c.raw.SetWriteDeadline(earlier(t, c.armed))
+	return c.applyDeadline()
+}
+
+// applyDeadline sets the earliest deadline on the socket; deadlineMu is held.
+func (c *messageConn) applyDeadline() error {
+	return c.raw.SetWriteDeadline(earlier(earlier(c.userDeadline, c.armed), c.closeBy))
 }
 
 // earlier returns the earlier of two deadlines, where the zero time means none.
@@ -236,10 +241,11 @@ func closeStatus(err error) ws.StatusCode {
 func (c *messageConn) closeWith(code ws.StatusCode) {
 	if code != 0 && c.closing.CompareAndSwap(false, true) && !c.closed.Load() {
 		c.draining.Store(true)
-		deadline := time.Now().Add(closeTimeout)
-		_ = c.raw.SetWriteDeadline(deadline)
+		c.deadlineMu.Lock()
+		c.closeBy = time.Now().Add(closeTimeout) // no later per-write deadline replaces it
+		_ = c.applyDeadline()
+		c.deadlineMu.Unlock()
 		c.writeMu.Lock()
-		c.arm(deadline) // a writer that held the lock cleared the deadline on return
 		frame := ws.NewCloseFrame(ws.NewCloseFrameBody(code, ""))
 		if c.state.ClientSide() {
 			frame = ws.MaskFrameInPlace(frame)

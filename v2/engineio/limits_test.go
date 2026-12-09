@@ -14,6 +14,7 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"github.com/sshaplygin/go-socket.io/v2/engineio"
+	"github.com/sshaplygin/go-socket.io/v2/engineio/client"
 	"github.com/sshaplygin/go-socket.io/v2/engineio/frame"
 	"github.com/sshaplygin/go-socket.io/v2/engineio/packet"
 	"github.com/sshaplygin/go-socket.io/v2/engineio/transport"
@@ -96,6 +97,35 @@ func TestServerKeepsTransportCopies(t *testing.T) {
 	opened := f.accept(t)
 	go func() { _ = readAll(opened) }()
 	requireTooBig(t, c, 301)
+}
+
+// TestOptionsKeepSharedTransports: the Options overrides reach the server's private
+// transport copies only. After NewServer with WriteTimeout, MaxPayload and DisableCORS
+// set, polling.Default, websocket.Default and configured transport structs keep their
+// values. The Go client ignores DisableCORS: a polling transport with it set dials.
+func TestOptionsKeepSharedTransports(t *testing.T) {
+	type fields struct {
+		pollWrite, wsWrite time.Duration
+		pollMax, wsMax     int
+		cors               bool
+	}
+	read := func(p *polling.Transport, w *websocket.Transport) fields {
+		return fields{p.WriteTimeout, w.WriteTimeout, p.MaxPayload, w.MaxPayload, p.DisableCORS}
+	}
+	pt, wt := &polling.Transport{WriteTimeout: time.Second}, &websocket.Transport{WriteTimeout: -1}
+	defaults, configured := read(polling.Default, websocket.Default), read(pt, wt)
+	for _, trs := range [][]transport.Transport{nil, {pt, wt}} {
+		srv := engineio.NewServer(&engineio.Options{WriteTimeout: time.Minute, MaxPayload: 77, DisableCORS: true, Transports: trs})
+		require.NoError(t, srv.Close())
+	}
+	require.Equal(t, defaults, read(polling.Default, websocket.Default))
+	require.Equal(t, configured, read(pt, wt))
+
+	f := newGuardFixture(t, &engineio.Options{})
+	cl, err := (&client.Dialer{Transports: []transport.Transport{&polling.Transport{DisableCORS: true}}}).Dial(f.url, nil)
+	require.NoError(t, err)
+	t.Cleanup(func() { _ = cl.Close() })
+	_ = f.accept(t)
 }
 
 // TestServerResolvesCheckOriginFallback: a polling transport without CheckOrigin uses

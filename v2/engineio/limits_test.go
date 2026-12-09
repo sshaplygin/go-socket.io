@@ -285,7 +285,8 @@ func TestWriteTimeoutStalledPeer(t *testing.T) {
 					returned := 0
 					for wait := time.After(3 * timeout); returned < peer.n; returned++ {
 						select {
-						case <-errs:
+						case err := <-errs:
+							require.NoError(t, err, "a write failed with WriteTimeout disabled")
 						case <-wait:
 							require.Empty(t, f.rec.Find("engineio: session close"))
 							return // writers are blocked; the cleanup closes the peer

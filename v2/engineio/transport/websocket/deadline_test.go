@@ -135,9 +135,9 @@ func TestMessageWriteDeadlines(t *testing.T) {
 		raw := server.(*conn).mc.raw
 		require.NoError(t, ws.WriteFrame(raw, ws.NewPingFrame([]byte("p"))))
 		require.NoError(t, raw.SetReadDeadline(time.Now().Add(5*time.Second)))
-		f, err := ws.ReadFrame(raw)
+		h, err := ws.ReadHeader(raw)
 		require.NoError(t, err)
-		require.Equal(t, ws.OpPong, f.Header.OpCode)
+		require.Equal(t, ws.OpPong, h.OpCode)
 	})
 	t.Run("earlier deadline", func(t *testing.T) {
 		client, _ := connPair(t, &Transport{})

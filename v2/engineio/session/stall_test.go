@@ -3,6 +3,7 @@ package session
 import (
 	"bytes"
 	"context"
+	"fmt"
 	"io"
 	"log/slog"
 	"net"
@@ -64,13 +65,15 @@ func stalledConn(t *testing.T, name string, timeout time.Duration) (transport.Co
 // deadline, the PING, a writer queued after it and the reader return, and the session
 // closes as "transport error". The peer reads the first 64 bytes and stops, so the write
 // is in flight (it holds the websocket write lock, or the batch of the only GET) before
-// the PING is sent; Session.ping is called directly, with no timer to race. The 4 s
-// margin covers copying the body under -race.
+// the PING is sent; Session.ping is called directly, with no timer to race. Without the
+// PING, only the failed write can end the session: on polling the queued writer waits
+// for a poll that never comes until the failure closes the payload. The 4 s margin
+// covers copying the body under -race.
 func TestStalledPeerReleasesQueuedWriters(t *testing.T) {
 	const timeout, margin = 300 * time.Millisecond, 4 * time.Second
 	for _, name := range []string{"websocket", "polling"} {
-		for _, ping := range []bool{true} {
-			t.Run(name, func(t *testing.T) {
+		for _, ping := range []bool{true, false} {
+			t.Run(fmt.Sprintf("%s/ping=%v", name, ping), func(t *testing.T) {
 				conn, peer := stalledConn(t, name, timeout)
 				rec := logtest.NewRecorder()
 				params := transport.ConnParameters{PingInterval: time.Hour, PingTimeout: time.Hour}

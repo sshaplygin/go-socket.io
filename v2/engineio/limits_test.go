@@ -233,30 +233,44 @@ func stallWriters(conn engineio.Conn, n, size int) <-chan error {
 // negative value keeps their value; a negative transport value disables the bound, and
 // the writers stay blocked.
 //
-// The websocket peer never calls NextReader; the polling peer sends a GET and never reads
-// the response. 32 messages of 512 KiB on websocket, and one 16 MiB polling body, exceed
-// what the loopback socket buffers hold. The 4 s margin covers building and copying that
-// body under -race and stays below the 10 s default, so a transport value replaced by the
-// default still fails. session.TestStalledPeerReleasesQueuedWriters puts a PING behind
-// the stalled write; here the default ping interval sends none.
+// The websocket peer never calls NextReader; the polling peer sends a GET and reads only
+// the first 12 bytes of the response, the status line up to its code. 32 messages of
+// 512 KiB on websocket, and a polling body of up to four 16 MiB packets, exceed what the
+// loopback socket buffers hold. WriteTimeout runs from the start of a write, not from the
+// call of NextWriter: the server copies and encodes the polling body first, which took
+// up to 2.5 s for 64 MiB under -race on a loaded Linux host. The polling peer therefore reports the
+// start of the write, when the status line arrives, within 60 s, and the bound is
+// measured from there; a websocket write starts at once. The 4 s margin stays below the
+// 10 s default, so a transport value replaced by the default still fails.
+// session.TestStalledPeerReleasesQueuedWriters puts a PING behind the stalled write; here
+// the default ping interval sends none.
 func TestWriteTimeoutStalledPeer(t *testing.T) {
 	const timeout, margin = 200 * time.Millisecond, 4 * time.Second
 	peers := []struct {
 		name    string
 		n, size int
-		open    func(t *testing.T, f *guardFixture)
+		// open connects the peer; the function it returns waits for the stalled write.
+		open func(t *testing.T, f *guardFixture) (started func())
 	}{
-		{"websocket", 32, 512 << 10, func(t *testing.T, f *guardFixture) {
+		{"websocket", 32, 512 << 10, func(t *testing.T, f *guardFixture) func() {
 			_, err := f.dial(t, "", nil)
 			require.NoError(t, err)
+			return func() {}
 		}},
-		{"polling", 4, 16 << 20, func(t *testing.T, f *guardFixture) {
+		{"polling", 4, 16 << 20, func(t *testing.T, f *guardFixture) func() {
 			sid := openPolling(t, f.url)
 			c, err := net.Dial("tcp", strings.TrimPrefix(f.url, "http://"))
 			require.NoError(t, err)
 			t.Cleanup(func() { _ = c.Close() })
 			_, err = io.WriteString(c, "GET /?EIO=4&transport=polling&sid="+sid+" HTTP/1.1\r\nHost: x\r\n\r\n")
 			require.NoError(t, err)
+			return func() {
+				head := make([]byte, len("HTTP/1.1 200"))
+				require.NoError(t, c.SetReadDeadline(time.Now().Add(time.Minute)))
+				_, err := io.ReadFull(c, head)
+				require.NoError(t, err, "the poll response did not start")
+				require.Equal(t, "HTTP/1.1 200", string(head))
+			}
 		}},
 	}
 	transports := func(d time.Duration) []transport.Transport {
@@ -276,10 +290,11 @@ func TestWriteTimeoutStalledPeer(t *testing.T) {
 			t.Run(tc.name+"/"+peer.name, func(t *testing.T) {
 				opts := tc.opts
 				f := newGuardFixture(t, &opts)
-				peer.open(t, f)
+				started := peer.open(t, f)
 				conn := f.accept(t)
 				go func() { _ = readAll(conn) }()
 				errs := stallWriters(conn, peer.n, peer.size)
+				started()
 				if !tc.bounded {
 					returned := 0
 					for wait := time.After(3 * timeout); returned < peer.n; returned++ {

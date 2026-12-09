@@ -24,8 +24,9 @@ type Transport struct {
 
 	// WriteTimeout bounds, on the server only, the write of each response body, which is
 	// sent with its Content-Length and flushed. When the bound passes during the write,
-	// the transport sets a write deadline in the past through http.ResponseController,
-	// which fails the write at once; it never sets a later deadline. The deadline that
+	// or has passed before it, the transport sets a write deadline in the past through
+	// http.ResponseController, which fails the write at once, so that a body whose bound
+	// has passed is not sent; it never sets a later deadline. The deadline that
 	// http.Server.WriteTimeout gives the response therefore still applies when it is
 	// earlier: over HTTP/1.x net/http counts it from the end of the request headers, over
 	// HTTP/2 from the start of the stream, so it also covers the wait of a long poll. A

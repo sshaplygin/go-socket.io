@@ -56,9 +56,10 @@ described in [PROTOCOL.md](PROTOCOL.md#engineio-protocol-v3).
   - a websocket message, on both sides, and the pong or close frame that answers the peer's;
   - the 101 response;
   - on the server, a polling response body (a poll or the `ok` of a POST), sent with its
-    `Content-Length` and flushed. When the bound passes during the write, the transport
-    sets a write deadline in the past through `http.ResponseController`, which fails the
-    write at once; it never sets a later deadline. The deadline of the application's
+    `Content-Length` and flushed. When the bound passes during the write, or has passed
+    before it, the transport sets a write deadline in the past through
+    `http.ResponseController`, which fails the write at once, so that a body whose bound
+    has passed is not sent; it never sets a later deadline. The deadline of the application's
     `http.Server.WriteTimeout` thus still applies when it is earlier: over HTTP/1.x it
     runs from the end of the request headers, over HTTP/2 from the start of the stream,
     and in both cases it covers the wait of a long poll.

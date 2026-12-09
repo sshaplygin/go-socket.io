@@ -39,10 +39,11 @@ type Options struct {
 	// WriteTimeout, when positive, replaces the WriteTimeout of the server's polling and
 	// websocket transports: the bound of each network write of a polling response
 	// body, of a websocket message and of the 101 response. An expired write closes
-	// the session with reason "transport error". Zero keeps the transport values, 10 s
-	// by default, where a negative value disables the bound (Node's server has no
-	// write timeout); Normalize rejects a negative value and NewServer treats it as
-	// zero.
+	// the session with reason "transport error". A shorter http.Server.WriteTimeout
+	// still bounds polling responses, as polling.Transport.WriteTimeout says. Zero keeps
+	// the transport values, 10 s by default, where a negative value disables the bound
+	// (Node's server has no write timeout); Normalize rejects a negative value and
+	// NewServer treats it as zero.
 	WriteTimeout time.Duration
 
 	// DisableCORS, when true, sets DisableCORS on the server's polling transport: no

@@ -7,7 +7,9 @@ import (
 	"net"
 	"net/http"
 	"net/url"
+	"strconv"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"time"
 
@@ -125,9 +127,13 @@ func (c *serverConn) bodyDeadline() time.Time {
 	return d
 }
 
-// progressWriter writes a response body and records whether a write was attempted.
-// The deadline of c.bodyDeadline bounds the write and the rest of the response; net/http
-// clears it once the response is complete.
+// progressWriter writes a response body with its Content-Length, flushes it and records
+// whether a write was attempted. When the deadline of c.bodyDeadline passes during the
+// write and flush, it sets a write deadline in the past through http.ResponseController,
+// which fails them at once. A deadline in the past only brings the end of the write
+// forward: a deadline net/http derived from http.Server.WriteTimeout still applies when
+// it is earlier. A ResponseWriter that does not support SetWriteDeadline
+// (http.ErrNotSupported) leaves the write unbounded.
 type progressWriter struct {
 	w     http.ResponseWriter
 	c     *serverConn
@@ -135,12 +141,37 @@ type progressWriter struct {
 }
 
 func (p *progressWriter) Write(b []byte) (int, error) {
-	p.wrote = true
+	rc := http.NewResponseController(p.w)
 	if d := p.c.bodyDeadline(); !d.IsZero() {
-		// http.ErrNotSupported, as with a recorder, leaves the write unbounded.
-		_ = http.NewResponseController(p.w).SetWriteDeadline(d)
+		var mu sync.Mutex
+		done := false
+		expire := time.AfterFunc(time.Until(d), func() {
+			mu.Lock()
+			defer mu.Unlock()
+			if !done { // the handler still owns the response
+				_ = rc.SetWriteDeadline(time.Unix(1, 0))
+			}
+		})
+		defer func() {
+			mu.Lock()
+			done = true
+			mu.Unlock()
+			expire.Stop()
+		}()
 	}
-	return p.w.Write(b)
+	if !p.wrote {
+		p.w.Header().Set("Content-Length", strconv.Itoa(len(b)))
+	}
+	p.wrote = true
+	n, err := p.w.Write(b)
+	if err == nil {
+		// Without the flush, net/http would write a short body after the handler,
+		// outside the bound.
+		if err = rc.Flush(); errors.Is(err, http.ErrNotSupported) {
+			err = nil
+		}
+	}
+	return n, err
 }
 
 func (c *serverConn) ServeHTTP(w http.ResponseWriter, r *http.Request) {

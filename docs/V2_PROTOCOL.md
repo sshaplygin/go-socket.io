@@ -55,11 +55,16 @@ described in [PROTOCOL.md](PROTOCOL.md#engineio-protocol-v3).
   server) bounds each network write:
   - a websocket message, on both sides, and the pong or close frame that answers the peer's;
   - the 101 response;
-  - on the server, a polling response body, whose deadline net/http clears once the response
-    is complete.
+  - on the server, a polling response body (a poll or the `ok` of a POST), sent with its
+    `Content-Length` and flushed. When the bound passes during the write, the transport
+    sets a write deadline in the past through `http.ResponseController`, which fails the
+    write at once; it never sets a later deadline. The deadline of the application's
+    `http.Server.WriteTimeout` thus still applies when it is earlier: over HTTP/1.x it
+    runs from the end of the request headers, over HTTP/2 from the start of the stream,
+    and in both cases it covers the wait of a long poll.
 
   A deadline set through the connection's `SetWriteDeadline` also applies to these writes,
-  and the earlier of the two wins. The wait for the next poll is not a write and is not
+  and the earliest wins. The wait for the next poll is not a write and is not
   bounded by it; the Go polling client's requests stay bounded by its `http.Client`. An
   expired write closes the session with reason `transport error`, also when a `PING` and
   other writers are queued behind it. The Node server has no write timeout.

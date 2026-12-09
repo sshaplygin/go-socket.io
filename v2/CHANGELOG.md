@@ -278,10 +278,14 @@ are recorded in Git commits and PRs; see the [contribution policy](../CONTRIBUTI
   websocket attempt left its `ws` scheme in the shared URL and the next attempt failed with
   `unsupported protocol scheme "ws"`.
 - Server writes are bounded by `WriteTimeout`, 10 s by default: a websocket message, the pong
-  or close frame that answers the peer's, the 101 response and a polling response body. Before, a peer that stopped reading held a write
-  until the heartbeat deadline (`pingInterval + pingTimeout`, 80 s by default), and a
-  polling response body had no deadline. An expired write closes the session with reason
-  `transport error`.
+  or close frame that answers the peer's, the 101 response and a polling response body.
+  Before, a peer that stopped reading held a write until the heartbeat deadline
+  (`pingInterval + pingTimeout`, 80 s by default), and a polling response body had no
+  deadline. An expired write closes the session with reason `transport error`. A shorter
+  `http.Server.WriteTimeout` still bounds polling responses: the transport never extends
+  the deadline net/http sets.
+- A polling response body is sent with its `Content-Length` and flushed by the handler, so
+  that its whole write falls inside the bound; before, a body over 2 KiB was sent chunked.
 - The Go websocket client bounds each message write, and each pong or close frame it
   answers with, by `websocket.Transport.WriteTimeout`, 10 s by default; before, its writes
   had no deadline.

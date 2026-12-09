@@ -88,8 +88,15 @@ func TestServerGetFlushErrorDuringWrite(t *testing.T) {
 // transport never extends: a body written after that deadline fails at once. The client
 // sends a GET and never reads; a 16 MiB body exceeds what the loopback socket buffers
 // hold. The writer fails within the bound plus a 3 s margin, below the 10 s default.
+//
+// The deadline of SetWriteDeadline is set once the poll waits and the packet is ready,
+// just before the hand-over. Set earlier, it also covers the connection of the client
+// and the copies of the body, and when it passes there, the poll ends with "write:
+// timeout" and the writer with "writer detached": no body write starts, so nothing
+// shows its bound. From the hand-over on, a passed deadline fails the body write.
 func TestServerBodyWriteDeadline(t *testing.T) {
 	const bound, margin = 300 * time.Millisecond, 3 * time.Second
+	body := bytes.Repeat([]byte("a"), 16<<20)
 	for _, tc := range []struct {
 		name          string
 		tr            *Transport
@@ -109,18 +116,25 @@ func TestServerBodyWriteDeadline(t *testing.T) {
 			srv.Start()
 			t.Cleanup(srv.Close)
 			start := time.Now()
-			if tc.deadline {
-				require.NoError(t, conn.SetWriteDeadline(start.Add(bound)))
+			type result struct {
+				err   error
+				since time.Time // the bound of the case starts no earlier
 			}
-			written := make(chan error, 1)
+			written := make(chan result, 1)
 			go func() {
-				w, err := conn.NextWriter(frame.String, packet.MESSAGE)
+				res := result{since: start}
+				w, err := conn.NextWriter(frame.String, packet.MESSAGE) // returns once the poll waits
 				if err == nil {
 					time.Sleep(tc.delay)
-					_, _ = w.Write(bytes.Repeat([]byte("a"), 16<<20))
+					_, _ = w.Write(body)
+					if tc.deadline {
+						res.since = time.Now()
+						_ = conn.SetWriteDeadline(res.since.Add(bound)) // always nil
+					}
 					err = w.Close()
 				}
-				written <- err
+				res.err = err
+				written <- res
 			}()
 			c, err := net.Dial("tcp", srv.Listener.Addr().String())
 			require.NoError(t, err)
@@ -129,9 +143,9 @@ func TestServerBodyWriteDeadline(t *testing.T) {
 			require.NoError(t, err)
 
 			select {
-			case err := <-written:
-				require.ErrorIs(t, err, os.ErrDeadlineExceeded)
-				require.GreaterOrEqual(t, time.Since(start), bound)
+			case res := <-written:
+				require.ErrorIs(t, res.err, os.ErrDeadlineExceeded)
+				require.GreaterOrEqual(t, time.Since(res.since), bound)
 			case <-time.After(tc.delay + bound + margin):
 				t.Fatal("the body write is not bounded")
 			}

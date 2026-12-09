@@ -38,7 +38,8 @@ type Options struct {
 
 	// WriteTimeout, when positive, replaces the WriteTimeout of the server's polling and
 	// websocket transports: the bound of each network write of a polling response
-	// body, of a websocket message and of the 101 response. An expired write closes
+	// body, of a websocket message, of the pong or close frame that answers the peer's
+	// and of the 101 response. An expired write closes
 	// the session with reason "transport error". A shorter http.Server.WriteTimeout
 	// still bounds polling responses, as polling.Transport.WriteTimeout says. Zero keeps
 	// the transport values, 10 s by default, where a negative value disables the bound

@@ -165,6 +165,56 @@ func TestFlushOutWriteErrorReachesEveryWriter(t *testing.T) {
 	}
 }
 
+// heldWriter stands for a response whose bytes have reached the peer while its Write has
+// not returned yet: Write stores the body, closes delivered and blocks until release.
+type heldWriter struct {
+	body               bytes.Buffer
+	delivered, release chan struct{}
+}
+
+func (w *heldWriter) Write(b []byte) (int, error) {
+	n, _ := w.body.Write(b)
+	close(w.delivered)
+	<-w.release
+	return n, nil
+}
+
+// TestFlushOutAdmitsNextPollDuringWrite: a poll that arrives while an earlier poll still
+// waits for a packet overlaps it and is refused; a poll that arrives once the body of the
+// earlier poll has been handed to its writer is admitted and carries the next packet,
+// although the earlier FlushOut has not returned. A client sends its next GET as soon as
+// it has read the whole body, which can be before the server's write call returns.
+func TestFlushOutAdmitsNextPollDuringWrite(t *testing.T) {
+	p := New(0, 0)
+	t.Cleanup(func() { _ = p.Close() })
+	held := &heldWriter{delivered: make(chan struct{}), release: make(chan struct{})}
+	release := sync.OnceFunc(func() { close(held.release) })
+	t.Cleanup(release) // a failed test leaves no FlushOut blocked in Write
+	first := make(chan error, 1)
+	go func() { first <- p.FlushOut(held) }()
+
+	w, err := p.NextWriter(frame.String, packet.MESSAGE) // returns once the first poll waits
+	require.NoError(t, err)
+	require.ErrorIs(t, p.FlushOut(io.Discard), errOverlap, "a poll during the wait of another")
+	_, _ = w.Write([]byte("a"))
+	a := make(chan error, 1)
+	go func() { a <- w.Close() }()
+	<-held.delivered // the peer has the whole first body; its FlushOut is still in Write
+
+	var next bytes.Buffer
+	second := make(chan error, 1)
+	go func() { second <- p.FlushOut(&next) }()
+	b := writeAsync(p, frame.String, "b")
+	require.NoError(t, result(t, second), "the next poll of a client that has read the body")
+	require.NoError(t, result(t, b))
+	assert.Equal(t, "4b", next.String())
+
+	release()
+	require.NoError(t, result(t, first))
+	require.NoError(t, result(t, a))
+	assert.Equal(t, "4a", held.body.String())
+}
+
 func TestFlushOutDeadlineAndClose(t *testing.T) {
 	p := New(0, 0)
 	require.NoError(t, p.SetWriteDeadline(time.Now().Add(20*time.Millisecond)))

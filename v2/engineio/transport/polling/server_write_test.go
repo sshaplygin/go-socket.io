@@ -81,24 +81,30 @@ func TestServerGetFlushErrorDuringWrite(t *testing.T) {
 }
 
 // TestServerBodyWriteDeadline: the write of a poll response body is bounded by
-// WriteTimeout and by an earlier deadline set through SetWriteDeadline, which bounds the
-// wait for the poll as well. The client sends a GET and never reads; a 16 MiB body
-// exceeds what the loopback socket buffers hold. The writer fails within the bound plus
-// a 3 s margin, below the 10 s default WriteTimeout.
+// WriteTimeout, by an earlier deadline set through SetWriteDeadline, which bounds the
+// wait for the poll as well, and by a shorter http.Server.WriteTimeout, which the
+// transport never extends: a body written after that deadline fails at once. The client
+// sends a GET and never reads; a 16 MiB body exceeds what the loopback socket buffers
+// hold. The writer fails within the bound plus a 3 s margin, below the 10 s default.
 func TestServerBodyWriteDeadline(t *testing.T) {
 	const bound, margin = 300 * time.Millisecond, 3 * time.Second
 	for _, tc := range []struct {
-		name     string
-		tr       *Transport
-		deadline bool
+		name          string
+		tr            *Transport
+		deadline      bool
+		server, delay time.Duration // http.Server.WriteTimeout; the wait before the write
 	}{
-		{"WriteTimeout", &Transport{WriteTimeout: bound}, false},
-		{"earlier deadline", &Transport{}, true},
+		{"WriteTimeout", &Transport{WriteTimeout: bound}, false, 0, 0},
+		{"earlier deadline", &Transport{}, true, 0, 0},
+		{"server WriteTimeout", &Transport{}, false, bound, 0},
+		{"server WriteTimeout passed", &Transport{}, false, bound, 2 * bound},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			conn := newServerConn(tc.tr, httptest.NewRequest(http.MethodGet, "/", nil))
 			t.Cleanup(func() { _ = conn.Close() })
-			srv := httptest.NewServer(conn)
+			srv := httptest.NewUnstartedServer(conn)
+			srv.Config.WriteTimeout = tc.server
+			srv.Start()
 			t.Cleanup(srv.Close)
 			start := time.Now()
 			if tc.deadline {
@@ -108,6 +114,7 @@ func TestServerBodyWriteDeadline(t *testing.T) {
 			go func() {
 				w, err := conn.NextWriter(frame.String, packet.MESSAGE)
 				if err == nil {
+					time.Sleep(tc.delay)
 					_, _ = w.Write(bytes.Repeat([]byte("a"), 16<<20))
 					err = w.Close()
 				}
@@ -123,7 +130,7 @@ func TestServerBodyWriteDeadline(t *testing.T) {
 			case err := <-written:
 				require.ErrorIs(t, err, os.ErrDeadlineExceeded)
 				require.GreaterOrEqual(t, time.Since(start), bound)
-			case <-time.After(bound + margin):
+			case <-time.After(tc.delay + bound + margin):
 				t.Fatal("the body write is not bounded")
 			}
 		})

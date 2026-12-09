@@ -6,6 +6,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"os"
+	"sync"
 	"testing"
 	"time"
 
@@ -162,4 +163,51 @@ func TestStalledMessageHitsReadDeadline(t *testing.T) {
 	_, _, _, err = server.NextReader()
 	require.ErrorIs(t, err, os.ErrDeadlineExceeded)
 	require.Less(t, time.Since(start), 2*time.Second)
+}
+
+// firstWrite is a connection that closes started when its first Write begins.
+type firstWrite struct {
+	net.Conn
+	once    sync.Once
+	started chan struct{}
+}
+
+func (c *firstWrite) Write(p []byte) (int, error) {
+	c.once.Do(func() { close(c.started) })
+	return c.Conn.Write(p)
+}
+
+// TestControlWriteTimeout: WriteTimeout bounds the pong the reader writes for a peer's
+// ping, as it bounds a message. The peer sends a ping and never reads (net.Pipe, so the
+// pong blocks at once); a message writer queued behind the pong returns too, and the
+// read fails with the deadline. Before the bound, both stayed blocked until Close.
+func TestControlWriteTimeout(t *testing.T) {
+	const timeout, margin = 100 * time.Millisecond, 2 * time.Second
+	pipe, peer := net.Pipe()
+	raw := &firstWrite{Conn: pipe, started: make(chan struct{})}
+	t.Cleanup(func() { _ = pipe.Close(); _ = peer.Close() })
+	mc, err := newMessageConn(raw, nil, false, 1<<10, 0)
+	require.NoError(t, err)
+	mc.writeTimeout = timeout
+
+	read := make(chan error, 1)
+	go func() { _, _, err := mc.readMessage(); read <- err }()
+	require.NoError(t, ws.WriteFrame(peer, ws.MaskFrameInPlace(ws.NewPingFrame([]byte("p")))))
+	<-raw.started // the pong is being written under the write lock
+	write := make(chan error, 1)
+	go func() { write <- mc.writeMessage(ws.OpText, []byte("4x")) }()
+
+	bound := time.After(timeout + margin)
+	select {
+	case err := <-read:
+		require.ErrorIs(t, err, os.ErrDeadlineExceeded)
+	case <-bound:
+		t.Fatal("the pong write is not bounded")
+	}
+	select {
+	case err := <-write:
+		require.Error(t, err)
+	case <-bound:
+		t.Fatal("the writer queued behind the pong is still blocked")
+	}
 }

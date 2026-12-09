@@ -129,8 +129,9 @@ func (c *serverConn) bodyDeadline() time.Time {
 
 // progressWriter writes a response body with its Content-Length, flushes it and records
 // whether a write was attempted. When the deadline of c.bodyDeadline passes during the
-// write and flush, it sets a write deadline in the past through http.ResponseController,
-// which fails them at once. A deadline in the past only brings the end of the write
+// write and flush, or has passed before them, it sets a write deadline in the past
+// through http.ResponseController, which fails them at once, so that a body whose bound
+// has passed is never sent. A deadline in the past only brings the end of the write
 // forward: a deadline net/http derived from http.Server.WriteTimeout still applies when
 // it is earlier. A ResponseWriter that does not support SetWriteDeadline
 // (http.ErrNotSupported) leaves the write unbounded.
@@ -142,10 +143,15 @@ type progressWriter struct {
 
 func (p *progressWriter) Write(b []byte) (int, error) {
 	rc := http.NewResponseController(p.w)
-	if d := p.c.bodyDeadline(); !d.IsZero() {
+	d := p.c.bodyDeadline()
+	if left := time.Until(d); !d.IsZero() && left <= 0 {
+		// The bound has already passed. The timer would race the write, which a
+		// short body wins: fail the write before it starts.
+		_ = rc.SetWriteDeadline(time.Unix(1, 0))
+	} else if !d.IsZero() {
 		var mu sync.Mutex
 		done := false
-		expire := time.AfterFunc(time.Until(d), func() {
+		expire := time.AfterFunc(left, func() {
 			mu.Lock()
 			defer mu.Unlock()
 			if !done { // the handler still owns the response

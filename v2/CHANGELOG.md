@@ -286,7 +286,8 @@ are recorded in Git commits and PRs; see the [contribution policy](../CONTRIBUTI
   `http.Server.WriteTimeout` still bounds polling responses: the transport never extends
   the deadline net/http sets.
 - A polling response body is sent with its `Content-Length` and flushed by the handler, so
-  that its whole write falls inside the bound; before, a body over 2 KiB was sent chunked.
+  that its whole write falls inside the bound; before, a body over 2 KiB was sent with
+  chunked transfer encoding over HTTP/1.1.
 - The Go websocket client bounds each message write, and each pong or close frame it
   answers with, by `websocket.Transport.WriteTimeout`, 10 s by default; before, its writes
   had no deadline.

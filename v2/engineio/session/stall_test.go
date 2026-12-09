@@ -102,7 +102,7 @@ func TestStalledPeerReleasesQueuedWriters(t *testing.T) {
 				var waiters []<-chan error
 				if ping {
 					pinged := make(chan error, 1)
-					go func() { s.ping(); pinged <- nil }()
+					go func() { s.ping(); pinged <- io.EOF }() // ping reports nothing: EOF marks its return
 					waiters = append(waiters, pinged)
 				}
 				waiters = append(waiters, write(1), read)
@@ -114,7 +114,8 @@ func TestStalledPeerReleasesQueuedWriters(t *testing.T) {
 				}
 				for i, w := range waiters {
 					select {
-					case <-w:
+					case err := <-w:
+						require.Error(t, err)
 					case <-bound:
 						t.Fatalf("waiter %d of %d (PING first when sent, then a writer, the reader) still blocked", i+1, len(waiters))
 					}

@@ -278,27 +278,46 @@ func TestControlWriteTimeout(t *testing.T) {
 // bounded by closeTimeout. The peer never reads (net.Pipe) and sends a frame over the
 // limit; the stalled writer fails at closeTimeout and clears the deadline it armed, and
 // the close frame that waited for its lock must not then block forever: the read
-// returns ErrTooLarge within twice closeTimeout plus a 2 s margin.
+// returns ErrTooLarge within twice closeTimeout plus a 2 s margin. A deadline a minute
+// away that arrives after closeWith has recorded its own, from a writer that arms or
+// from SetWriteDeadline, does not replace the close deadline either.
 func TestCloseFrameKeepsDeadline(t *testing.T) {
-	pipe, peer := net.Pipe()
-	raw := &firstWrite{Conn: pipe, started: make(chan struct{})}
-	t.Cleanup(func() { _ = pipe.Close(); _ = peer.Close() })
-	mc, err := newMessageConn(raw, nil, false, 1<<10, 0)
-	require.NoError(t, err)
-	mc.writeTimeout = time.Minute
+	for _, late := range []string{"none", "writer", "SetWriteDeadline"} {
+		t.Run("later deadline: "+late, func(t *testing.T) {
+			pipe, peer := net.Pipe()
+			raw := &firstWrite{Conn: pipe, started: make(chan struct{})}
+			t.Cleanup(func() { _ = pipe.Close(); _ = peer.Close() })
+			mc, err := newMessageConn(raw, nil, false, 1<<10, 0)
+			require.NoError(t, err)
+			mc.writeTimeout = time.Minute
 
-	go func() { _ = mc.writeMessage(ws.OpText, []byte("4x")) }()
-	<-raw.started // the writer holds the write lock and its write is stalled
-	read := make(chan error, 1)
-	go func() { _, _, err := mc.readMessage(); read <- err }()
-	h := ws.Header{Fin: true, OpCode: ws.OpText, Length: 1<<10 + 1, Masked: true, Mask: ws.NewMask()}
-	go func() { _ = ws.WriteHeader(peer, h) }()
+			go func() { _ = mc.writeMessage(ws.OpText, []byte("4x")) }()
+			<-raw.started // the writer holds the write lock and its write is stalled
+			read := make(chan error, 1)
+			go func() { _, _, err := mc.readMessage(); read <- err }()
+			h := ws.Header{Fin: true, OpCode: ws.OpText, Length: 1<<10 + 1, Masked: true, Mask: ws.NewMask()}
+			go func() { _ = ws.WriteHeader(peer, h) }()
 
-	select {
-	case err := <-read:
-		require.ErrorIs(t, err, ErrTooLarge)
-	case <-time.After(2*closeTimeout + 2*time.Second):
-		t.Fatal("the close frame write is not bounded")
+			if late != "none" {
+				require.Eventually(t, func() bool { // closeWith has recorded its deadline
+					mc.deadlineMu.Lock()
+					defer mc.deadlineMu.Unlock()
+					return !mc.closeBy.IsZero()
+				}, 5*time.Second, time.Millisecond)
+				later := time.Now().Add(time.Minute)
+				if late == "writer" {
+					mc.arm(later)
+				} else {
+					require.NoError(t, mc.setWriteDeadline(later))
+				}
+			}
+			select {
+			case err := <-read:
+				require.ErrorIs(t, err, ErrTooLarge)
+			case <-time.After(2*closeTimeout + 2*time.Second):
+				t.Fatal("the close frame write is not bounded")
+			}
+		})
 	}
 }
 

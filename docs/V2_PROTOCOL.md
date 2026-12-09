@@ -67,8 +67,10 @@ described in [PROTOCOL.md](PROTOCOL.md#engineio-protocol-v3).
   A deadline set through the connection's `SetWriteDeadline` also applies to these writes,
   and the earliest wins. The wait for the next poll is not a write and is not
   bounded by it; the Go polling client's requests stay bounded by its `http.Client`. An
-  expired write closes the session with reason `transport error`, also when a `PING` and
-  other writers are queued behind it. The Node server has no write timeout.
+  expired write of a websocket message or frame or of a poll response closes the session
+  with reason `transport error`, also when a `PING` and other writers are queued behind
+  it. An expired write of the `ok` of a POST is only logged, and the session continues.
+  The Node server has no write timeout.
 - Polling payload: packets are
   separated by the record separator `0x1e`; binary packets are base64 behind a `b`
   prefix; every body is `text/plain; charset=UTF-8`, and a POST of `application/octet-stream`

@@ -33,8 +33,9 @@ type Transport struct {
 	// deadline set through the connection's SetWriteDeadline also applies; the earliest
 	// wins. The write is bounded only when the ResponseWriter supports SetWriteDeadline
 	// through http.ResponseController: a wrapper without an Unwrap method leaves it
-	// unbounded. An expired write ends the session. The wait for the client's next poll is not
-	// a write and is not bounded by WriteTimeout. The Go client's requests stay bounded by
+	// unbounded. An expired write of a poll response ends the session; an expired write of
+	// the answer to a POST is only logged, and the session continues. The wait for the
+	// client's next poll is not a write and is not bounded by WriteTimeout. The Go client's requests stay bounded by
 	// its Client. Zero means 10 s; a negative value means no bound.
 	WriteTimeout time.Duration
 

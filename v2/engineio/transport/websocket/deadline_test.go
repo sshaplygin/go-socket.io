@@ -2,6 +2,7 @@ package websocket
 
 import (
 	"bufio"
+	"io"
 	"net"
 	"net/http"
 	"net/http/httptest"
@@ -43,7 +44,7 @@ func (h pipeHijacker) Hijack() (net.Conn, *bufio.ReadWriter, error) {
 }
 
 // TestAcceptWriteTimeout: WriteTimeout bounds the write of the 101 response; a negative
-// value leaves it unbounded and arms no write deadline.
+// value leaves it unbounded and arms no write deadline; zero arms the 10 s default.
 func TestAcceptWriteTimeout(t *testing.T) {
 	const timeout = 100 * time.Millisecond
 	accept := func(d time.Duration) (<-chan error, net.Conn, *writeDeadlines) {
@@ -82,6 +83,12 @@ func TestAcceptWriteTimeout(t *testing.T) {
 	_ = peer.Close()
 	require.Error(t, <-errs)
 	require.Empty(t, server.set, "a negative WriteTimeout armed a write deadline")
+
+	start = time.Now()
+	errs, peer, server = accept(0)
+	go func() { _, _ = io.Copy(io.Discard, peer) }()
+	require.NoError(t, <-errs)
+	requireArmed(t, server.set, start, 10*time.Second) // the default bounds the 101
 }
 
 // writeUntilError writes messages of 512 KiB to c until one fails, at most 64 MiB, and
@@ -253,10 +260,10 @@ func requireArmed(t *testing.T, set []time.Time, start time.Time, want time.Dura
 }
 
 // TestMessageWriteTimeoutResolution: the write deadline armed for a message, on the
-// server and on the client side, is WriteTimeout from the write; a negative WriteTimeout
-// arms none, so the write is not bounded at all (not by the 10 s default either).
+// server and on the client side, is 10 s from the write for a zero WriteTimeout; a
+// negative WriteTimeout arms none, so the write is not bounded by the default either.
 func TestMessageWriteTimeoutResolution(t *testing.T) {
-	for _, tc := range []struct{ timeout, want time.Duration }{{-1, 0}} {
+	for _, tc := range []struct{ timeout, want time.Duration }{{-1, 0}, {0, 10 * time.Second}} {
 		client, server := connPair(t, &Transport{WriteTimeout: tc.timeout})
 		for _, c := range []transport.Conn{client, server} {
 			mc := c.(*conn).mc

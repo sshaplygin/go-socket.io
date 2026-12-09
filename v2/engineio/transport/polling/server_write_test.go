@@ -137,10 +137,10 @@ func TestServerBodyWriteDeadline(t *testing.T) {
 	}
 }
 
-// TestBodyWriteTimeoutResolution: the bound of a poll body write is WriteTimeout from the
-// write; a negative WriteTimeout gives none, not the 10 s default.
+// TestBodyWriteTimeoutResolution: the bound of a poll body write is 10 s from the write
+// for a zero WriteTimeout; a negative WriteTimeout gives none, not the default.
 func TestBodyWriteTimeoutResolution(t *testing.T) {
-	for _, tc := range []struct{ timeout, want time.Duration }{{-1, 0}} {
+	for _, tc := range []struct{ timeout, want time.Duration }{{-1, 0}, {0, 10 * time.Second}} {
 		conn := newServerConn(&Transport{WriteTimeout: tc.timeout}, httptest.NewRequest(http.MethodGet, "/", nil))
 		start := time.Now()
 		d := conn.bodyDeadline()

@@ -51,9 +51,10 @@ type messageConn struct {
 
 	total int64 // Data bytes declared across the current message's fragments.
 
-	// writeTimeout bounds each data message write; zero means no bound. Under
-	// deadlineMu, userDeadline is the deadline set through setWriteDeadline and armed
-	// the deadline of the message write in progress; the zero time means none.
+	// writeTimeout bounds each data message write and each control frame answer; zero
+	// means no bound. Under deadlineMu, userDeadline is the deadline set through
+	// setWriteDeadline and armed the deadline of the write in progress; the zero time
+	// means none.
 	writeTimeout time.Duration
 	deadlineMu   sync.Mutex
 	userDeadline time.Time
@@ -187,10 +188,14 @@ func earlier(a, b time.Time) time.Time {
 
 // control handles one control frame. A close frame is answered under the write
 // lock, which stays held until shutdown: a pending writer must not send data
-// after the close reply.
+// after the close reply. writeTimeout bounds the answer, as it bounds a message.
 func (c *messageConn) control(h ws.Header, body io.Reader) error {
 	c.writeMu.Lock()
 	defer c.writeMu.Unlock()
+	if c.writeTimeout > 0 {
+		c.arm(time.Now().Add(c.writeTimeout))
+		defer c.arm(time.Time{})
+	}
 	if err := wsutil.ControlFrameHandler(c.raw, c.state)(h, body); err != nil {
 		_ = c.Close()
 		return err

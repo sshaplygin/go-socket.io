@@ -64,10 +64,10 @@ type Transport struct {
 	// limits received messages only. Zero means payload.DefaultMaxPayload.
 	MaxPayload int
 
-	// WriteTimeout bounds each network write of a data message, on both sides, and
-	// the 101 response of Accept. An expired write fails and closes the connection.
-	// The control frames the connection answers (pong, close) are not bounded by it.
-	// A deadline set through SetWriteDeadline also applies, and the earlier of the
+	// WriteTimeout bounds each network write of a message, on both sides: a data
+	// message and the pong or close frame that answers the peer's; and the 101
+	// response of Accept. An expired write fails and closes the connection. A
+	// deadline set through SetWriteDeadline also applies, and the earlier of the
 	// two wins. Zero means 10 s; a negative value means no bound.
 	WriteTimeout time.Duration
 

@@ -2,6 +2,7 @@ package websocket
 
 import (
 	"bufio"
+	"errors"
 	"io"
 	"net"
 	"net/http"
@@ -92,22 +93,39 @@ func TestAcceptWriteTimeout(t *testing.T) {
 }
 
 // writeUntilError writes messages of 512 KiB to c until one fails, at most 64 MiB, and
-// returns that error and how long the failed write took.
+// returns that error and how long the failed write took. It fails the test when no
+// write has failed within 5 s, as an unbounded write would block.
 func writeUntilError(t *testing.T, c transport.Conn) (time.Duration, error) {
 	t.Helper()
-	data := make([]byte, 512<<10)
-	for i := 0; i < 128; i++ {
-		start := time.Now()
-		w, err := c.NextWriter(frame.Binary, packet.MESSAGE)
-		require.NoError(t, err)
-		_, err = w.Write(data)
-		require.NoError(t, err)
-		if err := w.Close(); err != nil {
-			return time.Since(start), err
-		}
+	type result struct {
+		took time.Duration
+		err  error
 	}
-	t.Fatal("no write failed")
-	return 0, nil
+	done := make(chan result, 1)
+	go func() {
+		data := make([]byte, 512<<10)
+		for i := 0; i < 128; i++ {
+			start := time.Now()
+			w, err := c.NextWriter(frame.Binary, packet.MESSAGE)
+			if err == nil {
+				if _, err = w.Write(data); err == nil {
+					err = w.Close()
+				}
+			}
+			if err != nil {
+				done <- result{time.Since(start), err}
+				return
+			}
+		}
+		done <- result{0, errors.New("no write failed")}
+	}()
+	select {
+	case r := <-done:
+		return r.took, r.err
+	case <-time.After(5 * time.Second):
+		t.Fatal("a message write is not bounded") // the cleanup closes c
+		return 0, nil
+	}
 }
 
 // TestMessageWriteTimeout: a peer that stops reading fails a message write within

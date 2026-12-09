@@ -511,7 +511,7 @@ func (s *Session) nextWriter(ft frame.Type, pt packet.Type) (io.WriteCloser, err
 // PingInterval after the ping timeout of the outstanding PING, however late pingTimer
 // fired. The deadline is a backstop for reads the ping timeout cannot interrupt, such
 // as the body read of a polling POST. Writes are bounded by the transport's
-// WriteTimeout, which a write deadline set here would replace.
+// WriteTimeout; the session sets no write deadline.
 func (s *Session) setDeadline() error {
 	s.upgradeLocker.RLock()
 	defer s.upgradeLocker.RUnlock()

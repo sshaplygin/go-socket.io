@@ -285,19 +285,28 @@ func TestWriteTimeoutStalledPeer(t *testing.T) {
 
 // TestPollingWriteTimeoutSparesPollWait: WriteTimeout bounds the write of a response, not
 // the wait for the next poll. A packet queued while the client waits longer than
-// WriteTimeout, and within the heartbeat, before its next GET is delivered on that GET.
-// The GET reuses the keep-alive connection of the handshake, whose write deadline was
+// WriteTimeout, and within the heartbeat, before its next GET is delivered on that GET;
+// a GET held open longer than WriteTimeout before a packet is queued delivers it too.
+// The GETs reuse the keep-alive connection of the handshake, whose write deadline was
 // cleared after the OPEN response.
 func TestPollingWriteTimeoutSparesPollWait(t *testing.T) {
 	const timeout = 100 * time.Millisecond
 	f := newGuardFixture(t, &engineio.Options{WriteTimeout: timeout})
 	sid := openPolling(t, f.url)
-	writeLater(f.accept(t), "queued")
+	conn := f.accept(t)
+	poll := func() string {
+		resp, err := http.Get(f.url + "/?EIO=4&transport=polling&sid=" + sid)
+		require.NoError(t, err)
+		body, err := io.ReadAll(resp.Body)
+		require.NoError(t, err)
+		require.NoError(t, resp.Body.Close())
+		return string(body)
+	}
+
+	writeLater(conn, "queued")
 	time.Sleep(3 * timeout)
-	resp, err := http.Get(f.url + "/?EIO=4&transport=polling&sid=" + sid)
-	require.NoError(t, err)
-	body, err := io.ReadAll(resp.Body)
-	require.NoError(t, err)
-	require.NoError(t, resp.Body.Close())
-	require.Equal(t, "4queued", string(body))
+	require.Equal(t, "4queued", poll(), "a GET after a pause")
+
+	go func() { time.Sleep(3 * timeout); writeLater(conn, "held") }()
+	require.Equal(t, "4held", poll(), "a GET held open")
 }

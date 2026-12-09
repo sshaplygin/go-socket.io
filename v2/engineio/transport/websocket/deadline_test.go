@@ -211,3 +211,31 @@ func TestControlWriteTimeout(t *testing.T) {
 		t.Fatal("the writer queued behind the pong is still blocked")
 	}
 }
+
+// TestCloseFrameKeepsDeadline: a close frame sent while a writer is stalled is still
+// bounded by closeTimeout. The peer never reads (net.Pipe) and sends a frame over the
+// limit; the stalled writer fails at closeTimeout and clears the deadline it armed, and
+// the close frame that waited for its lock must not then block forever: the read
+// returns ErrTooLarge within twice closeTimeout plus a 2 s margin.
+func TestCloseFrameKeepsDeadline(t *testing.T) {
+	pipe, peer := net.Pipe()
+	raw := &firstWrite{Conn: pipe, started: make(chan struct{})}
+	t.Cleanup(func() { _ = pipe.Close(); _ = peer.Close() })
+	mc, err := newMessageConn(raw, nil, false, 1<<10, 0)
+	require.NoError(t, err)
+	mc.writeTimeout = time.Minute
+
+	go func() { _ = mc.writeMessage(ws.OpText, []byte("4x")) }()
+	<-raw.started // the writer holds the write lock and its write is stalled
+	read := make(chan error, 1)
+	go func() { _, _, err := mc.readMessage(); read <- err }()
+	h := ws.Header{Fin: true, OpCode: ws.OpText, Length: 1<<10 + 1, Masked: true, Mask: ws.NewMask()}
+	go func() { _ = ws.WriteHeader(peer, h) }()
+
+	select {
+	case err := <-read:
+		require.ErrorIs(t, err, ErrTooLarge)
+	case <-time.After(2*closeTimeout + 2*time.Second):
+		t.Fatal("the close frame write is not bounded")
+	}
+}

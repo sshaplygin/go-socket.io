@@ -25,11 +25,13 @@ import (
 
 // stalledConn returns a server connection of the named transport with WriteTimeout
 // timeout (and a message limit above 16 MiB) and its peer, a raw TCP connection that has
-// read nothing; on polling the peer has sent one GET.
+// read nothing; on polling the peer has sent one GET. A failed websocket Dial or Accept
+// fails the test, within 5 s.
 func stalledConn(t *testing.T, name string, timeout time.Duration) (transport.Conn, net.Conn) {
 	t.Helper()
 	var conn transport.Conn
 	accepted := make(chan transport.Conn, 1)
+	refused := make(chan error, 1)
 	var srv *httptest.Server
 	if name == "polling" {
 		conn, _ = (&polling.Transport{WriteTimeout: timeout}).Accept(nil, httptest.NewRequest(http.MethodGet, "/", nil))
@@ -37,9 +39,11 @@ func stalledConn(t *testing.T, name string, timeout time.Duration) (transport.Co
 	} else {
 		srv = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 			c, err := (&websocket.Transport{WriteTimeout: timeout, MaxPayload: 32 << 20}).Accept(w, r)
-			if err == nil {
-				accepted <- c
+			if err != nil {
+				refused <- err
+				return
 			}
+			accepted <- c
 		}))
 	}
 	t.Cleanup(srv.Close)
@@ -52,7 +56,13 @@ func stalledConn(t *testing.T, name string, timeout time.Duration) (transport.Co
 		}
 	} else {
 		peer, _, _, err = ws.Dial(context.Background(), "ws://"+srv.Listener.Addr().String())
-		conn = <-accepted
+		require.NoError(t, err)
+		select {
+		case conn = <-accepted:
+		case err = <-refused:
+		case <-time.After(5 * time.Second):
+			t.Fatal("the server did not accept the websocket connection")
+		}
 	}
 	require.NoError(t, err)
 	t.Cleanup(func() { _ = peer.Close() })

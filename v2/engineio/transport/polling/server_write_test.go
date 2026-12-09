@@ -7,6 +7,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"os"
+	"strconv"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -185,4 +186,39 @@ func TestServerBodyDeadlinePassed(t *testing.T) {
 		}
 		require.Error(t, err, "round %d: the answer was sent after its deadline", round)
 	}
+}
+
+// TestServerPollBodyLengthAndFlush: a poll body is sent with its Content-Length and
+// flushed inside the handler, so that the whole write is inside the bound. The body is
+// 3 KiB: over the 2 KiB from which net/http sends a body without a length chunked over
+// HTTP/1.1, and under the 4 KiB it holds back until the handler returns. The handler
+// does not return before the client has read the complete response.
+func TestServerPollBodyLengthAndFlush(t *testing.T) {
+	const size = 3<<10 + 1 // the packet type and 3 KiB of data
+	conn := newServerConn(&Transport{}, httptest.NewRequest(http.MethodGet, "/", nil))
+	t.Cleanup(func() { _ = conn.Close() })
+	release := make(chan struct{})
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		conn.ServeHTTP(w, r)
+		<-release
+	}))
+	t.Cleanup(srv.Close)
+	t.Cleanup(func() { close(release) }) // before srv.Close, which waits for the handler
+	go func() {
+		if w, err := conn.NextWriter(frame.String, packet.MESSAGE); err == nil {
+			_, _ = w.Write(bytes.Repeat([]byte("a"), size-1))
+			_ = w.Close()
+		}
+	}()
+
+	client := srv.Client()
+	client.Timeout = 5 * time.Second
+	resp, err := client.Get(srv.URL + "/?transport=polling")
+	require.NoError(t, err, "no response while the handler runs: the body was not flushed")
+	defer func() { _ = resp.Body.Close() }()
+	require.Equal(t, strconv.Itoa(size), resp.Header.Get("Content-Length"))
+	require.Empty(t, resp.TransferEncoding)
+	body, err := io.ReadAll(resp.Body)
+	require.NoError(t, err)
+	require.Len(t, body, size)
 }

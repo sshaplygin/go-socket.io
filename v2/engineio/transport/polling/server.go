@@ -21,6 +21,8 @@ type serverConn struct {
 	transport    *Transport
 	maxPayload   int
 	writeTimeout time.Duration // zero means no bound
+	// writeDeadline is the UnixNano of the deadline of SetWriteDeadline; zero means none.
+	writeDeadline atomic.Int64
 
 	closed       atomic.Bool // Close was called: the session or the server ended it
 	reported     atomic.Bool // a poll answered the failure that ended the payload with a 500
@@ -99,20 +101,44 @@ func (c *serverConn) SetHeaders(w http.ResponseWriter, r *http.Request) {
 	}
 }
 
+// SetWriteDeadline bounds the wait of NextWriter for a poll, as on the payload, and the
+// write of each response body, where the earlier of it and WriteTimeout applies.
+func (c *serverConn) SetWriteDeadline(t time.Time) error {
+	var n int64
+	if !t.IsZero() {
+		n = t.UnixNano()
+	}
+	c.writeDeadline.Store(n)
+	return c.Payload.SetWriteDeadline(t)
+}
+
+// bodyDeadline returns the deadline of a response body written from now on: the earlier
+// of WriteTimeout from now and the deadline of SetWriteDeadline; the zero time means none.
+func (c *serverConn) bodyDeadline() time.Time {
+	var d time.Time
+	if c.writeTimeout > 0 {
+		d = time.Now().Add(c.writeTimeout)
+	}
+	if n := c.writeDeadline.Load(); n != 0 && (d.IsZero() || n < d.UnixNano()) {
+		d = time.Unix(0, n)
+	}
+	return d
+}
+
 // progressWriter writes a response body and records whether a write was attempted.
-// With a positive timeout, a write deadline of timeout bounds the write and the rest of
-// the response; net/http clears it once the response is complete.
+// The deadline of c.bodyDeadline bounds the write and the rest of the response; net/http
+// clears it once the response is complete.
 type progressWriter struct {
-	w       http.ResponseWriter
-	timeout time.Duration
-	wrote   bool
+	w     http.ResponseWriter
+	c     *serverConn
+	wrote bool
 }
 
 func (p *progressWriter) Write(b []byte) (int, error) {
 	p.wrote = true
-	if p.timeout > 0 {
+	if d := p.c.bodyDeadline(); !d.IsZero() {
 		// http.ErrNotSupported, as with a recorder, leaves the write unbounded.
-		_ = http.NewResponseController(p.w).SetWriteDeadline(time.Now().Add(p.timeout))
+		_ = http.NewResponseController(p.w).SetWriteDeadline(d)
 	}
 	return p.w.Write(b)
 }
@@ -132,7 +158,7 @@ func (c *serverConn) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 
 		// FlushOut has returned, so the session writer no longer uses w. If it had
 		// already started the response, a second one would corrupt it.
-		pw := &progressWriter{w: w, timeout: c.writeTimeout}
+		pw := &progressWriter{w: w, c: c}
 		if err := c.Payload.FlushOut(pw); err != nil {
 			if pw.wrote {
 				logger.Log.Debug("engineio: poll response failed after it was started", "err", err)
@@ -171,7 +197,7 @@ func (c *serverConn) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 
-		_, err := (&progressWriter{w: w, timeout: c.writeTimeout}).Write([]byte("ok"))
+		_, err := (&progressWriter{w: w, c: c}).Write([]byte("ok"))
 		if err != nil {
 			logger.Log.Debug("engineio: post answer failed", "err", err)
 		}

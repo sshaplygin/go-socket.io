@@ -282,9 +282,10 @@ are recorded in Git commits and PRs; see the [contribution policy](../CONTRIBUTI
   or close frame that answers the peer's, the 101 response and a polling response body.
   Before, a peer that stopped reading held a write until the heartbeat deadline
   (`pingInterval + pingTimeout`, 80 s by default), and a polling response body had no
-  deadline. An expired write closes the session with reason `transport error`. A shorter
-  `http.Server.WriteTimeout` still bounds polling responses: the transport never extends
-  the deadline net/http sets.
+  deadline. An expired write of a websocket message or frame, or of a poll response, closes
+  the session with reason `transport error`; an expired write of the `ok` that answers a
+  POST is only logged, and the session continues. A shorter `http.Server.WriteTimeout`
+  still bounds polling responses: the transport never extends the deadline net/http sets.
 - A polling response body is sent with its `Content-Length` and flushed by the handler, so
   that its whole write falls inside the bound; before, a body over 2 KiB was sent with
   chunked transfer encoding over HTTP/1.1.

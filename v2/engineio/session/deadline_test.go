@@ -13,8 +13,8 @@ import (
 
 // TestSessionHeartbeatSetsNoWriteDeadline: the heartbeat moves the read deadline of the
 // connection, at the handshake, at each PING and after each PONG, and never its write
-// deadline: writes are bounded by the transport's WriteTimeout, which a write deadline of
-// the heartbeat would replace.
+// deadline: the session sets no write deadline, and writes are bounded by the transport's
+// WriteTimeout.
 func TestSessionHeartbeatSetsNoWriteDeadline(t *testing.T) {
 	conn := newPeerConn()
 	s := openSession(t, conn, 20*time.Millisecond, time.Second, logtest.NewRecorder())

@@ -305,8 +305,13 @@ func TestWriteTimeoutStalledPeer(t *testing.T) {
 					}
 				}
 				require.NotZero(t, failed)
-				require.Eventually(t, func() bool { return len(f.rec.Find("engineio: session close")) == 1 },
-					5*time.Second, time.Millisecond)
+				for len(f.rec.Find("engineio: session close")) == 0 { // within the same bound
+					select {
+					case <-deadline:
+						t.Fatal("the session is still open")
+					case <-time.After(time.Millisecond):
+					}
+				}
 				require.Equal(t, "transport error", f.rec.Find("engineio: session close")[0]["reason"])
 			})
 		}

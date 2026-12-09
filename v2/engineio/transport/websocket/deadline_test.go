@@ -146,24 +146,61 @@ func TestMessageWriteTimeout(t *testing.T) {
 	}
 }
 
-// TestMessageWriteDeadlines: the deadline armed for a message is cleared after the write,
-// so a control frame answered after a longer pause is still written; and an earlier
-// deadline set through SetWriteDeadline applies to message writes.
+// TestMessageWriteDeadlines: the deadline armed for a message, and the one armed for a
+// control frame answer, is cleared after its write; and an earlier deadline set through
+// SetWriteDeadline applies to message writes. A deadline that stayed armed would be in
+// the past after an idle period of three times WriteTimeout, and the socket carries the
+// earliest deadline: the close frame owed to a peer that then sends a frame over the
+// limit would fail at once. The peer must read that frame with status 1009.
 func TestMessageWriteDeadlines(t *testing.T) {
 	const timeout = 50 * time.Millisecond
-	t.Run("cleared", func(t *testing.T) {
-		client, server := connPair(t, &Transport{WriteTimeout: timeout})
-		sendPacket(t, client, frame.String, packet.MESSAGE, []byte("x"))
-		readPacket(t, server)
-		time.Sleep(3 * timeout)
-		go func() { _, _, _, _ = client.NextReader() }() // answers the ping below
-		raw := server.(*conn).mc.raw
-		require.NoError(t, ws.WriteFrame(raw, ws.NewPingFrame([]byte("p"))))
-		require.NoError(t, raw.SetReadDeadline(time.Now().Add(5*time.Second)))
-		h, err := ws.ReadHeader(raw)
-		require.NoError(t, err)
-		require.Equal(t, ws.OpPong, h.OpCode)
-	})
+	for _, after := range []string{"message", "pong"} {
+		t.Run("cleared after a "+after, func(t *testing.T) {
+			client, server := connPair(t, &Transport{WriteTimeout: timeout})
+			raw := server.(*conn).mc.raw // the peer's socket, driven frame by frame
+			require.NoError(t, raw.SetReadDeadline(time.Now().Add(5*time.Second)))
+			peerFrame := func() (ws.OpCode, []byte) {
+				h, err := ws.ReadHeader(raw)
+				require.NoError(t, err)
+				body := make([]byte, h.Length)
+				_, err = io.ReadFull(raw, body)
+				require.NoError(t, err)
+				ws.Cipher(body, h.Mask, 0) // a client masks its frames
+				return h.OpCode, body
+			}
+			read := make(chan error, 1)
+			go func() { // answers the ping and fails on the frame over the limit
+				for {
+					if _, _, _, err := client.NextReader(); err != nil {
+						read <- err
+						return
+					}
+				}
+			}()
+
+			if after == "message" {
+				sendPacket(t, client, frame.String, packet.MESSAGE, []byte("x"))
+				readPacket(t, server)
+			} else {
+				require.NoError(t, ws.WriteFrame(raw, ws.NewPingFrame([]byte("p"))))
+				op, _ := peerFrame()
+				require.Equal(t, ws.OpPong, op)
+			}
+			time.Sleep(3 * timeout)
+			require.NoError(t, ws.WriteHeader(raw, ws.Header{Fin: true, OpCode: ws.OpText, Length: 1 << 30}))
+
+			select {
+			case err := <-read:
+				require.ErrorIs(t, err, ErrTooLarge)
+			case <-time.After(5 * time.Second):
+				t.Fatal("the frame over the limit did not fail the read")
+			}
+			op, body := peerFrame()
+			require.Equal(t, ws.OpClose, op)
+			code, _ := ws.ParseCloseFrameData(body)
+			require.Equal(t, ws.StatusMessageTooBig, code, "the close frame was written under a stale deadline")
+		})
+	}
 	t.Run("earlier deadline", func(t *testing.T) {
 		client, _ := connPair(t, &Transport{})
 		start := time.Now()

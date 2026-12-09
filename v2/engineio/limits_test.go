@@ -207,7 +207,8 @@ func stallWriters(conn engineio.Conn, n, size int) <-chan error {
 // the response. 32 messages of 512 KiB on websocket, and one 16 MiB polling body, exceed
 // what the loopback socket buffers hold. The 4 s margin covers building and copying that
 // body under -race and stays below the 10 s default, so a transport value replaced by the
-// default still fails.
+// default still fails. The 50 ms ping interval queues the session's PING behind the
+// stalled write; the 30 s ping timeout keeps the heartbeat from ending the session first.
 func TestWriteTimeoutStalledPeer(t *testing.T) {
 	const timeout, margin = 200 * time.Millisecond, 4 * time.Second
 	peers := []struct {
@@ -244,6 +245,7 @@ func TestWriteTimeoutStalledPeer(t *testing.T) {
 		for _, peer := range peers {
 			t.Run(tc.name+"/"+peer.name, func(t *testing.T) {
 				opts := tc.opts
+				opts.PingInterval, opts.PingTimeout = 50*time.Millisecond, 30*time.Second
 				f := newGuardFixture(t, &opts)
 				peer.open(t, f)
 				conn := f.accept(t)

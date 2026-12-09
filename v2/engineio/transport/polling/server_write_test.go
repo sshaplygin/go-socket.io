@@ -1,8 +1,12 @@
 package polling
 
 import (
+	"bytes"
+	"io"
+	"net"
 	"net/http"
 	"net/http/httptest"
+	"os"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -74,4 +78,54 @@ func TestServerGetFlushErrorDuringWrite(t *testing.T) {
 	<-served
 
 	assert.Zero(t, w.late.Load(), "the handler used the ResponseWriter after the response was started")
+}
+
+// TestServerBodyWriteDeadline: the write of a poll response body is bounded by
+// WriteTimeout and by an earlier deadline set through SetWriteDeadline, which bounds the
+// wait for the poll as well. The client sends a GET and never reads; a 16 MiB body
+// exceeds what the loopback socket buffers hold. The writer fails within the bound plus
+// a 3 s margin, below the 10 s default WriteTimeout.
+func TestServerBodyWriteDeadline(t *testing.T) {
+	const bound, margin = 300 * time.Millisecond, 3 * time.Second
+	for _, tc := range []struct {
+		name     string
+		tr       *Transport
+		deadline bool
+	}{
+		{"WriteTimeout", &Transport{WriteTimeout: bound}, false},
+		{"earlier deadline", &Transport{}, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			conn := newServerConn(tc.tr, httptest.NewRequest(http.MethodGet, "/", nil))
+			t.Cleanup(func() { _ = conn.Close() })
+			srv := httptest.NewServer(conn)
+			t.Cleanup(srv.Close)
+			start := time.Now()
+			if tc.deadline {
+				require.NoError(t, conn.SetWriteDeadline(start.Add(bound)))
+			}
+			written := make(chan error, 1)
+			go func() {
+				w, err := conn.NextWriter(frame.String, packet.MESSAGE)
+				if err == nil {
+					_, _ = w.Write(bytes.Repeat([]byte("a"), 16<<20))
+					err = w.Close()
+				}
+				written <- err
+			}()
+			c, err := net.Dial("tcp", srv.Listener.Addr().String())
+			require.NoError(t, err)
+			t.Cleanup(func() { _ = c.Close() })
+			_, err = io.WriteString(c, "GET /?transport=polling HTTP/1.1\r\nHost: x\r\n\r\n")
+			require.NoError(t, err)
+
+			select {
+			case err := <-written:
+				require.ErrorIs(t, err, os.ErrDeadlineExceeded)
+				require.GreaterOrEqual(t, time.Since(start), bound)
+			case <-time.After(bound + margin):
+				t.Fatal("the body write is not bounded")
+			}
+		})
+	}
 }

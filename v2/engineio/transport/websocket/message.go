@@ -236,8 +236,10 @@ func closeStatus(err error) ws.StatusCode {
 func (c *messageConn) closeWith(code ws.StatusCode) {
 	if code != 0 && c.closing.CompareAndSwap(false, true) && !c.closed.Load() {
 		c.draining.Store(true)
-		_ = c.raw.SetWriteDeadline(time.Now().Add(closeTimeout))
+		deadline := time.Now().Add(closeTimeout)
+		_ = c.raw.SetWriteDeadline(deadline)
 		c.writeMu.Lock()
+		c.arm(deadline) // a writer that held the lock cleared the deadline on return
 		frame := ws.NewCloseFrame(ws.NewCloseFrameBody(code, ""))
 		if c.state.ClientSide() {
 			frame = ws.MaskFrameInPlace(frame)

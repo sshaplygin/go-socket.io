@@ -71,6 +71,12 @@ described in [PROTOCOL.md](PROTOCOL.md#engineio-protocol-v3).
   with reason `transport error`, also when a `PING` and other writers are queued behind
   it. An expired write of the `ok` of a POST is only logged, and the session continues.
   The Node server has no write timeout.
+- Overlapping polls: one GET waits for packets at a time, and a GET that arrives while
+  another one waits is answered with HTTP 500 (`write: overlap`), which fails that
+  request only. The wait ends when the body is handed to the response, so the next GET of
+  a client that has read the whole body is admitted even when the handler of the previous
+  GET has not returned yet. The Node server likewise releases its poll request when it
+  hands the body to the response.
 - Polling payload: packets are
   separated by the record separator `0x1e`; binary packets are base64 behind a `b`
   prefix; every body is `text/plain; charset=UTF-8`, and a POST of `application/octet-stream`

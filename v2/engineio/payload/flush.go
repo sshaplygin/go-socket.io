@@ -135,7 +135,15 @@ func (p *Payload) submit(f *flush, pkt Packet) error {
 }
 
 // FlushOut writes the queued packets to w as one polling body and returns when
-// the write ended. FlushOut needs be called sync.
+// the write ended.
+//
+// A FlushOut called while another one waits for packets returns an overlap error:
+// one poll waits at a time. The wait ends when the body is handed to w, so a
+// FlushOut called from then on is admitted, although the earlier call has not
+// returned. A peer can have read the whole body, and can send its next poll,
+// before the Write of w returns. Two bodies written at the same time go to
+// different writers; a peer that polls again only after it has read a body
+// receives the bodies in order.
 //
 // It waits for NextWriter to hand over a packet, then takes the other packets
 // that writers are handing over at that moment, as many as fit the write limit;
@@ -156,9 +164,17 @@ func (p *Payload) FlushOut(w io.Writer) error {
 	if !atomic.CompareAndSwapInt32(&p.flushing, 0, 1) {
 		return newOpError("write", errOverlap)
 	}
-	defer atomic.StoreInt32(&p.flushing, 0)
+	waits := true
+	admitNext := func() { // idempotent: a second store would clear the guard of the next FlushOut
+		if waits {
+			waits = false
+			atomic.StoreInt32(&p.flushing, 0)
+		}
+	}
+	defer admitNext()
 
 	if ok := p.pauser.Working(); !ok {
+		admitNext()
 		_, err := w.Write(noopBody)
 		return err
 	}
@@ -177,6 +193,7 @@ func (p *Payload) FlushOut(w io.Writer) error {
 			return err
 		}
 		if paused {
+			admitNext()
 			_, err := w.Write(noopBody)
 			return err
 		}
@@ -185,6 +202,7 @@ func (p *Payload) FlushOut(w io.Writer) error {
 		if body == nil {
 			continue
 		}
+		admitNext()
 		_, err = w.Write(body)
 		if err != nil {
 			// Not retried: a net.Error, such as an expired deadline, reports Temporary.

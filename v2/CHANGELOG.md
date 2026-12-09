@@ -289,6 +289,10 @@ are recorded in Git commits and PRs; see the [contribution policy](../CONTRIBUTI
 - A polling response body is sent with its `Content-Length` and flushed by the handler, so
   that its whole write falls inside the bound; before, a body over 2 KiB was sent with
   chunked transfer encoding over HTTP/1.1.
+- A poll overlaps another one, and is answered with HTTP 500, only while that one waits for
+  packets. The next GET is admitted from the moment the body of the previous one is handed
+  to the response; before, it was refused until the write call of the previous body had
+  returned, which a client that polls again as soon as it has read the body could precede.
 - The Go websocket client bounds each message write, and each pong or close frame it
   answers with, by `websocket.Transport.WriteTimeout`, 10 s by default; before, its writes
   had no deadline.

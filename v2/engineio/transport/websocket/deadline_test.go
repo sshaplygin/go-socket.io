@@ -239,3 +239,32 @@ func TestCloseFrameKeepsDeadline(t *testing.T) {
 		t.Fatal("the close frame write is not bounded")
 	}
 }
+
+// requireArmed checks the write deadlines recorded since start: none when want is zero,
+// otherwise one, want after the write began.
+func requireArmed(t *testing.T, set []time.Time, start time.Time, want time.Duration) {
+	t.Helper()
+	if want == 0 {
+		require.Empty(t, set, "write deadlines armed")
+		return
+	}
+	require.Len(t, set, 1)
+	require.WithinRange(t, set[0], start.Add(want), time.Now().Add(want))
+}
+
+// TestMessageWriteTimeoutResolution: the write deadline armed for a message, on the
+// server and on the client side, is WriteTimeout from the write; a negative WriteTimeout
+// arms none, so the write is not bounded at all (not by the 10 s default either).
+func TestMessageWriteTimeoutResolution(t *testing.T) {
+	for _, tc := range []struct{ timeout, want time.Duration }{{-1, 0}} {
+		client, server := connPair(t, &Transport{WriteTimeout: tc.timeout})
+		for _, c := range []transport.Conn{client, server} {
+			mc := c.(*conn).mc
+			rec := &writeDeadlines{Conn: mc.raw}
+			mc.raw = rec
+			start := time.Now()
+			sendPacket(t, c, frame.String, packet.MESSAGE, []byte("x"))
+			requireArmed(t, rec.set, start, tc.want)
+		}
+	}
+}

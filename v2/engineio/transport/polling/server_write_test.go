@@ -7,6 +7,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"os"
+	"strings"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -150,5 +151,38 @@ func TestBodyWriteTimeoutResolution(t *testing.T) {
 		} else {
 			require.WithinRange(t, d, start.Add(tc.want), time.Now().Add(tc.want))
 		}
+	}
+}
+
+// TestServerBodyDeadlinePassed: a response body whose bound has already passed when its
+// write starts fails every time and nothing of it is sent, as with an armed absolute
+// deadline. The deadline of SetWriteDeadline is a second in the past; each POST, on a
+// connection of its own, is delivered to the reader, and its "ok" answer never arrives.
+// The outcome must not depend on scheduling, so the request is repeated: a past deadline
+// set by a timer goroutine that raced the write let about two answers in three through.
+func TestServerBodyDeadlinePassed(t *testing.T) {
+	conn := newServerConn(&Transport{}, httptest.NewRequest(http.MethodGet, "/", nil))
+	t.Cleanup(func() { _ = conn.Close() })
+	srv := httptest.NewServer(conn)
+	t.Cleanup(srv.Close)
+	go func() { // the session's reader; it ends when the cleanup closes conn
+		for {
+			_, _, r, err := conn.NextReader()
+			if err != nil {
+				return
+			}
+			_, _ = io.Copy(io.Discard, r)
+			_ = r.Close()
+		}
+	}()
+	require.NoError(t, conn.SetWriteDeadline(time.Now().Add(-time.Second)))
+
+	client := &http.Client{Transport: &http.Transport{DisableKeepAlives: true}, Timeout: 5 * time.Second}
+	for round := range 20 {
+		resp, err := client.Post(srv.URL+"/?transport=polling", "text/plain;charset=UTF-8", strings.NewReader("4hi"))
+		if err == nil {
+			_ = resp.Body.Close()
+		}
+		require.Error(t, err, "round %d: the answer was sent after its deadline", round)
 	}
 }

@@ -18,7 +18,7 @@ var noopBody = []byte{packet.NOOP.StringByte()}
 // FlushOut that is waiting; open counts the tickets not yet returned by Close.
 type flush struct {
 	open int           // guarded by queue.mu
-	gone bool          // guarded by queue.mu; FlushOut has returned
+	gone error         // guarded by queue.mu; set once FlushOut takes no more packets: the error of a later Close
 	wake chan struct{} // capacity 1; a writer returned its ticket
 }
 
@@ -105,8 +105,8 @@ func (p *Payload) submit(f *flush, pkt Packet) error {
 	p.queue.mu.Lock()
 	f.open--
 	switch {
-	case f.gone:
-		err = errDetached
+	case f.gone != nil:
+		err = f.gone
 	case err == nil:
 		item = &queued{pkt: pkt, done: make(chan error, 1)}
 		p.queue.items = append(p.queue.items, item)
@@ -152,7 +152,9 @@ func (p *Payload) submit(f *flush, pkt Packet) error {
 //
 // If Close called when Flushout, it return io.EOF.
 // If Pause called when Flushout, it flushs out a NOOP message and return nil.
-// If NextWriter has timeout, it returns ErrTimeout.
+// If the deadline set by SetWriteDeadline passes before the body is handed to w, it
+// returns an error that matches os.ErrDeadlineExceeded and writes nothing. The writers
+// it accepted fail with the same error, and as their packets are lost, the payload closes.
 // If write error while FlushOut, it returns write error and closes the payload.
 func (p *Payload) FlushOut(w io.Writer) error {
 	select {
@@ -183,7 +185,9 @@ func (p *Payload) FlushOut(w io.Writer) error {
 	f := &flush{wake: make(chan struct{}, 1)}
 	defer func() {
 		p.queue.mu.Lock()
-		f.gone = true
+		if f.gone == nil {
+			f.gone = errDetached
+		}
 		p.queue.mu.Unlock()
 	}()
 
@@ -228,7 +232,7 @@ func (p *Payload) collect(f *flush) (paused bool, err error) {
 
 		after, ok := p.writeTimeout()
 		if !ok {
-			return false, p.Store("write", errTimeout)
+			return false, p.expire(f)
 		}
 
 		switch {
@@ -260,6 +264,29 @@ func (p *Payload) collect(f *flush) (paused bool, err error) {
 			}
 		}
 	}
+}
+
+// expire ends the FlushOut of f, whose write deadline has passed, and returns the
+// deadline error. The queued packets and those of the writers that still hold a ticket
+// fail with it: no other FlushOut may come to take them. The loss of a packet closes
+// the payload, as a failed write of a body does.
+func (p *Payload) expire(f *flush) error {
+	err := p.Store("write", errTimeout)
+
+	p.queue.mu.Lock()
+	f.gone = err
+	items := p.queue.items
+	p.queue.items = nil
+	lost := len(items) > 0 || f.open > 0
+	p.queue.mu.Unlock()
+
+	for _, item := range items {
+		item.done <- err
+	}
+	if lost {
+		_ = p.Close()
+	}
+	return err
 }
 
 func (p *Payload) addTicket(f *flush) {

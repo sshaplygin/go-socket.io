@@ -103,8 +103,9 @@ func (c *serverConn) SetHeaders(w http.ResponseWriter, r *http.Request) {
 	}
 }
 
-// SetWriteDeadline bounds the wait of NextWriter for a poll, as on the payload, and the
-// write of each response body, where the earlier of it and WriteTimeout applies.
+// SetWriteDeadline bounds the wait of NextWriter for a poll and the hand-over of a packet
+// to it, as on the payload, and the write of each response body, where the earlier of it
+// and WriteTimeout applies.
 func (c *serverConn) SetWriteDeadline(t time.Time) error {
 	var n int64
 	if !t.IsZero() {

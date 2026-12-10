@@ -90,10 +90,9 @@ func TestServerGetFlushErrorDuringWrite(t *testing.T) {
 // hold. The writer fails within the bound plus a 3 s margin, below the 10 s default.
 //
 // The deadline of SetWriteDeadline is set once the poll waits and the packet is ready,
-// just before the hand-over. Set earlier, it also covers the connection of the client
-// and the copies of the body, and when it passes there, the poll ends with "write:
-// timeout" and the writer with "writer detached": no body write starts, so nothing
-// shows its bound. From the hand-over on, a passed deadline fails the body write.
+// just before the hand-over, so that it normally passes during the body write. On a
+// loaded host it can pass during the hand-over: the writer then fails with the same
+// error (payload TestFlushOutDeadlineFailsHeldWriters).
 func TestServerBodyWriteDeadline(t *testing.T) {
 	const bound, margin = 300 * time.Millisecond, 3 * time.Second
 	body := bytes.Repeat([]byte("a"), 16<<20)

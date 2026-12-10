@@ -3,6 +3,7 @@ package payload
 import (
 	"errors"
 	"fmt"
+	"os"
 )
 
 // Error is payload error.
@@ -54,7 +55,15 @@ func (e retryError) Temporary() bool {
 
 var errPaused = retryError{"paused"}
 
-var errTimeout = errors.New("timeout")
+// deadlineError is the error of a deadline set on the payload. It matches
+// os.ErrDeadlineExceeded with errors.Is, but is not temporary: a retry fails too.
+type deadlineError struct{}
+
+func (deadlineError) Error() string { return "timeout" }
+
+func (deadlineError) Is(target error) bool { return target == os.ErrDeadlineExceeded }
+
+var errTimeout = deadlineError{}
 
 var errOverlap = errors.New("overlap")
 

@@ -136,6 +136,21 @@ func (f *guardFixture) accept(t *testing.T) engineio.Conn {
 	return conn
 }
 
+// openPolling opens a polling session with one handshake GET and returns it. Nothing polls
+// the session afterwards. A polling client would: the server answers its pending poll with
+// NOOP during an upgrade, and unless the client pauses, its next poll can arrive after the
+// switch, where the server rejects it with a "bad upgrade" record of its own.
+func (f *guardFixture) openPolling(t *testing.T) engineio.Conn {
+	t.Helper()
+	resp, err := http.Get(f.url + "/?EIO=4&transport=polling")
+	require.NoError(t, err)
+	body, err := io.ReadAll(resp.Body)
+	require.NoError(t, err)
+	require.NoError(t, resp.Body.Close())
+	require.Equal(t, http.StatusOK, resp.StatusCode, "body %q", body)
+	return f.accept(t)
+}
+
 // dial sends a websocket request for the session sid, or an opening one when sid is
 // empty. It may run outside the test goroutine.
 func (f *guardFixture) dial(t *testing.T, sid string, header http.Header) (transport.Conn, error) {
@@ -206,8 +221,7 @@ func upgradeTo(t *testing.T, ws transport.Conn, conn engineio.Conn) {
 // every connection closed, so no switched-out connection is left behind.
 func TestUpgradeGuardConcurrentUpgrades(t *testing.T) {
 	f := newGuardFixture(t, &engineio.Options{})
-	dialRaw(t, polling.Default, f.url)
-	conn := f.accept(t)
+	conn := f.openPolling(t)
 
 	dials := make(chan error, 2)
 	var mu sync.Mutex
@@ -258,8 +272,7 @@ func TestUpgradeGuardBusySession(t *testing.T) {
 			f := newGuardFixture(t, opts)
 			var conn engineio.Conn
 			if name == "upgraded" {
-				dialRaw(t, polling.Default, f.url)
-				conn = f.accept(t)
+				conn = f.openPolling(t)
 				ws, err := f.dial(t, conn.ID(), nil)
 				require.NoError(t, err)
 				upgradeTo(t, ws, conn)

@@ -15,6 +15,7 @@ import (
 
 	"github.com/gobwas/ws"
 
+	"github.com/sshaplygin/go-socket.io/v2/engineio/internal"
 	"github.com/sshaplygin/go-socket.io/v2/engineio/payload"
 	"github.com/sshaplygin/go-socket.io/v2/engineio/transport"
 	"github.com/sshaplygin/go-socket.io/v2/engineio/transport/utils"
@@ -62,6 +63,13 @@ type Transport struct {
 	// the writer's Close returns ErrTooLarge and the connection stays open. Node's ws
 	// limits received messages only. Zero means payload.DefaultMaxPayload.
 	MaxPayload int
+
+	// WriteTimeout bounds each network write of a message, on both sides: a data
+	// message and the pong or close frame that answers the peer's; and the 101
+	// response of Accept. An expired write fails and closes the connection. A
+	// deadline set through SetWriteDeadline also applies, and the earlier of the
+	// two wins. Zero means 10 s; a negative value means no bound.
+	WriteTimeout time.Duration
 
 	Subprotocols     []string
 	TLSClientConfig  *tls.Config
@@ -141,6 +149,7 @@ func (t *Transport) Dial(u *url.URL, requestHeader http.Header) (transport.Conn,
 		_ = raw.Close()
 		return nil, err
 	}
+	c.mc.writeTimeout = internal.WriteTimeout(t.WriteTimeout)
 	return c, nil
 }
 
@@ -168,7 +177,8 @@ func (t *Transport) Accept(w http.ResponseWriter, r *http.Request) (transport.Co
 		return nil, HandshakeError{Err: errors.New(msg)}
 	}
 
-	raw, rw, _, err := ws.HTTPUpgrader{Header: w.Header()}.Upgrade(r, w)
+	timeout := internal.WriteTimeout(t.WriteTimeout) // zero, no bound, for a negative value
+	raw, rw, _, err := ws.HTTPUpgrader{Header: w.Header(), Timeout: timeout}.Upgrade(r, w)
 	if err != nil {
 		// The upgrader answered the request on the hijacked connection.
 		if raw != nil {
@@ -186,6 +196,7 @@ func (t *Transport) Accept(w http.ResponseWriter, r *http.Request) (transport.Co
 		_ = raw.Close()
 		return nil, err
 	}
+	c.mc.writeTimeout = timeout
 	return c, nil
 }
 

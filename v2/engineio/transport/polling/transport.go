@@ -21,6 +21,28 @@ type Transport struct {
 	// bounds the bodies of its POSTs until the server advertises its own
 	// maxPayload. Zero means payload.DefaultMaxPayload.
 	MaxPayload int
+
+	// WriteTimeout bounds, on the server only, the write of each response body, which is
+	// sent with its Content-Length and flushed. When the bound passes during the write,
+	// or has passed before it, the transport sets a write deadline in the past through
+	// http.ResponseController, which fails the write at once, so that a body whose bound
+	// has passed is not sent; it never sets a later deadline. The deadline that
+	// http.Server.WriteTimeout gives the response therefore still applies when it is
+	// earlier: over HTTP/1.x net/http counts it from the end of the request headers, over
+	// HTTP/2 from the start of the stream, so it also covers the wait of a long poll. A
+	// deadline set through the connection's SetWriteDeadline also applies; the earliest
+	// wins. The write is bounded only when the ResponseWriter supports SetWriteDeadline
+	// through http.ResponseController: a wrapper without an Unwrap method leaves it
+	// unbounded. An expired write of a poll response ends the session; an expired write of
+	// the answer to a POST is only logged, and the session continues. The wait for the
+	// client's next poll is not a write and is not bounded by WriteTimeout. The Go client's requests stay bounded by
+	// its Client. Zero means 10 s; a negative value means no bound.
+	WriteTimeout time.Duration
+
+	// DisableCORS, on the server, keeps every Access-Control-* header off the polling
+	// responses, the OPTIONS preflight included, whatever CheckOrigin returns, so that
+	// CORS headers written in front of the server stand. The Go client ignores it.
+	DisableCORS bool
 }
 
 // Default is the default transport.

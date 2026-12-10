@@ -38,17 +38,49 @@ described in [PROTOCOL.md](PROTOCOL.md#engineio-protocol-v3).
   `pingTimeout` of a `PING`. Control packets are processed by the connection's reader, so the
   heartbeat holds only while the application keeps reading; the contract is the godoc of
   `engineio.Conn.NextReader` and [ROADMAP.md](ROADMAP.md#20-generic-api-and-lifecycle-contract)
-  (2.0). The transport read and write deadlines are a backstop for operations the ping
-  timeout cannot interrupt, such as a polling POST body read or a blocked write: each `PING`
-  and each `PONG` moves them to `pingInterval + pingTimeout` from then, so they expire no
-  earlier than `pingInterval` after the ping timeout of the outstanding `PING`, however late
-  that `PING` was sent. A `PING` from the
+  (2.0). The transport read deadline is a backstop for reads the ping timeout cannot
+  interrupt, such as a polling POST body read: each `PING` and each `PONG` moves it to
+  `pingInterval + pingTimeout` from then, so it expires no earlier than `pingInterval` after
+  the ping timeout of the outstanding `PING`, however late that `PING` was sent. A read that
+  fails after it closes the session with reason `ping timeout`; writes are bounded by the
+  write timeout below. A `PING` from the
   client is not answered: it closes the session with reason `transport error` and
   `invalid heartbeat direction`, as on the Node server. The Go client (`engineio/client`)
   sends no `PING`; its `NextReader` answers each `PING` with `PONG`, and when no `PING`
   arrives within `pingInterval + pingTimeout` of the `OPEN` packet or of the last `PING`, it
   closes the connection and `NextReader` fails with an error that starts with `ping timeout`,
   as the Node client closes.
+- Write timeout: the `WriteTimeout` of the transports (default 10 s; a negative transport
+  value disables it; `engineio.Options.WriteTimeout`, when positive, replaces it on the
+  server) bounds each network write:
+  - a websocket message, on both sides, and the pong or close frame that answers the peer's;
+  - the 101 response;
+  - on the server, a polling response body (a poll or the `ok` of a POST), sent with its
+    `Content-Length` and flushed. When the bound passes during the write, or has passed
+    before it, the transport sets a write deadline in the past through
+    `http.ResponseController`, which fails the write at once, so that a body whose bound
+    has passed is not sent; it never sets a later deadline. The deadline of the application's
+    `http.Server.WriteTimeout` thus still applies when it is earlier: over HTTP/1.x it
+    runs from the end of the request headers, over HTTP/2 from the start of the stream,
+    and in both cases it covers the wait of a long poll.
+
+  A deadline set through the connection's `SetWriteDeadline` also applies to these writes,
+  and the earliest wins. When it passes after a waiting poll accepted a packet and before
+  the body is written, the packet is not sent, the poll is answered with HTTP 500
+  (`write: timeout`) and the session closes with reason `transport error`. The wait for the
+  next poll is not a write and `WriteTimeout` does not bound it; the Go polling client's
+  requests stay bounded by its `http.Client`. An expired write of a websocket message or
+  frame or of a poll response closes the session with reason `transport error`, also when
+  a `PING` and other writers are queued behind it. An expired write of the `ok` of a POST
+  is only logged, and the session continues.
+  The Node server has no write timeout.
+- Overlapping polls: one GET waits for packets at a time, and a GET that arrives while
+  another one waits is answered with HTTP 500 (`write: overlap`), which fails that
+  request only; the Node server answers it with HTTP 400 and closes the session. The wait
+  ends when the body is handed to the response, so the next GET of a client that has read
+  the whole body is admitted even when the handler of the previous GET has not returned
+  yet. The Node server likewise releases its poll request when it hands the body to the
+  response.
 - Polling payload: packets are
   separated by the record separator `0x1e`; binary packets are base64 behind a `b`
   prefix; every body is `text/plain; charset=UTF-8`, and a POST of `application/octet-stream`
@@ -61,6 +93,18 @@ described in [PROTOCOL.md](PROTOCOL.md#engineio-protocol-v3).
   `payload.ErrTooLarge`, which readers see. The client batches its POSTs up to the
   `maxPayload` of the open packet, and up to its `MaxPayload` (default 1 MiB) when the
   open packet carries none, as an older server's does. Sessions are looked up by `sid`; an unknown `sid` is HTTP 400.
+- Polling CORS: the polling transport writes `Access-Control-Allow-Origin` only when its
+  `CheckOrigin`, or the `polling.Default.CheckOrigin` fallback resolved at `NewServer`, allows
+  the request; a nil check allows none. The value is the request's `Origin`, with
+  `Access-Control-Allow-Credentials: true`, or `*` without an `Origin`. A preflight also gets
+  `Access-Control-Allow-Headers: Content-Type`. With `DisableCORS`, on `polling.Transport` or
+  in `engineio.Options`, no polling response carries an `Access-Control-*` header, the
+  preflight included, so CORS headers written in front of the server stand. The websocket
+  origin decision (`CheckOrigin`, or the same-origin rule when it is nil) does not depend on
+  `DisableCORS`. v1 allowed every origin with credentials by default; v2 has no permissive
+  default. The v2 default behaves as v1 `engineio.WithCORS(false)`, under which a
+  transport `CheckOrigin` still produced the headers for the origins it allowed;
+  `DisableCORS` is stricter and writes none.
 - WebSocket framing: one packet per data
   message. A text message is the type byte and the data; a binary message is the raw data of
   a MESSAGE packet with no type byte, and the text form `b` + base64 is read as a binary
@@ -145,7 +189,7 @@ server->>server: close old conn
   | 5 | `Unsupported protocol version` | 400 | `EIO` is missing or not `4` |
 
   An OPTIONS request without `sid` opens no session. Only the polling transport answers it
-  as a CORS preflight (HTTP 200 with the CORS headers). On the websocket transport it gets
+  as a CORS preflight (HTTP 200, with the CORS headers unless `DisableCORS` is set). On the websocket transport it gets
   the WebSocket transport's rejection of a request that is not an upgrade (HTTP 405 from
   `gobwas/ws`, below) and is logged with `reason="accept"`.
   A failed transport accept (HTTP 502), a writer without `http.Hijacker` (HTTP 501), a

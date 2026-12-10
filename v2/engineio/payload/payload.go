@@ -181,7 +181,9 @@ func (p *Payload) SetReadDeadline(t time.Time) error {
 // body was written.
 //
 // If Close called when NextWriter,  it returns io.EOF.
-// If beyond the time set by SetWriteDeadline, it returns ErrTimeout.
+// If beyond the time set by SetWriteDeadline, NextWriter, or the Close of a writer that a
+// FlushOut accepted and has not started to write, returns an error that matches
+// os.ErrDeadlineExceeded.
 // If Pause called when NextWriter, it returns ErrPaused.
 func (p *Payload) NextWriter(ft frame.Type, pt packet.Type) (io.WriteCloser, error) {
 	return p.nextWriter(ft, pt)

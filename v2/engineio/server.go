@@ -276,13 +276,17 @@ func (s *Server) newSession(_ context.Context, conn transport.Conn, reqTransport
 }
 
 // serverTransports returns the transports of opts, with a private copy of each
-// *polling.Transport and *websocket.Transport that carries the non-zero Options overrides.
+// *polling.Transport and *websocket.Transport that carries the positive Options overrides
+// and, on polling, DisableCORS when Options sets it.
 // polling.Default.CheckOrigin, the fallback of a polling transport without CheckOrigin,
 // is resolved into the copy. Other transports are used as given.
 func serverTransports(opts *Options) []transport.Transport {
 	var maxPayload int
+	var writeTimeout time.Duration
+	var disableCORS bool
 	if opts != nil {
-		maxPayload = max(opts.MaxPayload, 0)
+		maxPayload, writeTimeout = max(opts.MaxPayload, 0), max(opts.WriteTimeout, 0)
+		disableCORS = opts.DisableCORS
 	}
 	trs := opts.getTransport()
 	out := make([]transport.Transport, len(trs))
@@ -296,21 +300,26 @@ func serverTransports(opts *Options) []transport.Transport {
 			if c.CheckOrigin == nil {
 				c.CheckOrigin = func(*http.Request) bool { return false } // no CORS headers
 			}
-			if maxPayload > 0 {
-				c.MaxPayload = maxPayload
-			}
+			c.MaxPayload, c.WriteTimeout = override(c.MaxPayload, maxPayload), override(c.WriteTimeout, writeTimeout)
+			c.DisableCORS = c.DisableCORS || disableCORS
 			out[i] = &c
 		case *websocket.Transport:
 			c := *t
-			if maxPayload > 0 {
-				c.MaxPayload = maxPayload
-			}
+			c.MaxPayload, c.WriteTimeout = override(c.MaxPayload, maxPayload), override(c.WriteTimeout, writeTimeout)
 			out[i] = &c
 		default:
 			out[i] = t
 		}
 	}
 	return out
+}
+
+// override returns option when it is positive, and value otherwise.
+func override[T int | time.Duration](value, option T) T {
+	if option > 0 {
+		return option
+	}
+	return value
 }
 
 // advertisedMaxPayload is the maxPayload of the OPEN packet: the POST limit of the

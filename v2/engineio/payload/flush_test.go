@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"errors"
 	"io"
+	"os"
 	"sort"
 	"strings"
 	"sync"
@@ -162,6 +163,100 @@ func TestFlushOutWriteErrorReachesEveryWriter(t *testing.T) {
 	assert.ErrorIs(t, p.FlushOut(failingWriter{boom}), boom)
 	for _, ch := range res {
 		assert.ErrorIs(t, result(t, ch), boom)
+	}
+}
+
+// heldWriter stands for a response whose bytes have reached the peer while its Write has
+// not returned yet: Write stores the body, closes delivered and blocks until release.
+type heldWriter struct {
+	body               bytes.Buffer
+	delivered, release chan struct{}
+}
+
+func (w *heldWriter) Write(b []byte) (int, error) {
+	n, _ := w.body.Write(b)
+	close(w.delivered)
+	<-w.release
+	return n, nil
+}
+
+// TestFlushOutAdmitsNextPollDuringWrite: a poll that arrives while an earlier poll still
+// waits for a packet overlaps it and is refused; a poll that arrives once the body of the
+// earlier poll has been handed to its writer is admitted and carries the next packet,
+// although the earlier FlushOut has not returned. A client sends its next GET as soon as
+// it has read the whole body, which can be before the server's write call returns.
+func TestFlushOutAdmitsNextPollDuringWrite(t *testing.T) {
+	p := New(0, 0)
+	t.Cleanup(func() { _ = p.Close() })
+	held := &heldWriter{delivered: make(chan struct{}), release: make(chan struct{})}
+	release := sync.OnceFunc(func() { close(held.release) })
+	t.Cleanup(release) // a failed test leaves no FlushOut blocked in Write
+	first := make(chan error, 1)
+	go func() { first <- p.FlushOut(held) }()
+
+	w, err := p.NextWriter(frame.String, packet.MESSAGE) // returns once the first poll waits
+	require.NoError(t, err)
+	overlapping := make(chan error, 1) // a regression would leave this poll waiting
+	go func() { overlapping <- p.FlushOut(io.Discard) }()
+	require.ErrorIs(t, result(t, overlapping), errOverlap, "a poll during the wait of another")
+	_, _ = w.Write([]byte("a"))
+	a := make(chan error, 1)
+	go func() { a <- w.Close() }()
+	<-held.delivered // the peer has the whole first body; its FlushOut is still in Write
+
+	var next bytes.Buffer
+	second := make(chan error, 1)
+	go func() { second <- p.FlushOut(&next) }()
+	b := writeAsync(p, frame.String, "b")
+	require.NoError(t, result(t, second), "the next poll of a client that has read the body")
+	require.NoError(t, result(t, b))
+	assert.Equal(t, "4b", next.String())
+
+	release()
+	require.NoError(t, result(t, first))
+	require.NoError(t, result(t, a))
+	assert.Equal(t, "4a", held.body.String())
+}
+
+// TestFlushOutDeadlineFailsHeldWriters: when the write deadline passes after a waiting poll
+// accepted a writer and before it writes the body, the poll and the writer return the
+// deadline error, whether the writer has already queued its packet or not, and the payload
+// closes, because the packet is lost. The poll waits for the writer without a deadline
+// until it is woken, so the order does not depend on scheduling.
+func TestFlushOutDeadlineFailsHeldWriters(t *testing.T) {
+	for _, tc := range []struct {
+		name   string
+		queued bool
+	}{{"packet queued", true}, {"writer open", false}} {
+		t.Run(tc.name, func(t *testing.T) {
+			p := New(0, 0)
+			t.Cleanup(func() { _ = p.Close() })
+			var body bytes.Buffer
+			flushed := make(chan error, 1)
+			go func() { flushed <- p.FlushOut(&body) }()
+			w, err := p.NextWriter(frame.String, packet.MESSAGE) // returns once the poll waits
+			require.NoError(t, err)
+			_, _ = w.Write([]byte("a"))
+			require.NoError(t, p.SetWriteDeadline(time.Now().Add(-time.Second)))
+
+			closed := make(chan error, 1)
+			var pollErr error
+			if tc.queued {
+				go func() { closed <- w.Close() }() // queues the packet, then wakes the poll
+				pollErr = result(t, flushed)
+			} else {
+				w.(*packetWriter).f.wake <- struct{}{}
+				pollErr = result(t, flushed)
+				go func() { closed <- w.Close() }()
+			}
+			require.ErrorIs(t, result(t, closed), os.ErrDeadlineExceeded)
+			require.ErrorIs(t, pollErr, os.ErrDeadlineExceeded)
+			require.Zero(t, body.Len(), "a packet was sent after its deadline")
+
+			read := make(chan error, 1)
+			go func() { _, _, _, err := p.NextReader(); read <- err }()
+			require.ErrorIs(t, result(t, read), os.ErrDeadlineExceeded, "the payload stayed open")
+		})
 	}
 }
 

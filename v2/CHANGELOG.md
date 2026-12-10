@@ -26,6 +26,15 @@ are recorded in Git commits and PRs; see the [contribution policy](../CONTRIBUTI
   to the `OPEN` packet. When it expires, the attempt fails with an error that wraps
   `os.ErrDeadlineExceeded`; a shorter bound of the transport fails it with the transport's
   own error. Zero means 10 s; a negative value means no bound.
+- `WriteTimeout` (roadmap 2.1) on `websocket.Transport`, `polling.Transport` and
+  `engineio.Options`. It bounds each network write: a websocket message on both sides and
+  the pong or close frame that answers the peer's, the 101 response, and a server polling
+  response body; an earlier deadline set through `SetWriteDeadline` also applies. Zero means 10 s; a negative transport
+  value means no bound; a positive `Options` value replaces the transport values on the
+  server, and `Normalize` rejects a negative one.
+- `DisableCORS` (roadmap 2.1) on `polling.Transport` and `engineio.Options`. With it, no
+  polling response carries an `Access-Control-*` header, the preflight included; the
+  websocket origin check is unchanged.
 - In-memory adapter (roadmap 2.2), unexported, built from a `LocalSockets` value, with the
   default `AdapterFactory` over `Namespace.LocalSockets()`: room union with deduplication,
   `Except` rooms, empty selection of every socket, `LocalRecipients` counting successful
@@ -220,9 +229,10 @@ are recorded in Git commits and PRs; see the [contribution policy](../CONTRIBUTI
   client do. The server sends `PING` `pingInterval` after the handshake and after each `PONG`
   and closes a session with reason `ping timeout` when no `PONG` follows within `pingTimeout`;
   it no longer answers a client `PING`, which now closes the session with reason
-  `transport error` (`invalid heartbeat direction`). The transport deadlines are
-  `pingInterval + pingTimeout` from the last `PING` or `PONG` (they were `pingTimeout` from
-  the last client `PING`). The `engineio/client` dialer answers each server `PING` with `PONG` from
+  `transport error` (`invalid heartbeat direction`). The transport read deadline is
+  `pingInterval + pingTimeout` from the last `PING` or `PONG` (the read and write deadlines
+  were `pingTimeout` from the last client `PING`); writes are bounded by `WriteTimeout`,
+  below. The `engineio/client` dialer answers each server `PING` with `PONG` from
   `NextReader`, sends none, and closes when no `PING` arrives within
   `pingInterval + pingTimeout`; `NextReader` then fails with `ping timeout: ...`. Its ping
   goroutine and the `engineio: ping failed` record are removed. The `OPEN` packet carries
@@ -268,6 +278,36 @@ are recorded in Git commits and PRs; see the [contribution policy](../CONTRIBUTI
   tried after a failed websocket attempt is dialed with the caller's scheme. Before, the
   websocket attempt left its `ws` scheme in the shared URL and the next attempt failed with
   `unsupported protocol scheme "ws"`.
+- Server writes are bounded by `WriteTimeout`, 10 s by default: a websocket message, the pong
+  or close frame that answers the peer's, the 101 response and a polling response body.
+  Before, a peer that stopped reading held a write until the heartbeat deadline
+  (`pingInterval + pingTimeout`, 80 s by default), and a polling response body had no
+  deadline. An expired write of a websocket message or frame, or of a poll response, closes
+  the session with reason `transport error`; an expired write of the `ok` that answers a
+  POST is only logged, and the session continues. A shorter `http.Server.WriteTimeout`
+  still bounds polling responses: the transport never extends the deadline net/http sets.
+- A polling response body is sent with its `Content-Length` and flushed by the handler, so
+  that its whole write falls inside the bound; before, a body over 2 KiB was sent with
+  chunked transfer encoding over HTTP/1.1.
+- A poll overlaps another one, and is answered with HTTP 500, only while that one waits for
+  packets. The next GET is admitted from the moment the body of the previous one is handed
+  to the response; before, it was refused until the write call of the previous body had
+  returned.
+- The Go websocket client bounds each message write, and each pong or close frame it
+  answers with, by `websocket.Transport.WriteTimeout`, 10 s by default; before, its writes
+  had no deadline.
+- A deadline set through `SetWriteDeadline` on a polling server connection also bounds the
+  write of a response body, where the earlier of it and `WriteTimeout` applies; before, it
+  bounded only the wait of `NextWriter` for a poll. When it passes after a waiting poll
+  accepted a writer and before the body is written, the `Close` of that writer fails, its
+  packet is not sent and the session ends; before, `Close` could block until the session
+  closed. The error of an expired polling deadline matches `os.ErrDeadlineExceeded`.
+- The session's heartbeat deadline bounds reads only. A write that fails after it is a
+  `transport error`; before, any failure after that deadline was a `ping timeout`.
+- A poll response whose write fails ends the session: the writers waiting for the next
+  poll and the reader return the error. Before, the payload stayed open with the error
+  stored, and a reader or writer woken on it retried it forever when it was a timeout, which
+  a `net.Error` reports as temporary.
 
 ### Removed
 

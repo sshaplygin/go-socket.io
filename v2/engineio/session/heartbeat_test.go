@@ -2,6 +2,7 @@ package session
 
 import (
 	"bytes"
+	"errors"
 	"io"
 	"log/slog"
 	"strings"
@@ -28,8 +29,12 @@ type peerConn struct {
 	done chan struct{}
 	once sync.Once
 
-	deadline atomic.Int64 // UnixNano of the last read deadline set on the connection
+	deadline       atomic.Int64 // UnixNano of the last read deadline set on the connection
+	writeDeadlines atomic.Int32 // the write deadlines set on the connection
+	failWrites     atomic.Bool  // the writers' Close fails with errWriteFailed
 }
+
+var errWriteFailed = errors.New("write failed")
 
 func newPeerConn() *peerConn {
 	return &peerConn{
@@ -64,6 +69,11 @@ func (c *peerConn) Close() error {
 
 func (c *peerConn) SetReadDeadline(t time.Time) error {
 	c.deadline.Store(t.UnixNano())
+	return nil
+}
+
+func (c *peerConn) SetWriteDeadline(time.Time) error {
+	c.writeDeadlines.Add(1)
 	return nil
 }
 
@@ -114,6 +124,9 @@ func (w *peerWriter) Write(p []byte) (int, error) { return w.buf.Write(p) }
 // Close records the packet. While out has room it is recorded even if the connection
 // closed meanwhile, so a test never loses a packet the session wrote before the close.
 func (w *peerWriter) Close() error {
+	if w.c.failWrites.Load() {
+		return errWriteFailed
+	}
 	p := writtenPacket{ft: w.ft, pt: w.pt, data: w.buf.String()}
 	select {
 	case w.c.out <- p:

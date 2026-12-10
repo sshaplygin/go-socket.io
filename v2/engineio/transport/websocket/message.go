@@ -50,6 +50,16 @@ type messageConn struct {
 	draining atomic.Bool
 
 	total int64 // Data bytes declared across the current message's fragments.
+
+	// writeTimeout bounds each data message write and each control frame answer; zero
+	// means no bound. Under deadlineMu, userDeadline is the deadline set through
+	// setWriteDeadline, armed the deadline of the write in progress and closeBy the
+	// deadline of closeWith; the zero time means none. The socket has the earliest.
+	writeTimeout time.Duration
+	deadlineMu   sync.Mutex
+	userDeadline time.Time
+	armed        time.Time
+	closeBy      time.Time
 }
 
 // newMessageConn wraps an upgraded connection. source supplies bytes already
@@ -133,6 +143,10 @@ func (c *messageConn) writeMessage(op ws.OpCode, data []byte) error {
 	if c.closed.Load() || c.closing.Load() {
 		return net.ErrClosed
 	}
+	if c.writeTimeout > 0 {
+		c.arm(time.Now().Add(c.writeTimeout))
+		defer c.arm(time.Time{})
+	}
 	size := c.writeBuf
 	if size <= 0 {
 		size = len(data) + ws.MaxHeaderSize
@@ -148,12 +162,45 @@ func (c *messageConn) writeMessage(op ws.OpCode, data []byte) error {
 	return nil
 }
 
+// arm sets the deadline of a message write, or clears it with the zero time.
+func (c *messageConn) arm(d time.Time) {
+	c.deadlineMu.Lock()
+	defer c.deadlineMu.Unlock()
+	c.armed = d
+	_ = c.applyDeadline()
+}
+
+// setWriteDeadline sets the deadline of every write, which stays across message writes.
+func (c *messageConn) setWriteDeadline(t time.Time) error {
+	c.deadlineMu.Lock()
+	defer c.deadlineMu.Unlock()
+	c.userDeadline = t
+	return c.applyDeadline()
+}
+
+// applyDeadline sets the earliest deadline on the socket; deadlineMu is held.
+func (c *messageConn) applyDeadline() error {
+	return c.raw.SetWriteDeadline(earlier(earlier(c.userDeadline, c.armed), c.closeBy))
+}
+
+// earlier returns the earlier of two deadlines, where the zero time means none.
+func earlier(a, b time.Time) time.Time {
+	if a.IsZero() || (!b.IsZero() && b.Before(a)) {
+		return b
+	}
+	return a
+}
+
 // control handles one control frame. A close frame is answered under the write
 // lock, which stays held until shutdown: a pending writer must not send data
-// after the close reply.
+// after the close reply. writeTimeout bounds the answer, as it bounds a message.
 func (c *messageConn) control(h ws.Header, body io.Reader) error {
 	c.writeMu.Lock()
 	defer c.writeMu.Unlock()
+	if c.writeTimeout > 0 {
+		c.arm(time.Now().Add(c.writeTimeout))
+		defer c.arm(time.Time{})
+	}
 	if err := wsutil.ControlFrameHandler(c.raw, c.state)(h, body); err != nil {
 		_ = c.Close()
 		return err
@@ -194,7 +241,10 @@ func closeStatus(err error) ws.StatusCode {
 func (c *messageConn) closeWith(code ws.StatusCode) {
 	if code != 0 && c.closing.CompareAndSwap(false, true) && !c.closed.Load() {
 		c.draining.Store(true)
-		_ = c.raw.SetWriteDeadline(time.Now().Add(closeTimeout))
+		c.deadlineMu.Lock()
+		c.closeBy = time.Now().Add(closeTimeout) // no later per-write deadline replaces it
+		_ = c.applyDeadline()
+		c.deadlineMu.Unlock()
 		c.writeMu.Lock()
 		frame := ws.NewCloseFrame(ws.NewCloseFrameBody(code, ""))
 		if c.state.ClientSide() {

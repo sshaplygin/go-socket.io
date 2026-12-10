@@ -36,15 +36,10 @@ updates:
     groups:
       go-minor-patch:
         update-types: ["minor", "patch"]
-  - package-ecosystem: gomod
-    # Standalone v2 example and experiment modules; add /v2/adapters/* and
-    # /v2/contrib/* here when those modules exist.
-    directories: ["/v2/_examples/*", "/v2/_experiments/*"]
-    schedule:
-      interval: weekly
-    groups:
-      go-minor-patch:
-        update-types: ["minor", "patch"]
+  # The standalone v2 modules have no entry. /v2/_examples/* is written against the v1 API
+  # and does not build until stage 2.5D of docs/ROADMAP.md migrates it, and the go command
+  # rejects its go.mod files. Add an entry for /v2/_examples/* with that stage, and for
+  # /v2/_experiments/*, /v2/adapters/* and /v2/contrib/* when such modules exist.
   - package-ecosystem: github-actions
     directory: "/"
     schedule:

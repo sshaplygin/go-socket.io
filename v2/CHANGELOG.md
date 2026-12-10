@@ -292,13 +292,16 @@ are recorded in Git commits and PRs; see the [contribution policy](../CONTRIBUTI
 - A poll overlaps another one, and is answered with HTTP 500, only while that one waits for
   packets. The next GET is admitted from the moment the body of the previous one is handed
   to the response; before, it was refused until the write call of the previous body had
-  returned, which a client that polls again as soon as it has read the body could precede.
+  returned.
 - The Go websocket client bounds each message write, and each pong or close frame it
   answers with, by `websocket.Transport.WriteTimeout`, 10 s by default; before, its writes
   had no deadline.
 - A deadline set through `SetWriteDeadline` on a polling server connection also bounds the
   write of a response body, where the earlier of it and `WriteTimeout` applies; before, it
-  bounded only the wait of `NextWriter` for a poll.
+  bounded only the wait of `NextWriter` for a poll. When it passes after a waiting poll
+  accepted a writer and before the body is written, the `Close` of that writer fails, its
+  packet is not sent and the session ends; before, `Close` could block until the session
+  closed. The error of an expired polling deadline matches `os.ErrDeadlineExceeded`.
 - The session's heartbeat deadline bounds reads only. A write that fails after it is a
   `transport error`; before, any failure after that deadline was a `ping timeout`.
 - A poll response whose write fails ends the session: the writers waiting for the next

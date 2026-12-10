@@ -65,18 +65,22 @@ described in [PROTOCOL.md](PROTOCOL.md#engineio-protocol-v3).
     and in both cases it covers the wait of a long poll.
 
   A deadline set through the connection's `SetWriteDeadline` also applies to these writes,
-  and the earliest wins. The wait for the next poll is not a write and is not
-  bounded by it; the Go polling client's requests stay bounded by its `http.Client`. An
-  expired write of a websocket message or frame or of a poll response closes the session
-  with reason `transport error`, also when a `PING` and other writers are queued behind
-  it. An expired write of the `ok` of a POST is only logged, and the session continues.
+  and the earliest wins. When it passes after a waiting poll accepted a packet and before
+  the body is written, the packet is not sent, the poll is answered with HTTP 500
+  (`write: timeout`) and the session closes with reason `transport error`. The wait for the
+  next poll is not a write and `WriteTimeout` does not bound it; the Go polling client's
+  requests stay bounded by its `http.Client`. An expired write of a websocket message or
+  frame or of a poll response closes the session with reason `transport error`, also when
+  a `PING` and other writers are queued behind it. An expired write of the `ok` of a POST
+  is only logged, and the session continues.
   The Node server has no write timeout.
 - Overlapping polls: one GET waits for packets at a time, and a GET that arrives while
   another one waits is answered with HTTP 500 (`write: overlap`), which fails that
-  request only. The wait ends when the body is handed to the response, so the next GET of
-  a client that has read the whole body is admitted even when the handler of the previous
-  GET has not returned yet. The Node server likewise releases its poll request when it
-  hands the body to the response.
+  request only; the Node server answers it with HTTP 400 and closes the session. The wait
+  ends when the body is handed to the response, so the next GET of a client that has read
+  the whole body is admitted even when the handler of the previous GET has not returned
+  yet. The Node server likewise releases its poll request when it hands the body to the
+  response.
 - Polling payload: packets are
   separated by the record separator `0x1e`; binary packets are base64 behind a `b`
   prefix; every body is `text/plain; charset=UTF-8`, and a POST of `application/octet-stream`

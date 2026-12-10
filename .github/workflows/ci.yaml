@@ -521,6 +521,15 @@ jobs:
       # sandbox needs them. Lift that restriction instead of running Chrome with --no-sandbox.
       - name: Allow the Chrome sandbox
         run: sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
+      # The first browser start on a fresh runner reads the binary from a cold disk and takes
+      # 10 to more than 20 s; chromedp, inside wasmbrowsertest, gives up after a fixed 20 s
+      # ("websocket url timeout reached"). Start the browser once without that limit, so that
+      # the tests start it from the page cache. chromedp prefers chromium to google-chrome.
+      - name: Warm up the browser
+        run: |
+          browser=$(command -v chromium || command -v google-chrome)
+          "$browser" --version
+          time timeout 180 "$browser" --headless --no-first-run --user-data-dir="$(mktemp -d)" --dump-dom about:blank
       - name: Browser tests, three runs
         run: make test-browser BROWSER_COUNT=3
       # Reported only: no comparison with the base and no timing threshold. A failed run is shown

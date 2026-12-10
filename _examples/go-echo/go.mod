@@ -3,7 +3,7 @@ module github.com/sshaplygin/go-socket.io/_examples/go-echo
 go 1.26.0
 
 require (
-	github.com/labstack/echo/v5 v5.4.4
+	github.com/labstack/echo/v5 v5.4.7
 	github.com/sshaplygin/go-socket.io v0.0.0-00010101000000-000000000000
 )
 

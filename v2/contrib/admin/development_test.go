@@ -572,7 +572,7 @@ func TestSynchronizationOverflow(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		encoding, goOn := make(chan struct{}), make(chan struct{})
 		lists := 0
-		srv, _, log := start(t, socketio.Options{}, Options{
+		srv, a, log := start(t, socketio.Options{}, Options{
 			DisableAuth: true, Mode: ModeDevelopment, QueueRecords: 10,
 			RedactData: func(_ string, data json.RawMessage) json.RawMessage {
 				if lists++; lists <= 2 {
@@ -613,6 +613,13 @@ func TestSynchronizationOverflow(t *testing.T) {
 		if u.view != (adminView{stateComplete, 2, 2, 22}) || u.lists != 3 {
 			t.Errorf("view %+v after %d lists", u.view, u.lists)
 		}
+
+		// Close does not wait for the end of the wait.
+		(*a.views.Load())[0].overflow()
+		synctest.Wait()
+		equal(t, log.take(), []string{"WARN admin: queue overflow sid dropped=7 delay=4s"})
+		took(t, 0, func() { _ = a.Close() })
+		noGoroutine(t)
 	})
 }
 
@@ -1043,6 +1050,11 @@ func TestClientChurn(t *testing.T) {
 			}
 		}
 		noGoroutine(t)
+		kept := 0 // the server has ended the sockets of some clients, and not their sessions
+		a.counts.sessions.Range(func(_, _ any) bool { kept++; return true })
+		if kept != srv.Count() {
+			t.Errorf("the transports of %d sessions are kept, %d are open", kept, srv.Count())
+		}
 	})
 }
 

@@ -297,6 +297,15 @@ func TestEventCopies(t *testing.T) {
 	if n := testing.AllocsPerRun(100, func() { a.observe(o) }); n != 0 {
 		t.Errorf("an event of no view takes %v allocations", n)
 	}
+
+	// An event of the admin namespace would cause the next one, also while the view is not known.
+	first.collect()
+	o.Info.Namespace = cfg.Namespace
+	for _, kind := range []socketio.ObservationKind{sends, socketio.ObserveEventReceived, socketio.ObserveDataUpdated} {
+		o.Kind = kind
+		a.observe(o)
+	}
+	equal(t, first.take(t), nil)
 }
 
 func TestViewTicks(t *testing.T) {

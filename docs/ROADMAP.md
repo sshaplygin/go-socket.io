@@ -1998,9 +1998,8 @@ transport and codec errors, without calling `slog.SetDefault`.
 `docs/MIGRATION.md` (including how v1 `Conn.Close` draining maps to v2 socket and
 session close and the v1 features v2 does not carry: permessage-deflate,
 `httpCompression`, the `io` cookie and the per-emit `compress` flag, which no v2 stage plans (`BroadcastFlags` is
-`{Local bool}`); leaving those features out of v2 is a plan choice of this stage, not an owner
-decision, and the owner has not been asked: 2.5 puts the question before it starts, and a
-yes adds them to a v2 stage first, with the migration item rewritten), `docs/V2_PROTOCOL.md` update, `docs/OBSERVABILITY.md`,
+`{Local bool}`); by the owner's decision `v2.0.0` is released without them, and a later v2 minor can
+add them), `docs/V2_PROTOCOL.md` update, `docs/OBSERVABILITY.md`,
 `contrib/otel/README.md`, tags `v2.0.0` and `v2/contrib/otel/v2.0.0` from the same commit, only
 after the owner's declaration and after `v1.5.0`, as specified in the
 [release policy](../CONTRIBUTING.md#releases). Verify that the module path and every
@@ -2052,10 +2051,26 @@ its anchors. Besides the two items above it covers:
   ack, with a CONNECT_ERROR as its error, and its `WithCloseTimeout` bounded by the ping
   timeout;
 - the features not carried;
+- the gradual migration, for an application that cannot update all its clients at once: a
+  `socket.io-client` 1.x or 2.x cannot connect to v2, nor a 3.x or 4.x to v1. One process
+  runs a v1 and a v2 server on the same path, and a handler sends each request with `EIO=4`
+  in its query to v2 and every other one to v1, which does not check `EIO`; the clients keep
+  their URL and move one by one. The section shows that handler and states the limits: the
+  servers share no sockets, rooms, counts or socket data, so the application sends a
+  broadcast through both and adds up their counts; one `Handle` or `OnEvent` serves the
+  clients of one server only, so shared logic takes neither a v1 `Conn` nor a v2 `*Socket`;
+  the shutdown ends both; v2 has no counterpart of the v1 Redis adapter before M5. It also says how to see that no v1 client is left, with the v1 `Count`, and
+  what to delete then. `socketio-migrate` rewrites a package in place and does not produce
+  this setup: the section shows how to keep the v1 code in a package of its own that the tool
+  is not run on;
 - worked examples as before/after excerpts: `_examples/gin-gonic` and
   `github.com/sshaplygin/socketio-live-lab`. The gin-gonic example shows the manual step
   after the tool for its `Serve` goroutine (2.5M, category B): the goroutine and its count
   in `remaining` are deleted, because nothing ends it when the HTTP server fails.
+
+The code of the gradual migration is `_examples/gradual-migration`, a module of its own that
+requires both v1 and v2, so neither library module requires the other. The `examples` CI job
+builds it and runs its `TestGradualMigration` under `-race`.
 
 The PR that creates `docs/MIGRATION.md` adds its row to the documentation table of
 `CLAUDE.md`.
@@ -2085,7 +2100,11 @@ grep -rn 'googollee' --include='*.md' --include='go.mod' --include='*.go' v2 doc
 Acceptance: a browser page on `socket.io-client@4` from CDN connects to
 `_examples/default-http`, adds a user, receives `login`, and the server logs a
 clean disconnect on an explicit client disconnect. `docs/MIGRATION.md` is enough to port
-`_examples/gin-gonic` without reading library code. The 2.5M corpus test passes on the v1
+`_examples/gin-gonic` without reading library code. `TestGradualMigration` connects
+`socket.io-client` 2.5.0 and 4 to the one URL of `_examples/gradual-migration`, each on polling, on
+websocket and with the upgrade: every client gets the ACK of its own server and one copy of a
+broadcast that the application sends through both, and the shutdown disconnects them all.
+The 2.5M corpus test passes on the v1
 `root:_examples/gin-gonic` and on the trimmed socketio-live-lab snapshot; that snapshot is the
 M3 gate for the lab, and a port of the lab repository itself follows M3 and is not an M3
 gate. A handler with a wrong payload type

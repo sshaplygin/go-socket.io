@@ -9,12 +9,12 @@ cluster contract is added by stage 5C ([ROADMAP.md](ROADMAP.md), Stage 5).
 **Status:** in development by the stages B1 to B5 of [ROADMAP.md](ROADMAP.md). The module
 [contrib/admin](#module-contribadmin) has `Instrument`, `Start`, `Close`, the admission, the
 [authentication](#authentication) with its sessions and records, both [modes](#modes), the
-[commands](#ui-to-server) and the [redaction](#redaction). Not implemented yet: the wait before the
-synchronization that follows an overflow is always 1 s and does not grow. Of the tests of
-[Verification](#verification), `TestDesignLoad`, `TestOverload` and `TestTruncatedView` are not
-written. The [root package](#root-package-additions) has all its declarations: the observation and
-the snapshot of a server in `v2/observer.go` (stage B1), the commands in `v2/commands.go` (B2) and
-`MemoryAdapter` (B3).
+[commands](#ui-to-server), the [redaction](#redaction) and the bounds of
+[Buffering and overflow](#buffering-and-overflow). The [root package](#root-package-additions) has
+all its declarations: the observation and the snapshot of a server in `v2/observer.go` (stage B1),
+the commands in `v2/commands.go` (B2) and `MemoryAdapter` (B3). Stage B5 adds the example, the tests
+with the pinned UI in a browser and the benchmarks of the module, which is compared only with the
+[recorded packets](#comparison-with-the-fixtures) of the reference until then.
 
 ## Pinned upstream
 
@@ -391,7 +391,7 @@ The module logs through `Namespace.Logger()`.
 | `admin: command failed` | WARN | the same and `err` |
 | `admin: command ignored` | DEBUG | `sid`, `command`, `reason` |
 | `admin: view truncated` | WARN | `sid`, `shown`, `connected`; once per connection |
-| `admin: queue overflow` | WARN | `sid`, `dropped`, `delay` |
+| `admin: queue overflow` | WARN | `sid`, `dropped` (since the last such record of the client), `delay` until the synchronization |
 
 `sid` is the ID of the Engine.IO session, as in the records of the server.
 `remote_addr` is the peer address of the connection, not a header; behind a proxy it is that
@@ -459,7 +459,8 @@ a client. One worker per admin client encodes, redacts and sends.
   show, so a partial view is never continued. Neither a login nor a reconnection is needed.
 - The wait is 1 s after the first overflow and doubles with each further one, up to 60 s. An
   overflow that comes 60 s or more after the last synchronization was completed starts at
-  1 s again; one that comes earlier, or during a synchronization, does not. While the wait
+  1 s again; one that comes earlier, or during a synchronization, does not. The time of the
+  overflow counts, not that at which a worker that waited for the client finds it. While the wait
   lasts nothing is collected for the client, which still gets `server_stats`. Under a
   constant overload the wait therefore stays at 60 s: the view is refreshed about once a
   minute, is marked as stale in between and costs one snapshot a minute.
@@ -527,8 +528,9 @@ view, over polling with a round trip of 100 ms. Under this load a synchronizatio
 and no queue overflows: 8 MiB hold more than six seconds of it, and one poll carries up to
 half of the outbound budget, 512 messages.
 
-The load includes one burst, a broadcast to all 10 000 sockets. Each queue takes the 1000
-records of its view at once, about 1.2 MiB with their overhead; the other 9000 cost it nothing.
+The load includes one burst, a broadcast to all 10 000 sockets. Each queue takes the records of
+its view at once, 999 because the own socket of the admin is in the view and gets no broadcast of
+another namespace, about 1.2 MiB with their overhead; the other 9001 cost it nothing.
 Only a broadcast that falls between the attachment of a queue and its snapshot reaches the
 queue with all 10 000 records, more than `QueueRecords`: that synchronization is repeated
 after the wait. Above this load the rules of the overflow apply.
@@ -1060,9 +1062,9 @@ Stage 5L-B adds these tests to those of its table in [ROADMAP.md](ROADMAP.md); a
 | statistics | B3 | `TestStatsTimer`, on a clock that the test controls: the `server_stats` that follows an admission has an empty `aggregatedEvents`; the next ones are two seconds apart, with none between them; a second client gets the same counts; none is sent after the last client left |
 | boundary | B1, B4 | the last observer (B1, `TestObserverChurn`) or development client (B4, `TestClientChurn`) leaves and the first one arrives, repeatedly, while sockets connect, join, leave and end: no deadlock, no duplicate, no missed change |
 | pause | B1 | `BenchmarkServerSnapshot`: `Server.Snapshot(1000)` with 1000, 10 000 and 100 000 connected sockets of three rooms, reporting its duration and the longest `Join` meanwhile; the duration does not grow with the server |
-| convergence | B4 | `TestDesignLoad`: the [design load](#design-load), whose sockets exceed `QueueRecords`: the synchronization completes without an overflow. A broadcast to all its sockets after that gives each client the 1000 `event_sent` of its view and no overflow |
-| overload | B4 | `TestOverload`: ten times the event rate. The waits grow to 60 s and stay there while the load lasts, memory stays within the bounds, and the view is right after the load ends; 60 s after that synchronization an overflow waits 1 s again. The waits run on a clock that the test controls, `testing/synctest` or an unexported hook of the package; there is no exported option for it |
-| truncation | B4 | `TestTruncatedView`: more sockets than `MaxSockets`: live updates and transport upgrades only for the view, the own socket in it, the full counts in `server_stats`; `adminView` in every `all_sockets`, in a `socket_updated` at once for a new `state` and before the next `server_stats` for a new number, and `{}` for the socket of another admin |
+| convergence | B4 | `TestDesignLoad`: the [design load](#design-load), whose sockets exceed `QueueRecords`: the synchronization completes without an overflow. A broadcast to all its sockets, while the events go on, gives each client the 999 `event_sent` of its view, no other event is lost and no queue overflows. `TestEventCopies`: an event is copied once for all queues, and an event of no view costs no allocation |
+| overload | B4 | `TestOverload`: ten times the event rate, with the rate, the queue, the outbound budget in groups and the number of sockets scaled to a fortieth. The waits grow to 60 s and stay there while the load lasts, memory stays within the bounds, and the view is right after the load ends; 60 s after that synchronization an overflow waits 1 s again. The waits run on a clock that the test controls, `testing/synctest` or an unexported hook of the package; there is no exported option for it. `TestDelay` has the rule of the waits, `TestSynchronizationOverflow` overflows during two synchronizations |
+| truncation | B4 | `TestTruncatedView`: more sockets than `MaxSockets`: live updates and transport upgrades only for the view, the own socket in it, the full counts in `server_stats`; `adminView` in every `all_sockets`, in a `socket_updated` at once for a new `state` and before the next `server_stats` for a new number, and `{}` for the socket of another admin. `TestFullMessage`: records that fit alone and not together in one `all_sockets` |
 | limits | B4 | `TestCommandTimeout`: a command over more sockets than it can handle in `CommandTimeout` stops, what was applied is reported and one WARN record is written. `TestOmittedArguments`: arguments above `MaxPayloadBytes` arrive as `[name, "[omitted: N bytes]"]`. `TestLargeRecord`: a socket record above half of `MaxEventBytes` is sent without `headers`, `query`, `url` and `data`, and one that is still too large is left out |
 | clients | B4 | `TestDevelopmentClients`: the client above `MaxDevelopmentClients` is refused with `too many admin clients`; the place of a lost connection is free once its session has ended. `TestStalledClient`: a client that stops reading during a write ends with `transport error` after `WriteTimeout`, one that only stops polling with `ping timeout`; no application socket waits for either |
 | fixtures | B3, B4 | `TestFixtures`, [Comparison with the fixtures](#comparison-with-the-fixtures). B3: every step of `authentication` and `production-read-only`, without the `namespaces` of `server_stats`. B4: every step of all six scenarios, `namespaces` included. Without a fixture: in B3 every rejected option that does not concern development mode; in B4 the others, commands with wrong arguments and `AllowCommands` with an adapter without `SocketCommander` |

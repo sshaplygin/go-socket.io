@@ -54,10 +54,12 @@ are recorded in Git commits and PRs; see the [contribution policy](../CONTRIBUTI
   connections, packets and bytes of each second. With `ModeDevelopment` it also gets the sockets of
   the server, with their handshakes, data and rooms, and every event as it happens, up to
   `Options.MaxSockets`, through a bounded queue for each client that delays no socket of the
-  application. `Options.RedactNames`, `RedactData` and `RedactArguments` hide values. With `Options.AllowCommands` it can join, leave and disconnect
-  sockets and send events to them, each command within `Options.CommandTimeout`; by default the
-  module is read-only and ignores every command. The packets of the admin namespace have no payload
-  previews.
+  application. When a queue overflows, the UI shows its view as stale and gets the state of the
+  server again on the same connection after 1 s, or after up to 60 s when that repeats.
+  `Options.RedactNames`, `RedactData` and `RedactArguments` hide values. With
+  `Options.AllowCommands` it can join, leave and disconnect sockets and send events to them, each
+  command within `Options.CommandTimeout`; by default the module is read-only and ignores every
+  command. The packets of the admin namespace have no payload previews.
 - `MemoryAdapter`, the `AdapterFactory` that a nil `Options.Adapter` selects, for a factory that
   wraps it.
 - `Namespace.Logger` (roadmap 2D-R) returns the logger of the server, for the records of an

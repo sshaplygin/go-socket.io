@@ -33,7 +33,8 @@ Details and deviations: [docs/V2_PROTOCOL.md](../docs/V2_PROTOCOL.md).
 
 Hooks for metrics and traces, log records and payload previews:
 [docs/OBSERVABILITY.md](../docs/OBSERVABILITY.md). [contrib/otel](contrib/otel/README.md)
-connects the hooks to OpenTelemetry.
+connects the hooks to OpenTelemetry. The module `contrib/admin` connects a server to the official
+Socket.IO Admin UI: [docs/ADMIN_UI.md](../docs/ADMIN_UI.md).
 
 ## Install
 

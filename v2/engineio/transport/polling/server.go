@@ -239,7 +239,7 @@ func (c *serverConn) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	case http.MethodPost:
 		c.SetHeaders(w, r)
 
-		if err := checkContentType(r.Header.Get("Content-Type")); err != nil {
+		if err := checkPostType(r.Header.Get("Content-Type")); err != nil {
 			c.log.DebugContext(r.Context(), "engineio: unsupported content type", "err", err)
 			c.onRejected(r, internal.RejectContentType, err)
 			http.Error(w, err.Error(), http.StatusBadRequest)

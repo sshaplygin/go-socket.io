@@ -397,6 +397,9 @@ are recorded in Git commits and PRs; see the [contribution policy](../CONTRIBUTI
 
 ### Changed
 
+- A polling POST may have any `Content-Type`, or none, except `application/octet-stream`, as on the
+  Node server. Before, it needed `text/plain` with the charset UTF-8, so that `python-socketio`, which
+  sends no charset, could not connect over polling.
 - `engineio/transport/websocket`: `Close` ends an open connection with a close frame without a
   status and a FIN, as the Node server does, and closes the socket when the peer has closed its
   end, at most two seconds later. Before, it closed the socket at once.

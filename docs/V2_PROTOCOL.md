@@ -156,8 +156,10 @@ described in [PROTOCOL.md](PROTOCOL.md#engineio-protocol-v3).
   websocket each message is a data message of its own.
 - Polling payload: packets are
   separated by the record separator `0x1e`; binary packets are base64 behind a `b`
-  prefix; every body is `text/plain; charset=UTF-8`, and a POST of `application/octet-stream`
-  is HTTP 400. A POST body is read up to the transport's `MaxPayload` (default 1 MiB,
+  prefix; every body that this module sends is `text/plain; charset=UTF-8`. As on the Node server,
+  a POST may have any `Content-Type`, or none, except `application/octet-stream`, which is HTTP 400
+  here also with parameters or capitals; `python-engineio` sends `text/plain` without a charset. The
+  body is UTF-8, whatever charset the header names. A POST body is read up to the transport's `MaxPayload` (default 1 MiB,
   `polling.Transport.MaxPayload`) before it is decoded: an announced or actual size over it is
   HTTP 413 and delivers nothing; a malformed body is HTTP 400, delivers nothing and ends
   the session. The server does not limit its responses: a response carries every packet the

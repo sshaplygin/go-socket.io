@@ -180,7 +180,7 @@ The reason of `RequestRejected`, one of the `Reject...` constants, is the `reaso
 | `bad method` | a polling request with another method than `GET`, `POST` and `OPTIONS` | WARN |
 | `flush` | a poll that overlaps another one, or that fails because the deadline of the application for writes has passed | WARN |
 | `flush again` | a later poll with that failure, or one after the close | DEBUG |
-| `content type` | a POST without a polling content type | DEBUG |
+| `content type` | a POST of the type `application/octet-stream` | DEBUG |
 | `too large` | a POST over `MaxPayload` | DEBUG |
 | `post` | a POST whose body cannot be read or decoded, that overlaps another one, or whose session ends | DEBUG |
 | `server closed` | a handshake that comes after `Server.Close`, or after `Shutdown` or `Close` of a Socket.IO server began; the answer is 503 | DEBUG |

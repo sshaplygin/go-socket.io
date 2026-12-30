@@ -306,7 +306,7 @@ func TestRejectedPosts(t *testing.T) {
 		method, body, contentType, reason string
 	}{
 		{http.MethodPut, "", plain, "bad method"},
-		{http.MethodPost, "4x", "text/html", "content type"},
+		{http.MethodPost, "4x", "application/octet-stream", "content type"},
 		{http.MethodPost, strings.Repeat("4", 201), plain, "too large"},
 		{"chunked", strings.Repeat("4", 201), plain, "too large"},
 		{http.MethodPost, "9", plain, "post"},
@@ -426,7 +426,7 @@ func TestRecordContext(t *testing.T) {
 	_ = resp.Body.Close()
 	third := <-inited
 	defer func() { _ = third.Close() }()
-	request(t, http.MethodPost, ts.URL+"/?EIO=4&transport=polling&sid="+other.ID(), "4x", http.Header{"Content-Type": {"text/html"}})
+	request(t, http.MethodPost, ts.URL+"/?EIO=4&transport=polling&sid="+other.ID(), "4x", http.Header{"Content-Type": {"application/octet-stream"}})
 	ws, err := f.dial(t, other.ID(), nil)
 	require.NoError(t, err)
 	require.NoError(t, ws.Close())

@@ -36,6 +36,32 @@ import (
 // fit the namespaces that a client opens at once and the time of their middleware: a client
 // for which that takes longer reconnects without end.
 //
+// HandlerQueueEvents and HandlerQueueBytes bound the events of one socket that have arrived and
+// not started, because the handler of an earlier event runs. The queue takes memory only while
+// events wait. One event more closes the connection of the client, with all its sockets and the
+// reason "handler queue full"; a Node client connects again. The events have to fit that a
+// client sends while its slowest handler runs, and those that it sends in one go, for example
+// when it connects again, because they can arrive faster than handlers run.
+//
+// HandlerQueueBytes is the memory bound. It counts the payloads and attachments and not what
+// the server keeps for each event: about 130 bytes, and up to 3 KB for one with 64
+// attachments, thus at most about 3 MB more for a socket with the default limits.
+//
+// The event whose handler runs is not in the queue and counts in neither. While it runs, a
+// typed handler holds its payload as T, which can take many times the bytes of its JSON: for an
+// event of 1 MiB, 4 MB as a []int and 23 MB as an any that is a list of empty objects.
+// Namespace.OnRaw holds the arguments as they arrived, up to 17 MB. MaxEventBytes bounds the
+// JSON.
+//
+// A handler or OnDisconnect that runs on after its socket has ended is bounded too: when a 65th
+// such socket of one client connection ends, the connection closes with the same reason. Each
+// of these handlers holds its event, so handlers that ignore the end of their context let one
+// client connection hold up to 65 of the events above, with the default limits more than 1 GB.
+//
+// AckTimeout bounds the wait of Socket.RequestAck and AckEvent.EmitWithAck, from their call. A
+// socket has at most MaxPendingAcks of them at a time, and one more returns
+// ErrTooManyPendingAcks.
+//
 // ConnectTimeout bounds the middleware and OnConnect of one CONNECT together. When it expires,
 // the client gets a CONNECT_ERROR; a Node client then does not try again by itself.
 //
@@ -68,7 +94,7 @@ type Options struct {
 	AckTimeout            time.Duration  // default 30 s; an earlier caller deadline wins.
 	OutboundQueueGroups   int            // default 1024 complete message groups, across all namespaces of a session.
 	OutboundQueueBytes    int            // default 8 MiB including attachments, across a session.
-	HandlerQueueEvents    int            // default 64 events per namespace socket.
+	HandlerQueueEvents    int            // default 1024 events per namespace socket.
 	HandlerQueueBytes     int            // default 8 MiB per namespace socket including attachments; also for the credentials of the pending CONNECTs of a session.
 	MaxPendingAcks        int            // default 128 per namespace socket.
 	MaxAttachments        int            // default 64 per reconstructed event.
@@ -94,7 +120,7 @@ func (o Options) Normalize() (Options, error) {
 	}{
 		{"OutboundQueueGroups", &o.OutboundQueueGroups, 1024},
 		{"OutboundQueueBytes", &o.OutboundQueueBytes, 8 << 20},
-		{"HandlerQueueEvents", &o.HandlerQueueEvents, 64},
+		{"HandlerQueueEvents", &o.HandlerQueueEvents, 1024},
 		{"HandlerQueueBytes", &o.HandlerQueueBytes, 8 << 20},
 		{"MaxPendingAcks", &o.MaxPendingAcks, 128},
 		{"MaxAttachments", &o.MaxAttachments, 64},

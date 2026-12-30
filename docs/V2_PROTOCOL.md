@@ -311,7 +311,7 @@ Deliberate differences from the Node.js parser:
 
 ## Implemented in `v2/`: Socket.IO sessions of the server
 
-The `v2/` root package, stages S1a and SC of 2.3S. A session carries the packets of all namespaces of
+The `v2/` root package, stages S1a, SC and S1b of 2.3S. A session carries the packets of all namespaces of
 one client. Compared with `socket.io` 4.8.4 on `engine.io` 6.6.13, with `socket.io-client`
 4.8.4 over websocket, over polling and with the upgrade. The cases of
 [`v2/internal/conformance`](../v2/internal/conformance/testdata/socket.io/README.md) run that
@@ -329,6 +329,17 @@ client against this server in CI, and against `socket.io` where both servers beh
 - `Socket.Disconnect` sends a DISCONNECT behind the packets already sent. A client that
   sends a CONNECT when it reads the DISCONNECT is connected again.
 - The messages queued when the client polls go out in one response, as from Node.
+- The acknowledgements that descriptors send and expect are error-first: `[null, ...results]`
+  or `[{"code":"...","message":"..."}]`. A callback of the client gets `(err, result)`, with
+  `timeout()` `(timeoutError, err, result)`. `Namespace.OnRaw` and `Socket.RequestAck` leave the
+  arguments to the application. An event that is an `Args2` has two arguments, a `struct{}`
+  none, and every other type one.
+- Acknowledgement IDs start at 0 and are counted in each namespace for all its clients. An
+  answer that a client sends late, also over a new connection, completes no other request. That
+  holds while the server lives: after a restart, or when the client reaches another server
+  behind the same address, the IDs begin again and an old answer can meet a new request.
+- `Socket.Join`, `Leave` and the selection of a broadcast work as in Node, the room of the
+  socket ID included. A socket that has ended is in no room.
 - `Server.Shutdown` and `Server.Close` send no DISCONNECT: the client sees a lost transport
   and reconnects, as with Node's `server.close()` (*Close during an upgrade* apart, below).
   While `Shutdown` sends what is queued, a packet that arrives, a CONNECT included, is dropped
@@ -367,7 +378,7 @@ Differences from the Node server:
   followed by `connect()`, or `manager.socket("/b")` followed by `connect()`, gives one `connect`
   and one socket. Node answers both and keeps two sockets.
 - A DISCONNECT for a pending namespace ends its CONNECT without an answer, and an EVENT or ACK
-  is dropped. Node closes the session for each of them, with the reason `forced close`, over
+  is dropped, so it cannot answer a request that waits behind the CONNECT ack. Node closes the session for each of them, with the reason `forced close`, over
   polling with no poll waiting `forced server close`, for the sockets it has and none for the
   pending one. `socket.io-client` sends none of them before it has read the ack.
 - In three cases the server keeps a socket that the client has given up, as Node does, because
@@ -406,6 +417,29 @@ Differences from the Node server:
   CONNECT at once. Node can send a CONNECT_ERROR before an earlier ack too.
 - There is no `connectTimeout`: a session that joins no namespace is kept while its
   heartbeat lives, where Node closes it after 45 s.
+- The events of one socket run one after another: the next one starts when the handler of the
+  one before has returned. Node starts a handler for each event when it arrives, so handlers
+  that `await` overlap. Acknowledgements and the other namespaces do not wait for a handler.
+- The events of a socket that have arrived and not started are limited:
+  `Options.HandlerQueueEvents` (1024) and `HandlerQueueBytes` (8 MiB, attachments included). One
+  more ends the sockets of the session with `handler queue full`; the client sees
+  `transport close`, or `transport error` over polling when no poll was waiting, and
+  reconnects. The events that waited are lost. A burst within the limit is taken whole when no
+  other event waits. A larger one, such as 2000 events in one tick, can reach the limit also
+  with fast handlers, because the events can arrive faster than they run. Whatever its size,
+  the acknowledgements and the events that the handlers send for a burst also have to fit in
+  the outbound queue, or the session ends with `write buffer full`. Node has no limit.
+- When a socket ends, its events that have not started are discarded without an acknowledgement.
+  So an idle server too can lose events that a client sends right before it leaves, over
+  websocket often: the end arrives before their handlers have started. Node handles them when
+  the client closes its connection, and also loses some when the client calls `disconnect()`.
+  The handler that runs goes on, and at most 64 such sockets of a session may have one: with
+  the 65th the session ends with `handler queue full`. Node has no limit.
+- An event without a handler is acknowledged with `unknown_event` when the namespace has no
+  `OnRaw`, one whose payload does not decode with `invalid_payload`, and one whose handler
+  failed with `internal_error`; the text of the error stays on the server. A handler without a
+  result acknowledges with `[null]` when it has returned. In Node an acknowledgement is sent
+  only when the handler calls the callback.
 - The outbound queue is limited: `Options.OutboundQueueGroups` (1024 messages) and
   `OutboundQueueBytes` (8 MiB, attachments included), counted until a message is written. A
   message over a limit closes the session, whose client sees `transport close`, or

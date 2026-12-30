@@ -2,15 +2,15 @@ package socketio
 
 import "errors"
 
-// ErrNotImplemented is returned by every operation whose runtime has not landed yet
-// (roadmap stages 2.3 and 2.4). An operation that returns it has no effect.
+// ErrNotImplemented is returned by every operation whose runtime has not landed yet: those
+// that need a client (roadmap 2.3C). An operation that returns it has no effect.
 var ErrNotImplemented = errors.New("socketio: not implemented in the v2 API skeleton")
 
-// Sentinel errors of the runtime contract (roadmap 2.3), for errors.Is. Those about
-// acknowledgements are not returned yet: RequestAck returns ErrNotImplemented.
+// Sentinel errors of the runtime contract (roadmap 2.3), for errors.Is.
 var (
-	// ErrNamespaceClosed is returned by Server.Namespace once shutdown has begun, and
-	// by a creation whose factory returned after shutdown began.
+	// ErrNamespaceClosed is returned by Server.Namespace and by the registrations on a
+	// Namespace once shutdown has begun, and by a creation whose factory returned after
+	// shutdown began.
 	ErrNamespaceClosed = errors.New("socketio: namespace closed")
 
 	// ErrAckTimeout ends an emit-with-ack when Options.AckTimeout, not the caller's
@@ -35,7 +35,7 @@ var (
 	// ErrTooManyAttachments rejects a message past Options.MaxAttachments.
 	ErrTooManyAttachments = errors.New("socketio: too many attachments")
 
-	// ErrAckIDExhausted rejects new ack requests once the IDs of an Engine.IO
-	// connection reached the JavaScript safe integer maximum (2^53-1).
+	// ErrAckIDExhausted rejects new ack requests to the sockets of a namespace once its
+	// IDs reached the JavaScript safe integer maximum (2^53-1).
 	ErrAckIDExhausted = errors.New("socketio: ack ID space exhausted")
 )

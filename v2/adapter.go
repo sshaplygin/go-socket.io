@@ -24,8 +24,9 @@ import (
 // workers and subscriptions, never an application-owned broker client. The other methods
 // may still be called after Close: they return, with an error or a result, and do not panic.
 // Close must not panic, and must not call Shutdown or Close of its server, which wait for it.
-// No method ends its goroutine with runtime.Goexit, as FailNow of package testing does: the
-// lock of the socket would stay held, and Shutdown and Close of the server would not return.
+// No method ends its goroutine with runtime.Goexit, as FailNow of package testing does. In a
+// call that the server makes under the lock of the socket (below), that lock can stay held for
+// ever, and Shutdown and Close of the server then do not return.
 //
 // The server calls AddAll, Del, DelAll and SocketRooms while it holds the lock of the
 // socket, also on the goroutine that reads the connection. These four neither block, on I/O
@@ -58,12 +59,14 @@ type Adapter interface {
 // which therefore ends the process. A factory that ends that goroutine with runtime.Goexit,
 // as testing.T.FailNow does, has failed.
 //
-// A factory may register middleware and callbacks on nsp with Namespace.Use, OnConnect and
-// OnDisconnect. They are in force for the first client, because nsp accepts one only after
-// the factory returned, and are gone with nsp when the factory fails.
+// A factory may register middleware, callbacks and event handlers on nsp with Namespace.Use,
+// OnConnect, OnDisconnect and OnRaw, Event.Handle and AckEvent.Handle. They are in force for
+// the first client, because nsp accepts one only after the factory returned, and are gone with
+// nsp when the factory fails.
 //
-// Until it has returned, a factory must not broadcast through nsp, call Server.Namespace
-// for the name of nsp, or call Shutdown or Close of its server.
+// Until it has returned, a factory must not broadcast through nsp, for which Event.EmitTo
+// returns an error, call Server.Namespace for the name of nsp, or call Shutdown or Close of
+// its server.
 type AdapterFactory func(ctx context.Context, nsp *Namespace) (Adapter, error)
 
 // LocalSockets is the seam through which an adapter reaches the sockets of its own
@@ -260,7 +263,18 @@ func (a *memoryAdapter) selectLocked(rooms, except []Room) []SocketID {
 // ErrWriteBufferFull, ctx.Err() when ctx ended the broadcast, the first
 // maxFailureCauses other causes and the first of the causes after them; those later
 // causes are otherwise only counted.
+//
+// The sockets of a namespace share the bytes of one encoding (groupSender). A packet that
+// cannot be encoded for them is sent to nobody, and its error returned once.
 func (a *memoryAdapter) Broadcast(ctx context.Context, pkt parser.Packet, opts BroadcastOptions) (BroadcastResult, error) {
+	deliver := func(sid SocketID) error { return a.local.Deliver(ctx, sid, pkt) }
+	if local, ok := a.local.(groupSender); ok {
+		g, err := local.encodeEvent(pkt)
+		if err != nil {
+			return BroadcastResult{}, err
+		}
+		deliver = func(sid SocketID) error { return local.deliver(sid, g) }
+	}
 	a.mu.RLock()
 	ids := a.selectLocked(opts.Rooms, opts.Except)
 	a.mu.RUnlock()
@@ -272,7 +286,7 @@ func (a *memoryAdapter) Broadcast(ctx context.Context, pkt parser.Packet, opts B
 			stopped = fmt.Errorf("socketio: broadcast stopped with %d of %d recipients not tried: %w", len(ids)-i, len(ids), err)
 			break
 		}
-		if err := a.local.Deliver(ctx, sid, pkt); err != nil {
+		if err := deliver(sid); err != nil {
 			failures.add(sid, err)
 			continue
 		}

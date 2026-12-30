@@ -56,9 +56,7 @@ func TestSession(t *testing.T) {
 		require.Equal(t, `52-/chat,["file",{"_placeholder":true,"num":0},{"_placeholder":true,"num":1}]+one+two`, p.next())
 		require.Equal(t, `2["plain"]`, p.next())
 
-		// Events and acks have no handler yet.
-		p.send(`2["ignored"]`)
-		p.send(`37[]`)
+		p.send(`37[]`) // nothing waits for it
 		p.send("1")
 		f.endedFor(s, "client namespace disconnect")
 		require.True(t, c.Connected(), "a DISCONNECT ends its own namespace only")
@@ -68,7 +66,6 @@ func TestSession(t *testing.T) {
 		f.endedFor(c, "transport close")
 		require.Equal(t, []string{
 			"WARN socketio: unhandled error nsp=/missing err=Invalid namespace",
-			"DEBUG socketio: packet dropped nsp=/ type=EVENT",
 			"DEBUG socketio: packet dropped nsp=/ type=ACK",
 		}, f.log.all())
 	})
@@ -834,7 +831,7 @@ func TestInboundLimits(t *testing.T) {
 			require.NoError(t, s.SendPacket(bg, event(`["b",{"_placeholder":true,"num":0}]`, []byte("one"))))
 			require.Equal(t, `51-["b",{"_placeholder":true,"num":0}]+one`, p.next())
 			require.Eventually(t, func() bool { return len(f.log.all()) == 1 }, waitFor, time.Millisecond)
-			require.Equal(t, []string{"DEBUG socketio: packet dropped nsp=/ type=EVENT"}, f.log.all())
+			require.Equal(t, []string{`WARN socketio: unhandled error nsp=/ err=socketio: no handler for the event "a"`}, f.log.all())
 		})
 	})
 
@@ -1239,7 +1236,7 @@ func TestServerEnd(t *testing.T) {
 			func(srv *Server) error { return srv.Shutdown(bg) },
 		} {
 			f := start(t, Options{})
-			f.namespace("/")
+			require.NoError(t, f.namespace("/").OnRaw(func(context.Context, *Socket, RawEvent) error { return nil }))
 			var peers []*peer
 			for range 4 {
 				peers = append(peers, f.dial(nil), f.dial(&polling.Transport{}))

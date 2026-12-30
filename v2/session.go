@@ -93,7 +93,15 @@ type session struct {
 	waiting   []*waitingConnect    // in the order of arrival, at most maxWaiting
 	tasks     map[*Socket]struct{} // at most Options.MaxConcurrentConnects
 	authBytes int                  // of waiting and of the pending sockets, at most Options.HandlerQueueBytes
+
+	outlived int // sockets that have ended and whose worker has not
 }
+
+// maxOutlived bounds session.outlived while the session is open. Without it a client could
+// add one running handler with each CONNECT, event and DISCONNECT.
+const maxOutlived = 64
+
+var errEndedSockets = errors.New("socketio: the handlers of too many ended sockets still run")
 
 func newSession(srv *Server, conn engineConn) *session {
 	ses := &session{
@@ -130,6 +138,10 @@ func (ses *session) end(reason string) bool {
 		return false
 	}
 	ses.cancel()
+	// Shutdown waits for these two. A log handler that ends its goroutine with runtime.Goexit
+	// in the record of the close does not hinder them.
+	defer close(ses.done)
+	defer ses.srv.forget(ses)
 	switch reason {
 	case reasonWriteBufferFull, reasonHandlerQueueFull, reasonServerDisconnect:
 		reason = string(engineio.CloseForced)
@@ -137,8 +149,6 @@ func (ses *session) end(reason string) bool {
 	if err := ses.conn.CloseWithReason(reason); err != nil {
 		ses.srv.log.Debug("socketio: session close failed", "sid", ses.conn.ID(), "err", err)
 	}
-	ses.srv.forget(ses)
-	close(ses.done)
 	return own
 }
 
@@ -212,20 +222,35 @@ func (ses *session) fail(reason, nsp string, err error) {
 // queues farewell, if any, in one step: a CONNECT that the client sends on reading the
 // farewell finds the namespace free, and no packet of the next socket precedes the farewell
 // of s.
-func (ses *session) release(s *Socket, farewell *group) {
+//
+// It counts s in outlived when its worker runs, and reports whether that is one too many for
+// an open session, which the caller then ends. The bound does not cut a drain short.
+func (ses *session) release(s *Socket, farewell *group) (crowded bool) {
 	ses.mu.Lock()
 	defer ses.mu.Unlock()
 	delete(ses.sockets, s.nsp.name)
+	if s.working {
+		ses.outlived++
+		crowded = ses.state == sessionOpen && ses.outlived > maxOutlived
+	}
 	var groups []group
 	if farewell != nil {
 		groups = append(groups, *farewell)
 	}
 	if s.acked {
 		ses.out.settle(0, 0, groups...)
-		return
+		return crowded
 	}
 	ses.authBytes -= len(s.auth)
 	ses.out.settle(s.kept, s.keptBytes, groups...)
+	return crowded
+}
+
+// workerReturned takes a socket that release has counted out of outlived.
+func (ses *session) workerReturned() {
+	ses.mu.Lock()
+	defer ses.mu.Unlock()
+	ses.outlived--
 }
 
 // read is the only reader of the connection. It runs until the connection ends, also while

@@ -288,6 +288,49 @@ func TestFactoryRetry(t *testing.T) {
 		}
 	})
 
+	// A factory of the application around the returned one fails after that has built its adapter.
+	t.Run("around", func(t *testing.T) {
+		for name, fail := range map[string]func() (socketio.Adapter, error){
+			"error":      func() (socketio.Adapter, error) { return nil, broken },
+			"no adapter": func() (socketio.Adapter, error) { return nil, nil },
+			"no return":  func() (socketio.Adapter, error) { runtime.Goexit(); return nil, nil },
+		} {
+			t.Run(name, func(t *testing.T) {
+				synctest.Test(t, func(t *testing.T) {
+					opts, a := instrument(t, socketio.Options{}, Options{Authenticate: basic(t)})
+					inner, calls := opts.Adapter, 0
+					opts.Adapter = func(ctx context.Context, nsp *socketio.Namespace) (socketio.Adapter, error) {
+						adapter, err := inner(ctx, nsp)
+						if calls++; err == nil && calls <= 2 {
+							_ = adapter.Close()
+							return fail()
+						}
+						return adapter, err
+					}
+					srv, twin := newServer(t, opts), newServer(t, opts)
+					if err := a.Start(bg, srv); err == nil || name == "error" && !errors.Is(err, broken) {
+						t.Fatalf("first Start: %v", err)
+					}
+					if _, err := srv.Namespace(bg, "/admin"); err == nil || errors.Is(err, errBound) {
+						t.Fatalf("Namespace: %v", err)
+					}
+					if err := a.Start(bg, twin); !errors.Is(err, errBound) {
+						t.Errorf("a second server before the namespace exists: %v", err)
+					}
+					if err := a.Start(bg, srv); err != nil {
+						t.Fatalf("second Start: %v", err)
+					}
+					if _, err := twin.Namespace(bg, "/admin"); !errors.Is(err, errBound) {
+						t.Errorf("a second server: %v", err)
+					}
+					p := open(t, srv)
+					p.send(login)
+					p.accepted(true)
+				})
+			})
+		}
+	})
+
 	t.Run("context", func(t *testing.T) {
 		synctest.Test(t, func(t *testing.T) {
 			entered, leave := make(chan struct{}), make(chan struct{})

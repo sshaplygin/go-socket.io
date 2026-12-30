@@ -278,7 +278,9 @@ a command.
   second one, which is how a second server built from the same options is found. When the
   factory it wraps returns an error, it releases the binding and returns that error. The
   registrations are gone with the namespace, and the next `Server.Namespace` or `Start`
-  builds it again (ROADMAP 2.2, *Creation*).
+  builds it again (ROADMAP 2.2, *Creation*). A factory of the application around that of the
+  module can fail after the module has bound the namespace. The binding then stays with the server,
+  whose next creation of the namespace replaces it, and another server is still refused.
 - After the factory it wraps has returned an adapter, the factory of the module does nothing
   that can fail, so it never returns an error while it holds an open adapter. An adapter
   that is returned into a shutdown is closed by the server (ROADMAP 2.2, *Shutdown*).
@@ -1064,7 +1066,7 @@ Stage 5L-B adds these tests to those of its table in [ROADMAP.md](ROADMAP.md); a
 | Subject | Stage | Test |
 | --- | --- | --- |
 | admission | B3 | `TestAdmission`: clients send CONNECT without credentials and a command while the application creates the namespace and `Start` runs: none is accepted and no command runs. The middleware of the module runs before one that the factory of the application registers, whose registration of `OnConnect` fails as a duplicate |
-| factory | B3 | `TestFactoryRetry`: the factory of the application fails once and then succeeds: the first `Start` returns its error, the second admits clients, and no adapter stays open. A `Start` whose context ended while the factory ran succeeds when it is called again. `Namespace: "admin"` gives `/admin`. `TestInstrumentTwice`: `Instrument` on instrumented options returns an error; with a factory of the application between the two, `Server.Namespace` does |
+| factory | B3 | `TestFactoryRetry`: the factory of the application fails once and then succeeds: the first `Start` returns its error, the second admits clients, and no adapter stays open. The same for a factory of the application around that of the module, with a second server that is refused before and after. A `Start` whose context ended while the factory ran succeeds when it is called again. `Namespace: "admin"` gives `/admin`. `TestInstrumentTwice`: `Instrument` on instrumented options returns an error; with a factory of the application between the two, `Server.Namespace` does |
 | login | B3 | `TestLoginDeadline`: an `AuthFunc` that waits for its context is answered with `invalid credentials` one second before `ConnectTimeout`; one that ignores it keeps its slot, and the fifth CONNECT of its session waits. A login with an empty or missing password never reaches `Authenticate`. A `BasicAuth` check whose turn comes too late does not run bcrypt |
 | statistics | B3 | `TestStatsTimer`, on a clock that the test controls: the `server_stats` that follows an admission has an empty `aggregatedEvents`; the next ones are two seconds apart, with none between them; a second client gets the same counts; none is sent after the last client left |
 | boundary | B1, B4 | the last observer (B1, `TestObserverChurn`) or development client (B4, `TestClientChurn`) leaves and the first one arrives, repeatedly, while sockets connect, join, leave and end: no deadlock, no duplicate, no missed change |

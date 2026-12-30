@@ -54,7 +54,7 @@ type Admin struct {
 	mu     sync.Mutex       // no function of the server or of the application is called under it
 	srv    *socketio.Server // from Start on
 	closed bool
-	nsp    *socketio.Namespace // the admin namespace, from the start of its factory on
+	nsp    *socketio.Namespace // the admin namespace, from the start of its factory on; the last one that was built
 	// clients has the mark of each socket whose CONNECT passed the check and that has not
 	// ended. leaving counts its entries, the goroutine of sendStats, the workers and the running
 	// commands.
@@ -202,11 +202,13 @@ func (a *Admin) adapter(ctx context.Context, nsp *socketio.Namespace) (socketio.
 	return adapter, err
 }
 
-// bind makes nsp the admin namespace, unless there is one.
+// bind makes nsp the admin namespace, unless another server has one. A server creates a namespace
+// again only when the earlier creation has failed: in a factory of the application around that of the
+// module, which does not learn of it.
 func (a *Admin) bind(nsp *socketio.Namespace) error {
 	a.mu.Lock()
 	defer a.mu.Unlock()
-	if a.nsp != nil {
+	if a.nsp != nil && (a.nsp == nsp || a.nsp.Hooks() != nsp.Hooks()) { // each server has its own Hooks
 		return errBound
 	}
 	a.nsp = nsp

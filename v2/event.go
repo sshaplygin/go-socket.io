@@ -113,9 +113,10 @@ func (e Event[T]) Emit(ctx context.Context, to Endpoint, v T) error {
 
 // EmitTo broadcasts v to the selection b. It encodes and copies v before it returns, once for
 // all recipients. The result counts local enqueues and broker acceptance, never remote
-// delivery, and is partial when there is an error: that of a recipient that has ended matches
-// ErrSocketClosed, that of one whose outbound queue is full, which closes its session,
-// ErrWriteBufferFull.
+// delivery, and is partial when there is an error. A recipient that ends while the broadcast
+// runs gives an error that matches ErrSocketClosed, where Node ignores it: the event is
+// sent to the others all the same, so a caller usually ignores this error. A recipient whose
+// outbound queue is full, which closes its session, gives ErrWriteBufferFull.
 //
 // An event that cannot be encoded, or that is over a limit of Options, is sent to nobody. A
 // nil or zero Namespace gives ErrNamespaceClosed, and one whose AdapterFactory has not

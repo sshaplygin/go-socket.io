@@ -264,11 +264,14 @@ func (s *Socket) submit(g group, id uint64, reply chan parser.Packet) error {
 }
 
 // RequestAck implements Endpoint. It sends p as SendPacket does, with an acknowledgement ID of
-// its own, and waits for the answer of the client.
+// its own, and waits for the answer of the client. As there, p is an EVENT without an ID: one
+// that has an ID, or a packet of another type, is parser.ErrInvalid.
 //
 // Besides the errors of SendPacket, the error matches ErrTooManyPendingAcks when
 // Options.MaxPendingAcks requests of the socket wait already, and ErrAckIDExhausted when the
-// session has used every ID; nothing is sent then. The wait ends with an error that matches
+// session has used every ID; nothing is sent then. A request that is refused with an error of
+// SendPacket or with ErrTooManyPendingAcks can use up an ID, so the IDs that a client sees can
+// have gaps. The wait ends with an error that matches
 // ErrAckTimeout after Options.AckTimeout, ErrSocketClosed when the socket ends, or the error
 // of ctx when ctx ends first. An answer that arrives later is dropped.
 //

@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"net/http"
 	"slices"
 	"strings"
 	"sync"
@@ -403,6 +404,9 @@ func TestMemorySessionStore(t *testing.T) {
 			save(fmt.Sprint(i), time.Duration(maxSessions-i)*time.Minute)
 		}
 		save("0", time.Hour*1000) // known: nothing is dropped
+		if n := len(s.expires); n != maxSessions || !exists(fmt.Sprint(maxSessions-1)) {
+			t.Fatalf("%d sessions, or the first to expire was dropped for a known one", n)
+		}
 		save("new", time.Hour*1000)
 		if len(s.expires) != maxSessions || exists(fmt.Sprint(maxSessions-1)) || !exists("0") || !exists("new") {
 			t.Fatalf("%d sessions, or another one than the first to expire was dropped", len(s.expires))
@@ -444,6 +448,28 @@ func (b *buffer) String() string {
 	b.mu.Lock()
 	defer b.mu.Unlock()
 	return b.buf.String()
+}
+
+// TestRemoteAddr has a client that writes the headers of a proxy: the records have the address of its
+// connection.
+func TestRemoteAddr(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		log := &buffer{}
+		opts, a := instrument(t, socketio.Options{Logger: slog.New(slog.NewTextHandler(log, nil))}, Options{Authenticate: basic(t)})
+		srv := newServer(t, opts)
+		if err := a.Start(bg, srv); err != nil {
+			t.Fatal(err)
+		}
+		c := serve(t, srv).connectWith(t, "", http.Header{"X-Forwarded-For": {"203.0.113.7"}, "Cf-Connecting-Ip": {"203.0.113.7"}})
+		c.send("0/admin,")
+		c.send(login[1:])
+		synctest.Wait()
+		for _, message := range []string{"admin: login failed", "admin: login"} {
+			if text := log.String(); !strings.Contains(text, fmt.Sprintf("msg=%q sid=%s remote_addr=127.0.0.1:50000 ", message, c.sid)) {
+				t.Errorf("no record %s with the address of the connection in\n%s", message, text)
+			}
+		}
+	})
 }
 
 // TestNothingLeaks looks for the credentials and the session ID in the records of every layer

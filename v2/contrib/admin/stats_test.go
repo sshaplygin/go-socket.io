@@ -13,6 +13,7 @@ import (
 	"time"
 
 	socketio "github.com/sshaplygin/go-socket.io/v2"
+	"github.com/sshaplygin/go-socket.io/v2/engineio"
 	"github.com/sshaplygin/go-socket.io/v2/engineio/frame"
 	"github.com/sshaplygin/go-socket.io/v2/engineio/packet"
 )
@@ -178,6 +179,19 @@ func TestStatsCounts(t *testing.T) {
 		early.send("1")
 		compareTotals(t, inbound(next(1, 0)), map[string]int{"rawDisconnection transport close": 2})
 	})
+}
+
+// TestStatsOfEmptyMessages: a MESSAGE without data, which is no Socket.IO packet, is not counted.
+func TestStatsOfEmptyMessages(t *testing.T) {
+	var c counters
+	c.start()
+	h := c.hooks()
+	for _, bytes := range []int{0, 1} {
+		p := engineio.PacketInfo{Type: packet.MESSAGE, Bytes: bytes}
+		h.PacketRead(bg, engineio.SessionInfo{}, p)
+		h.PacketWrite(bg, engineio.SessionInfo{}, p)
+	}
+	compareTotals(t, totals(serverStats{AggregatedEvents: c.take()}), map[string]int{"packetsIn": 1, "bytesIn": 1, "packetsOut": 1, "bytesOut": 1})
 }
 
 // TestTwoServers has two servers in one process with one admin client each.
@@ -390,9 +404,11 @@ func TestIgnoredCommands(t *testing.T) {
 
 // TestStatsOfProcess is outside a bubble, whose clock would give another uptime.
 func TestStatsOfProcess(t *testing.T) {
+	defer func(at time.Time) { processStart = at }(processStart)
+	processStart = processStart.Add(-time.Hour) // the clock can stand still since the real one
 	before := time.Since(processStart).Seconds()
 	stats := new(Admin).stats([]aggregated{})
-	if after := time.Since(processStart).Seconds(); before <= 0 || stats.Uptime < before || stats.Uptime > after {
+	if after := time.Since(processStart).Seconds(); before < 3600 || stats.Uptime < before || stats.Uptime > after {
 		t.Errorf("uptime %v, want one from %v to %v", stats.Uptime, before, after)
 	}
 }

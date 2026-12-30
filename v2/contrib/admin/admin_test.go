@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"log/slog"
+	"math"
 	"os"
 	"runtime"
 	"strings"
@@ -20,6 +21,15 @@ import (
 func accept(context.Context, string, string) (bool, error) { return true, nil }
 
 func TestRejectedOptions(t *testing.T) {
+	const kib, mib = 1 << 10, 1 << 20
+	development := func(change func(*Options)) Options {
+		o := Options{DisableAuth: true, Mode: ModeDevelopment}
+		if change != nil {
+			change(&o)
+		}
+		return o
+	}
+	notYet := "ModeDevelopment is not implemented" // all other checks have passed
 	for _, c := range []struct {
 		name string
 		opts socketio.Options
@@ -31,7 +41,20 @@ func TestRejectedOptions(t *testing.T) {
 		{"root namespace", socketio.Options{}, Options{DisableAuth: true, Namespace: "/"}, "Namespace"},
 		{"impossible namespace", socketio.Options{}, Options{DisableAuth: true, Namespace: "/a,b"}, "admin: Namespace"},
 		{"unknown mode", socketio.Options{}, Options{DisableAuth: true, Mode: 2}, "Mode"},
-		{"development", socketio.Options{}, Options{DisableAuth: true, Mode: ModeDevelopment}, "ModeDevelopment is not implemented"},
+		{"negative mode", socketio.Options{}, Options{DisableAuth: true, Mode: -1}, "Mode"},
+		{"development", socketio.Options{}, development(nil), notYet},
+		{"event bytes", socketio.Options{MaxEventBytes: 64*kib - 1}, development(func(o *Options) { o.MaxPayloadBytes = kib }), "MaxEventBytes"},
+		{"least event bytes", socketio.Options{MaxEventBytes: 64 * kib}, development(func(o *Options) { o.MaxPayloadBytes = 32 * kib }), notYet},
+		{"outbound bytes", socketio.Options{OutboundQueueBytes: 2*mib - 1}, development(nil), "OutboundQueueBytes"},
+		{"least outbound bytes", socketio.Options{OutboundQueueBytes: 2 * mib}, development(nil), notYet},
+		{"outbound bytes of large events", socketio.Options{MaxEventBytes: math.MaxInt}, development(nil), "OutboundQueueBytes"},
+		{"outbound groups", socketio.Options{OutboundQueueGroups: 15}, development(nil), "OutboundQueueGroups"},
+		{"least outbound groups", socketio.Options{OutboundQueueGroups: 16}, development(nil), notYet},
+		{"payload above half an event", socketio.Options{}, development(func(o *Options) { o.MaxPayloadBytes = 512*kib + 1 }), "MaxPayloadBytes"},
+		{"default payload above half an event", socketio.Options{MaxEventBytes: 100 * kib}, development(nil), "MaxPayloadBytes"},
+		{"largest payload", socketio.Options{}, development(func(o *Options) { o.MaxPayloadBytes = 512 * kib }), notYet},
+		{"queue", socketio.Options{}, development(func(o *Options) { o.QueueBytes = 128*kib - 1 }), "QueueBytes"},
+		{"least queue", socketio.Options{}, development(func(o *Options) { o.QueueBytes = 128 * kib }), notYet},
 		{"session TTL", socketio.Options{}, Options{DisableAuth: true, SessionTTL: -1}, "SessionTTL"},
 		{"command timeout", socketio.Options{}, Options{DisableAuth: true, CommandTimeout: -1}, "CommandTimeout"},
 		{"clients", socketio.Options{}, Options{DisableAuth: true, MaxDevelopmentClients: -1}, "MaxDevelopmentClients"},
@@ -51,7 +74,8 @@ func TestRejectedOptions(t *testing.T) {
 			}
 		})
 	}
-	_, a, err := Instrument(socketio.Options{}, Options{DisableAuth: true})
+	// Production mode does not need these limits.
+	_, a, err := Instrument(socketio.Options{MaxEventBytes: kib, OutboundQueueGroups: 8}, Options{DisableAuth: true})
 	if err != nil {
 		t.Fatal(err)
 	}

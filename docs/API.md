@@ -265,13 +265,14 @@ its behaviour.
 Added by roadmap stage 5L-B, after G2; it is not part of the freeze. The module
 `github.com/sshaplygin/go-socket.io/v2/contrib/admin/v2` has its own `go.mod`, so that the v2
 module does not depend on `golang.org/x/crypto`. [ADMIN_UI.md](ADMIN_UI.md#module-contribadmin)
-owns its contract, also of the declarations that B4 adds.
+owns its contract.
 
 | File | Declaration | Signature |
 | --- | --- | --- |
 | `contrib/admin/admin.go` | `Instrument` | `Instrument(socketio.Options, Options) (socketio.Options, *Admin, error)` |
 | `contrib/admin/admin.go` | `Admin.Start`, `Admin.Close` | `(*Admin) Start(ctx, *socketio.Server) error`; `(*Admin) Close() error` |
-| `contrib/admin/options.go` | `Options`, `Mode` with `ModeProduction` and `ModeDevelopment` | `Namespace`, `ServerID`, `Authenticate`, `DisableAuth`, `Sessions`, `SessionTTL`, `Mode`, `AllowCommands`, `CommandTimeout`, `MaxDevelopmentClients`, `MaxSockets`, `QueueRecords`, `QueueBytes`, `MaxPayloadBytes` |
+| `contrib/admin/options.go` | `Options`, `Mode` with `ModeProduction` and `ModeDevelopment` | `Namespace`, `ServerID`, `Authenticate`, `DisableAuth`, `Sessions`, `SessionTTL`, `Mode`, `AllowCommands`, `CommandTimeout`, `MaxDevelopmentClients`, `MaxSockets`, `QueueRecords`, `QueueBytes`, `MaxPayloadBytes`, `RedactNames`, `RedactData`, `RedactArguments` |
+| `contrib/admin/redact.go` | `DefaultRedactNames` | `DefaultRedactNames() []string` |
 | `contrib/admin/auth.go` | `AuthFunc`, `BasicAuth` | `func(ctx, username, password string) (bool, error)`; `BasicAuth(string, []byte) (AuthFunc, error)` |
 | `contrib/admin/sessions.go` | `SessionStore` | `SaveSession(ctx, string, time.Duration) error`; `SessionExists(ctx, string) (bool, error)` |
 | `contrib/admin/sessions.go` | `MemorySessionStore`, `NewMemorySessionStore`, `MemorySessionStore.Clear` | implements `SessionStore`; `NewMemorySessionStore() *MemorySessionStore`; `Clear()` |

@@ -12,7 +12,8 @@ cluster contract is added by stage 5C ([ROADMAP.md](ROADMAP.md), Stage 5).
 mode: `session`, `config`, `server_stats` without its member `namespaces`, and a record for each
 ignored command; with `AllowCommands`, the [commands](#ui-to-server) and their features. The
 packets of the admin namespace have no previews. Not implemented are `namespaces`, without which
-the UI shows no namespaces, and the development mode: `Instrument` refuses `ModeDevelopment`. Of the
+the UI shows no namespaces, and the development mode: `Instrument` checks its options and then
+refuses `ModeDevelopment`, so the options for [redaction](#redaction) have no effect yet. Of the
 [root package](#root-package-additions) `MemoryAdapter` and the commands are implemented
 (`v2/commands.go`, stage B2): `SocketCommander`, `CommandResult`, `Namespace.Commands`,
 `LocalCommander`, `Socket.Flush` and `BroadcastOperator.SendPacket`; the other declarations there
@@ -417,10 +418,18 @@ and `proxy-authorization` (`socketio.RedactHandshake`). On top of that:
   `x-csrf-token`, `cf-access-jwt-assertion`, `sec-websocket-key`, `access_token`,
   `refresh_token`, `id_token`, `api_key`, `apikey`, `auth`, `jwt`, `password`, `secret`,
   `session`, `token`. It covers common names and is not complete: an application with
-  secrets under other names adds them.
+  secrets under other names adds them. In `url` the value of a name that cannot be decoded is
+  replaced too.
 - `RedactData` and `RedactArguments` receive the socket data and the event arguments and
-  return what is sent. They are nil by default: development mode sends both as they are.
-- `handshake.address` is computed after redaction.
+  return what is sent. They are nil by default: development mode sends both as they are. They
+  own what they receive. They are not called for a socket without data nor for arguments that are
+  omitted for their size.
+- Data that is not valid JSON after `RedactData`, or that `all_sockets` cannot hold, because it is
+  nested too deep or has an object in the form of an attachment placeholder, is sent as `{}`: one
+  socket does not spoil the list of all. Arguments that are not valid after `RedactArguments`
+  are omitted ([Buffering and overflow](#buffering-and-overflow)).
+- `handshake.address` is computed after redaction, so a proxy header in `RedactNames` gives the
+  address `[redacted]`.
 
 Redaction runs on the worker of the admin client, before a record is written.
 
@@ -463,8 +472,9 @@ a client. One worker per admin client encodes, redacts and sends.
   the heartbeat of its session with `ping timeout`. Until then it holds at most its queue,
   half of the outbound budget and one `all_sockets`.
 - Event arguments above `MaxPayloadBytes` (default 64 KiB) are not copied; `args` is then
-  `[name, "[omitted: N bytes]"]`. The same form replaces arguments that the codec cannot nest
-  in the admin event.
+  `[name, "[omitted: N bytes]"]`, and a name above 256 bytes is cut. The same form replaces
+  arguments that the codec cannot nest in the admin event. N is the size of the arguments with the
+  event name and the attachments, and is what `MaxPayloadBytes` bounds.
 
 ### Large servers
 
@@ -476,8 +486,9 @@ about 1000 sockets of browsers. The view of an admin client has at most `MaxSock
   `MaxSockets`; those whose records do not fit in the message are left out. The view is then
   *truncated*.
 - A record above half of `MaxEventBytes` is sent with empty `headers`, `query`, `url` and
-  `data`; one that is still above it is left out, except the own socket, which is then listed
-  with the room of its ID only.
+  `data`; one that is still above it is left out, except the own socket. That keeps its
+  `adminView`, and is then listed with the room of its ID only and an empty `address`, which a
+  header can make as large.
 - Live updates and events are sent for the sockets of the view only. A socket that connects
   joins the view while it has fewer than `MaxSockets`, otherwise the view becomes truncated.
   A socket that was left out does not appear before the next synchronization, which follows
@@ -907,9 +918,7 @@ The cluster stage adds, without changing a declaration above:
 
 ## Module contrib/admin
 
-Contract of 5L-B. Declared are `Instrument`, `Admin`, `Mode`, `Options` without `RedactNames`,
-`RedactData` and `RedactArguments`, `AuthFunc`, `BasicAuth`, `SessionStore` and
-`MemorySessionStore`. The module path is
+Contract of 5L-B; everything here is declared. The module path is
 `github.com/sshaplygin/go-socket.io/v2/contrib/admin/v2`; it depends on the root module and
 `golang.org/x/crypto/bcrypt`.
 

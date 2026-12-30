@@ -97,11 +97,11 @@ func Instrument(opts socketio.Options, cfg Options) (socketio.Options, *Admin, e
 	if a.next == nil {
 		a.next = socketio.MemoryAdapter
 	}
-	if _, err := opts.Normalize(); err != nil {
+	limits, err := opts.Normalize()
+	if err != nil {
 		return socketio.Options{}, nil, err
 	}
-	var err error
-	if a.cfg, err = cfg.normalize(); err != nil {
+	if a.cfg, err = cfg.normalize(limits); err != nil {
 		return socketio.Options{}, nil, err
 	}
 	// A credential is in the CONNECT, which has no preview in any namespace, and in the event

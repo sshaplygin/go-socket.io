@@ -64,10 +64,13 @@ type app struct {
 	got []string
 }
 
-func (n *network) connect(t *testing.T) *app {
+func (n *network) connect(t *testing.T) *app { t.Helper(); return n.connectWith(t, "", nil) }
+
+// connectWith connects with additional query parameters and headers.
+func (n *network) connectWith(t *testing.T, query string, header http.Header) *app {
 	t.Helper()
 	d := dialer.Dialer{Transports: []transport.Transport{n.websocket()}}
-	conn, err := d.Dial("http://server/socket.io/", nil)
+	conn, err := d.Dial("http://server/socket.io/"+query, header)
 	if err != nil {
 		t.Fatal(err)
 	}

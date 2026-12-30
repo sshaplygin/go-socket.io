@@ -1,10 +1,15 @@
 package admin
 
 import (
+	"encoding/json"
 	"errors"
 	"fmt"
+	"slices"
 	"strings"
 	"time"
+
+	socketio "github.com/sshaplygin/go-socket.io/v2"
+	"github.com/sshaplygin/go-socket.io/v2/parser"
 )
 
 // Mode selects how much an admin client gets.
@@ -13,8 +18,8 @@ type Mode int
 const (
 	// ModeProduction sends statistics only.
 	ModeProduction Mode = iota
-	// ModeDevelopment adds the sockets, rooms and events of every client. Instrument refuses
-	// it: stage B4 of docs/ROADMAP.md implements it.
+	// ModeDevelopment adds the sockets, rooms and events of every client. Instrument checks the
+	// options for it and then refuses it: stage B4 of docs/ROADMAP.md implements it.
 	ModeDevelopment
 )
 
@@ -37,11 +42,25 @@ type Options struct {
 	MaxSockets            int // 1000 in the view of a development client, its own included
 	QueueRecords          int // 8192 for each development client
 	QueueBytes            int // 8 MiB for each development client
-	MaxPayloadBytes       int // 64 KiB
+	MaxPayloadBytes       int // 64 KiB for the arguments of one event with its name and attachments
+
+	// RedactNames has the names of the headers and query parameters whose values are replaced by
+	// "[redacted]" in the handshake of a socket, compared without case. nil selects
+	// DefaultRedactNames(), and an empty slice redacts none. The headers authorization, cookie and
+	// proxy-authorization and the payload of the CONNECT are never sent, whatever the names are.
+	RedactNames []string
+	// RedactData and RedactArguments return what an admin client gets of the data of a socket and
+	// of the arguments of an event; event is its name, which args do not have. nil sends both as
+	// they are. They are called for each client on a goroutine of the module, several at the same
+	// time, and own what they get. Data that is no valid JSON is sent as {}. Arguments that are
+	// none, that are larger than MaxPayloadBytes or that refer to a missing attachment are omitted.
+	RedactData      func(namespace string, data json.RawMessage) json.RawMessage
+	RedactArguments func(namespace, event string, args parser.Arguments) parser.Arguments
 }
 
-// normalize returns a copy of o with the defaults applied, except that of ServerID.
-func (o Options) normalize() (Options, error) {
+// normalize returns a copy of o with the defaults applied, except that of ServerID. srv has the
+// options of the server with their defaults.
+func (o Options) normalize(srv socketio.Options) (Options, error) {
 	if o.Namespace == "" {
 		o.Namespace = "admin"
 	}
@@ -55,9 +74,7 @@ func (o Options) normalize() (Options, error) {
 		return Options{}, errors.New("admin: Authenticate is required unless DisableAuth is set")
 	case o.Authenticate != nil && o.DisableAuth:
 		return Options{}, errors.New("admin: Authenticate and DisableAuth exclude each other")
-	case o.Mode == ModeDevelopment:
-		return Options{}, errors.New("admin: Mode: ModeDevelopment is not implemented yet")
-	case o.Mode != ModeProduction:
+	case o.Mode != ModeProduction && o.Mode != ModeDevelopment:
 		return Options{}, fmt.Errorf("admin: unknown Mode %d", o.Mode)
 	}
 	for _, d := range []struct {
@@ -90,7 +107,41 @@ func (o Options) normalize() (Options, error) {
 	if o.Sessions == nil {
 		o.Sessions = NewMemorySessionStore()
 	}
+	if o.RedactNames == nil {
+		o.RedactNames = DefaultRedactNames()
+	}
+	o.RedactNames = slices.Clone(o.RedactNames)
+	if o.Mode == ModeDevelopment {
+		if err := o.checkDevelopment(srv); err != nil {
+			return Options{}, err
+		}
+		return Options{}, errors.New("admin: Mode: ModeDevelopment is not implemented yet")
+	}
 	return o, nil
+}
+
+// The least limits of a server for development mode.
+const (
+	minOutboundGroups = 16
+	minEventBytes     = 64 << 10
+)
+
+// checkDevelopment refuses limits with which development mode cannot work. The division avoids
+// the overflow of a product.
+func (o Options) checkDevelopment(srv socketio.Options) error {
+	switch {
+	case srv.MaxEventBytes < minEventBytes:
+		return fmt.Errorf("admin: development mode needs a MaxEventBytes of the server of at least %d, not %d", minEventBytes, srv.MaxEventBytes)
+	case srv.OutboundQueueBytes/2 < srv.MaxEventBytes: // all_sockets has to fit half of it
+		return fmt.Errorf("admin: development mode needs an OutboundQueueBytes of the server of at least twice its MaxEventBytes of %d, not %d", srv.MaxEventBytes, srv.OutboundQueueBytes)
+	case srv.OutboundQueueGroups < minOutboundGroups:
+		return fmt.Errorf("admin: development mode needs an OutboundQueueGroups of the server of at least %d, not %d", minOutboundGroups, srv.OutboundQueueGroups)
+	case o.MaxPayloadBytes > srv.MaxEventBytes/2:
+		return fmt.Errorf("admin: MaxPayloadBytes of %d must not be above half of the MaxEventBytes of the server, %d", o.MaxPayloadBytes, srv.MaxEventBytes)
+	case o.QueueBytes/2 < o.MaxPayloadBytes:
+		return fmt.Errorf("admin: QueueBytes of %d must be at least twice MaxPayloadBytes, %d", o.QueueBytes, o.MaxPayloadBytes)
+	}
+	return nil
 }
 
 // bound replaces a zero value by fallback and refuses a negative one.

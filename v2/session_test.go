@@ -13,6 +13,7 @@ import (
 	"sync"
 	"sync/atomic"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/stretchr/testify/require"
@@ -781,7 +782,7 @@ func TestInboundLimits(t *testing.T) {
 		{"attachments", `52-["a",{"_placeholder":true,"num":0}]`, []string{x(20), x(20)}, ErrMessageTooLarge},
 		{"number of attachments", `53-["a",{"_placeholder":true,"num":0}]`, nil, ErrTooManyAttachments},
 		{"attachment timeout", `51-["a",{"_placeholder":true,"num":0}]`, nil, parser.ErrAttachmentTimeout},
-		{"text inside a binary message", `51-["a",{"_placeholder":true,"num":0}]2["b"]`, nil, parser.ErrInvalid},
+		{"text inside a binary message", `51-["a",{"_placeholder":true,"num":0}]`, nil, parser.ErrUnexpectedFrame},
 		{"malformed", `2{"a"`, nil, parser.ErrInvalid},
 		{"placeholder", `51-["a",{"_placeholder":true,"num":1}]`, nil, parser.ErrAttachments},
 	}
@@ -797,6 +798,9 @@ func TestInboundLimits(t *testing.T) {
 				p := f.dial(tr)
 				s := f.connect(p, "/")
 				p.send(tt.text, tt.attachments...)
+				if errors.Is(tt.err, parser.ErrUnexpectedFrame) {
+					p.send(`2["b"]`) // before the attachment
+				}
 				require.Equal(t, "closed", p.next())
 				f.endedFor(s, "parse error")
 				require.Eventually(t, func() bool { return len(f.log.all()) == 1 }, waitFor, time.Millisecond)
@@ -807,18 +811,31 @@ func TestInboundLimits(t *testing.T) {
 
 	t.Run("within the limits", func(t *testing.T) {
 		overTransports(t, func(t *testing.T, tr transport.Transport) {
-			opts := Options{MaxEventBytes: 64, MaxAttachments: 2, AttachmentTimeout: time.Second}
-			f := start(t, opts)
+			f := start(t, Options{MaxEventBytes: 64, MaxAttachments: 2, AttachmentTimeout: time.Hour})
 			f.namespace("/")
 			p := f.dial(tr)
 			s := f.connect(p, "/")
-			for range 3 { // each stops the timer of the one before
+			for range 3 {
 				p.send(`52-["a",{"_placeholder":true,"num":0}]`, x(20), x(5))
 			}
 			require.Eventually(t, func() bool { return len(f.log.all()) == 3 }, waitFor, time.Millisecond)
-			time.Sleep(opts.AttachmentTimeout + 200*time.Millisecond) // a timer that still runs has fired
 			require.True(t, s.Connected())
 		})
+	})
+
+	// Each message stops its timer. The time is that of a bubble.
+	inBubble(t, "timer of a complete message", Options{AttachmentTimeout: time.Second}, func(t *testing.T, _ *Server, w *Wire, sockets [2]*Socket) {
+		for range 3 {
+			w.Send(`452-["a",{"_placeholder":true,"num":0}]`)
+			time.Sleep(time.Second - time.Millisecond)
+			w.Send("bMQ==\x1ebMg==")
+		}
+		time.Sleep(3 * time.Second)
+		require.True(t, sockets[0].Connected())
+		w.Send(`451-["a",{"_placeholder":true,"num":0}]`)
+		time.Sleep(time.Second)
+		synctest.Wait()
+		require.False(t, sockets[0].Connected(), "the timer of an incomplete message")
 	})
 
 	t.Run("largest MaxEventBytes", func(t *testing.T) {

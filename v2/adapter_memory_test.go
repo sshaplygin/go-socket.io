@@ -11,6 +11,7 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/sshaplygin/go-socket.io/v2/parser"
@@ -299,6 +300,10 @@ func TestMemoryAdapterRedactedSnapshot(t *testing.T) {
 // Sockets and FetchSockets return the local data and a nil error at once, also for a
 // ctx that is already done.
 func TestMemoryAdapterQueriesIgnoreContext(t *testing.T) {
+	synctest.Test(t, queriesIgnoreContext)
+}
+
+func queriesIgnoreContext(t *testing.T) {
 	local := newFakeLocal("a", "b")
 	a := newMemoryAdapter(local)
 	a.AddAll("a", []Room{"a", "red"})
@@ -308,7 +313,7 @@ func TestMemoryAdapterQueriesIgnoreContext(t *testing.T) {
 	start := time.Now()
 	ids, idsErr := a.Sockets(ctx, nil)
 	snaps, snapsErr := a.FetchSockets(ctx, BroadcastOptions{})
-	if elapsed := time.Since(start); elapsed > 100*time.Millisecond {
+	if elapsed := time.Since(start); elapsed != 0 { // of the bubble, which advances only in a wait
 		t.Errorf("queries took %v with a done context, want at once", elapsed)
 	}
 	if idsErr != nil || !slices.Equal(sorted(ids), []SocketID{"a", "b"}) {

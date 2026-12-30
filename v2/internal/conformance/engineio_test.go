@@ -1,6 +1,7 @@
 //go:build conformance
 
-// Package conformance runs the official protocol test suites against the Go server.
+// Package conformance runs clients of Node against the Go server: the official Engine.IO v4
+// test suite against engineio, and cases of socket.io-client against the root package.
 package conformance
 
 import (

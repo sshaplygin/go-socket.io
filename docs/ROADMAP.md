@@ -156,7 +156,7 @@ they differ from this table, 5L-A wins.
 
 | Stage | After | Content | Owned files | Budget |
 | --- | --- | --- | --- | --- |
-| B1 | 5L-A, 2.4S | `Server.Observe`, `Server.Snapshot`, `Server.Namespaces`, `Socket.Snapshot`, the synchronization boundary around the functions of 2.3 *Membership and data have one path*, event arguments on request | new root `observer.go`; `server.go`, `namespace.go`, `socket.go`, `session.go`, `connect.go`, `dispatch.go`, `local.go`, `data.go`, `rooms.go` | 500/1000 |
+| B1 | 5L-A, 2.4S | `Server.Observe`, `Server.Snapshot`, `Server.Namespaces`, `Socket.Snapshot`, the synchronization boundary around the functions of 2.3 *Membership and data have one path*, event arguments on request | new root `observer.go` and `observe_test.go`; `server.go`, `namespace.go`, `socket.go`, `session.go` (comment), `connect.go`, `dispatch.go`, `local.go`, `data.go`, `outbound.go` (the arguments of a queued EVENT), `adapter.go` (godoc), `bench_test.go`, `data_test.go` | 542/976 |
 | B2 | 5L-A, 2.4S | `SocketCommander` of the memory adapter, `Namespace.Commands`, `LocalCommander`; `Socket.Flush`, `BroadcastOperator.SendPacket` | `adapter.go`, `adapter_memory_test.go`, `outbound.go`, new root `commands.go` and `commands_test.go`; in `socket.go`, `connect.go`, `session.go` and `namespace.go` only what `Flush` and a command need to know | 319/799 |
 | B3 | 5L-A, 2D-R, 2.4O-A | `MemoryAdapter`, the exported default factory that `Instrument` wraps; admin module: `Instrument`, `Start`, authentication, session store, read-only mode, `config` without the command features, `server_stats` without `namespaces`; `Admin.Close` with the release of the default server ID, to which B4 adds its workers; module CI | new root `memory.go` (`MemoryAdapter` only) and `memory_test.go`, new `contrib/admin/`, `Makefile`, `.github/` | 1072/2062 |
 | B4 | B1, B2, B3 | `namespaces` of `server_stats`; commands and their features in `config`; the exclusion of the admin namespace from previews; development mode: `all_sockets`, live updates, event arguments with redaction, bounded queues and views, synchronization after an overflow; `Admin.Close` | `contrib/admin/` | 650/1250 |
@@ -642,7 +642,8 @@ publication without implying execution on peers. Order is per producer on a live
 connection, not global across nodes; disconnect gaps have no replay guarantee.
 `Close` releases adapter-owned subscriptions/workers, never injected broker clients.
 The server calls `AddAll`, `Del`, `DelAll` and `SocketRooms` under the lock of the socket, on
-the reader too: these four neither block, on I/O for example, nor call `LocalSockets`.
+the reader too, and `SocketRooms` also in `Server.Snapshot`, for which every change of the server
+waits: these four neither block, on I/O for example, nor call `LocalSockets`.
 `LocalSockets` takes that lock, so an adapter holds no lock that one of the four needs while
 it calls `Deliver` or `Snapshot`: a broadcast that waits for the socket and a join that holds
 it would deadlock. The same holds for `LocalCommander`, through which an adapter applies the
@@ -1024,9 +1025,10 @@ nsp.OnRaw(func(ctx context.Context, s *socketio.Socket, e socketio.RawEvent) err
 
   *Membership and data have one path.* The end of a socket, every room change and `SetData`
   each go through one internal function under the lock of the socket, and ending removes the
-  membership in that same step. The order is socket lock, then the lock of the adapter. S1a
-  writes the end, S1b the room changes, S3 `SetData`; 5L-B wraps these functions with its
-  synchronization boundary, which it takes between the two locks.
+  membership in that same step. The order is socket lock, then the synchronization boundary of the
+  server ([ADMIN_UI](ADMIN_UI.md#snapshot-and-live-updates)), then the lock of the adapter. S1a
+  writes the end, S1b the room changes, S3 `SetData`; 5L-B wraps these functions with the
+  boundary.
 
   *No application code under a lock.* Nothing of the application runs under the lock of a
   socket, the lock of a session or that boundary: no callback or handler, no codec, no

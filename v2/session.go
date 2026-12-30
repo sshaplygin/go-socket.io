@@ -64,10 +64,11 @@ const (
 // namespace sockets. The state moves forward only, from open to closed directly or through
 // draining.
 //
-// Lock order: Socket.mu, the locks of an adapter, session.mu, then one of outbound.mu,
-// Namespace.mu and userCode.mu. Server.mu is taken alone. Nothing of the application runs
-// under these locks, except the four adapter methods that the Adapter documentation names,
-// which run under Socket.mu.
+// Lock order: Socket.mu, then either session.mu and under it one of outbound.mu and userCode.mu,
+// or Server.changes.boundary and under it, one at a time, the locks of an adapter, of an Observer,
+// Namespace.mu and Server.mu. The last two are also taken without the boundary, and nothing is
+// locked under them. Nothing of the application runs under these locks, except the four adapter
+// methods that the Adapter documentation names and Observer.Notify.
 //
 // A log handler, also in LoggingHooks, and the WriteBufferFull hook of a session that has ended are
 // the only code of the application that runs on the reader. A log handler that blocks delays the

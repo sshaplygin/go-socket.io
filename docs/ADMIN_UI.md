@@ -13,11 +13,10 @@ mode: `session`, `config`, `server_stats` without its member `namespaces`, and a
 ignored command; with `AllowCommands`, the [commands](#ui-to-server) and their features. The
 packets of the admin namespace have no previews. Not implemented are `namespaces`, without which
 the UI shows no namespaces, and the development mode: `Instrument` checks its options and then
-refuses `ModeDevelopment`, so the options for [redaction](#redaction) have no effect yet. Of the
-[root package](#root-package-additions) `MemoryAdapter` and the commands are implemented
-(`v2/commands.go`, stage B2): `SocketCommander`, `CommandResult`, `Namespace.Commands`,
-`LocalCommander`, `Socket.Flush` and `BroadcastOperator.SendPacket`; the other declarations there
-are contract text.
+refuses `ModeDevelopment`, so the options for [redaction](#redaction) have no effect yet. The
+[root package](#root-package-additions) has all its declarations: the observation and the snapshot
+of a server in `v2/observer.go` (stage B1), the commands in `v2/commands.go` (B2) and
+`MemoryAdapter` (B3).
 
 ## Pinned upstream
 
@@ -591,7 +590,7 @@ observed state holds it for reading, from the change to the return of the observ
   so the changes of a socket are ordered. Emitting and dispatching do not take the boundary.
 - The lock order is: lock of the socket, boundary, and under it one of three kinds, which are
   never held together: the lock of the adapter, the locks that `Observer.Notify` takes, and
-  the lock of a registry, which is the set of sockets of a namespace or the set of namespaces
+  the lock of a registry, which is the sockets of a namespace or the set of namespaces
   of the server. A change enters the boundary once and acquires no lock of another kind
   inside it, neither that of the session nor that of another socket.
 - A registry lock is innermost. A change takes it inside the boundary, because two changes
@@ -599,7 +598,8 @@ observed state holds it for reading, from the change to the return of the observ
   an arriving packet, takes it alone. Nothing is locked or called while it is held, so a
   lookup never waits for a snapshot.
 - `Snapshot` takes no socket lock. It copies at most `limit` references under the registry
-  locks, releases them and then reads the rooms. It never walks the other sockets:
+  locks, releases them and then reads the rooms. It never walks the other sockets, for which a
+  namespace keeps its connected sockets in a slice apart from those that wait for their CONNECT ack:
   `NamespaceInfo.Sockets`, in a snapshot and in `Server.Namespaces`, is a counter of the
   namespace that changes under the boundary.
 - `Observe`, `stop` and `Snapshot` wait until the running callbacks have returned, and while
@@ -607,13 +607,16 @@ observed state holds it for reading, from the change to the return of the observ
   holding a lock that `Notify` takes.
 - `Snapshot` calls `Adapter.SocketRooms` under the write lock. It relies on the rule of
   ROADMAP 2.2 that this method neither blocks nor calls `LocalSockets`.
+- The creation of a namespace is reported before a CONNECT or a caller of `Server.Namespace` finds
+  the namespace. One that fails, or that shutdown overtakes, is not reported.
 - A socket is in a snapshot, and its connection is reported, once its CONNECT packet is
-  queued. Before that nothing about it is reported, so a rejected CONNECT is never seen; the
+  queued, and before a `Socket.Flush` that waited for that packet returns. Before that nothing about it is reported, so a rejected CONNECT is never seen; the
   report of the connection has the rooms it joined until then.
 - Ending a socket marks it closed, removes the membership and reports the disconnection with
   the rooms it was in, inside one read section. There is no separate report for these rooms.
 - `ObserveRoomJoined` and `ObserveRoomLeft` report actual changes. `Adapter` does not return
-  them, so the root compares with `SocketRooms`, and only while an observer is registered.
+  them, so the root compares with `SocketRooms`, and only while an observer is registered. A
+  call that changes several rooms is one read section and gives one report for each room.
 - No application code runs under the boundary (ROADMAP 2.3, *No application code under a
   lock*). `Observer.Notify` is the exception named there and keeps its rules: the callback of
   the module takes short locks of its own, does not log, encode or redact, and calls nothing
@@ -630,7 +633,8 @@ A snapshot pauses connects, disconnects, room changes and `SetData` of the whole
 it copies the rooms of up to `MaxSockets` sockets. A `Join` or `SetData` that waits for it
 holds the lock of its socket, so emits to that socket, the rest of a broadcast that reaches it
 and the reader of its session, which processes acknowledgements and PONG, wait as long.
-Stage B1 measures the pause ([Verification](#verification)).
+`BenchmarkServerSnapshot` measures the pause ([Verification](#verification)): it does not grow
+with the sockets of the server, and [CHANGELOG](../v2/CHANGELOG.md) has the numbers.
 
 ## Lifecycle
 
@@ -725,19 +729,21 @@ type Observation struct {
 	Time      time.Time
 	Info      SocketInfo // only Namespace is set for ObserveNamespaceCreated
 	Socket    *Socket    // nil for ObserveNamespaceCreated
-	// Rooms are the rooms of the socket when it connected or ended; owned by the observer.
-	// They are not reported as joined or left.
+	// Rooms are the rooms of the socket when it connected or ended, in no particular order; owned
+	// by the observer. They are not reported as joined or left.
 	Rooms  []Room
 	Room   Room   // of ObserveRoomJoined and ObserveRoomLeft
 	Reason string // of ObserveSocketDisconnected
 	// Packet is the EVENT of the two event kinds: Data is the argument array with the event
-	// name first. It is borrowed and valid only during the call.
+	// name first. It is borrowed and valid only during the call; the observer must not modify
+	// it.
 	Packet parser.Packet
 }
 
 // Observer receives observations. Notify is called synchronously with locks of the server
 // held: it must not block, run application code or call a method of a Server, Namespace or
-// Socket. It is called concurrently; the calls for one socket's state are ordered.
+// Socket; Observation.Info has the ID. It is called concurrently; the calls for one socket are
+// ordered. It must not panic or end its goroutine.
 type Observer struct {
 	Notify func(Observation)
 	Events bool // also ObserveEventReceived and ObserveEventSent
@@ -745,8 +751,12 @@ type Observer struct {
 
 // Observe registers o until stop is called. A state change that completes after Observe
 // returned is observed. After stop returned no state change is delivered; an event call
-// that is running may still end. stop is idempotent. Observe returns an error matching
-// ErrNamespaceClosed once shutdown has begun.
+// that is running may still end. stop is idempotent. Several observers can be registered, and
+// each gets every observation.
+//
+// Observe returns an error matching ErrNamespaceClosed once Shutdown or Close has begun, and an
+// error for a nil Notify; stop is nil then. An observer that is registered before sees the
+// sockets end.
 //
 // Observe and stop wait for the running Notify calls, and every state change of the server
 // waits meanwhile. Do not call them from Notify or while holding a lock that Notify takes:
@@ -769,8 +779,9 @@ type SocketSnapshot struct {
 }
 
 // Snapshot returns at most limit connected sockets, those of include first, the others in no
-// particular order. A limit below 1 is none. No connect, disconnect, room change or SetData
-// of the server completes while it copies their rooms.
+// particular order. A limit below 1 is none. A socket of include that is not connected, or not
+// one of this server, is left out. No connect, disconnect, room change or SetData of the server
+// completes while it copies their rooms.
 //
 // Like Observe it waits for the running Notify calls: do not call it from Notify or while
 // holding a lock that Notify takes.
@@ -787,7 +798,7 @@ type NamespaceInfo struct {
 func (s *Server) Namespaces() []NamespaceInfo
 
 // Snapshot encodes the handshake and the current data as LocalSockets.Snapshot does. It
-// works after the socket ended too, with no rooms.
+// works after the socket ended too, and before every middleware has accepted it, with no rooms.
 func (s *Socket) Snapshot() RemoteSocket
 
 // Flush waits until the messages queued on the session before the call have been written
@@ -860,11 +871,15 @@ namespace it receives is in force for the first CONNECT.
   returns an error matching `errors.ErrUnsupported`.
 
 **Fire points.** `ObserveEventReceived` fires on the reader for each EVENT of an open socket,
-before it is queued for the handler, handled or not. `ObserveEventSent` fires once per
+before it is queued for the handler, handled or not, also when the full handler queue cannot take
+it and the session closes. `ObserveEventSent` fires once per
 recipient when the event enters the queue of the socket; for an event held behind a pending
 CONNECT that is when the CONNECT packet is queued, after `ObserveSocketConnected`.
-Acknowledgements and control packets are not events. Without an observer the cost is one
-atomic load per event and no allocation, and one uncontended read lock per state change.
+Acknowledgements and control packets are not events; an event that asks for one has its ID in
+`Packet.ID`. Both kinds are reported under the lock of the socket and not under the boundary, so they
+come after the connection and before the end of the socket. Without an observer the cost is one
+atomic load per event and no allocation, and one uncontended read lock and an atomic addition per
+state change, whose position counts without an observer too.
 
 | Choice | Reason |
 | --- | --- |

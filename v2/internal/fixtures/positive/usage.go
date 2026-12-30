@@ -8,6 +8,7 @@ import (
 	"net"
 	"net/http"
 	"net/url"
+	"sync"
 
 	sio "github.com/sshaplygin/go-socket.io/v2"
 	"github.com/sshaplygin/go-socket.io/v2/internal/fixtures/clientstub"
@@ -215,6 +216,42 @@ func Commands(ctx context.Context, n *sio.Namespace, s *sio.Socket) error {
 	}
 	assertType[sio.BroadcastResult](result)
 	return s.Flush(ctx)
+}
+
+// Observation covers an observer of the server and its snapshot.
+func Observation(s *sio.Server) error {
+	kinds := map[sio.ObservationKind]int{
+		sio.ObserveNamespaceCreated: 0, sio.ObserveSocketConnected: 0, sio.ObserveSocketDisconnected: 0,
+		sio.ObserveRoomJoined: 0, sio.ObserveRoomLeft: 0, sio.ObserveDataUpdated: 0,
+		sio.ObserveEventReceived: 0, sio.ObserveEventSent: 0,
+	}
+	var mu sync.Mutex
+	stop, err := s.Observe(sio.Observer{Events: true, Notify: func(o sio.Observation) {
+		mu.Lock()
+		defer mu.Unlock()
+		kinds[o.Kind]++
+		assertType[sio.Observation](sio.Observation{
+			Kind: o.Kind, Watermark: o.Watermark, Time: o.Time, Info: o.Info, Socket: o.Socket,
+			Rooms: o.Rooms, Room: o.Room, Reason: o.Reason, Packet: o.Packet,
+		})
+	}})
+	if err != nil {
+		return err
+	}
+	assertType[func()](stop)
+	defer stop()
+	assertType[[]sio.NamespaceInfo](s.Namespaces())
+	snapshot := s.Snapshot(1000)
+	assertType[sio.Watermark](snapshot.Watermark)
+	for _, n := range snapshot.Namespaces {
+		assertType[sio.NamespaceInfo](sio.NamespaceInfo{Name: n.Name, Sockets: n.Sockets})
+	}
+	for _, x := range snapshot.Sockets {
+		assertType[sio.SocketSnapshot](sio.SocketSnapshot{Info: x.Info, Socket: x.Socket, Rooms: x.Rooms})
+		assertType[sio.RemoteSocket](x.Socket.Snapshot())
+		assertType[sio.Snapshot](s.Snapshot(1, x.Socket))
+	}
+	return nil
 }
 
 // assertType proves assignability to the explicitly supplied result type. Like

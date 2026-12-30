@@ -17,8 +17,10 @@ and broadcasts of the server (2.3S, stage S1b: the methods of `Event` and `AckEv
 `Socket.LeaveAll`, `Socket.To`, `SetData`, `Data`, `Namespace.RoomLen`, `Namespace.Sockets`), the
 errors of the application (2.3S, stage S2: `Namespace.OnError`, `AckError`, `ConnectError` and
 `PlainAck` of both descriptors), the close of a connection by the application (2.3S, stage S4:
-`Socket.Close` and `Server.Count`) and the commands of the Admin UI (5L-B, stage B2:
-`Namespace.Commands`, `BroadcastOperator.SendPacket` and `Socket.Flush`).
+`Socket.Close` and `Server.Count`), the commands of the Admin UI (5L-B, stage B2:
+`Namespace.Commands`, `BroadcastOperator.SendPacket` and `Socket.Flush`) and the observation of
+the server (5L-B, stage B1: `Server.Observe`, `Server.Snapshot`, `Server.Namespaces` and
+`Socket.Snapshot`).
 Behaviour is specified in
 [ROADMAP.md](ROADMAP.md) (sections 2.0 to 2.4) and, once it exists, in the godoc of each
 declaration. This file lists signatures and does not restate behaviour. A signature
@@ -89,6 +91,18 @@ from the declaration, and `make graph` checks the package graph.
 | `commands.go` | `SocketCommander` | optional capability of an `Adapter`: `SocketsJoin(ctx, BroadcastOptions, []Room) (CommandResult, error)`; `SocketsLeave(ctx, BroadcastOptions, []Room) (CommandResult, error)`; `DisconnectSockets(ctx, BroadcastOptions, closeSession bool) (CommandResult, error)` |
 | `commands.go` | `CommandResult` | `{LocalSockets int; Published bool}` |
 | `commands.go` | `LocalCommander` | implemented by the value of `Namespace.LocalSockets`: `Join(SocketID, []Room) error`; `Leave(SocketID, []Room) error`; `Disconnect(SocketID, closeSession bool) error` |
+| `observer.go` | `Server.Observe` | `(*Server) Observe(Observer) (func(), error)`; the function ends the registration |
+| `observer.go` | `Server.Snapshot` | `(*Server) Snapshot(limit int, include ...*Socket) Snapshot` |
+| `observer.go` | `Server.Namespaces` | `(*Server) Namespaces() []NamespaceInfo`; sorted by name |
+| `local.go` | `Socket.Snapshot` | `(*Socket) Snapshot() RemoteSocket`; also after the end of the socket |
+| `observer.go` | `Observer` | `{Notify func(Observation); Events bool}` |
+| `observer.go` | `Observation` | `{Kind ObservationKind; Watermark Watermark; Time time.Time; Info SocketInfo; Socket *Socket; Rooms []Room; Room Room; Reason string; Packet parser.Packet}` |
+| `observer.go` | `ObservationKind` | `type ObservationKind int`; constants below |
+| `observer.go` | `ObserveNamespaceCreated`, `ObserveSocketConnected`, `ObserveSocketDisconnected`, `ObserveRoomJoined`, `ObserveRoomLeft`, `ObserveDataUpdated`, `ObserveEventReceived`, `ObserveEventSent` | the kinds of `ObservationKind`; the last two only for `Observer.Events` |
+| `observer.go` | `Watermark` | `type Watermark uint64`; the order of the state changes of one `Server` |
+| `observer.go` | `Snapshot` | `{Watermark Watermark; Namespaces []NamespaceInfo; Sockets []SocketSnapshot}` |
+| `observer.go` | `SocketSnapshot` | `{Info SocketInfo; Socket *Socket; Rooms []Room}` |
+| `observer.go` | `NamespaceInfo` | `{Name string; Sockets int}` |
 | `namespace.go` | `Namespace` | namespace type |
 | `namespace.go` | `Middleware` | `func(ctx, *Socket, json.RawMessage) error` |
 | `namespace.go` | `Auth` | `Auth[T any](func(ctx, *Socket, T) error) Middleware`; nil for a nil function |
@@ -326,7 +340,7 @@ defined by the stage named; all are additions to the frozen declarations.
 | Every hook fire point of the root | 2.4S ([OBSERVABILITY.md](OBSERVABILITY.md)) |
 | The in-memory adapter and the runtime behind every declaration | 2.2, 2.1 to 2.4 |
 | `client/`, with the v1 names of ROADMAP 2.3 *v1 continuity*: `New`, the v1 `With*` options except `WithPerMessageDeflate`, with `WithAuth` and the reconnection options, `Client.Connect`, `Client.Close`, `Client.OnConnect`, `Client.OnDisconnect`, `Client.OnError` and the reconnect callbacks; `*Client` implements `ClientRegistration` | 2.3C |
-| The root additions of the Admin UI: `Server.Observe`, `Server.Snapshot`, `Server.Namespaces`, `Socket.Snapshot` and their types; `docs/ADMIN_UI.md`, written by 5L-A, owns their contract, and that of the declarations of `commands.go` and of `MemoryAdapter` | 5L-B (B1) |
+| The root additions of the Admin UI, all declared: the declarations of `observer.go`, `commands.go` and `MemoryAdapter`, and `Socket.Snapshot`; `docs/ADMIN_UI.md`, written by 5L-A, owns their contract | 5L-B (B1 to B3) |
 | The legacy fields of `engineio.Options` outside the two above, including `WriteBufferSize` | 2.1 |
 | `parser.Format` with `FormatJSON` (the zero value) and `FormatMessagePack`, `parser.EncodeMessagePack` and `parser.DecodeMessagePack`; the field `Options.Parser` and the client option `WithParser` ([ROADMAP 2.3M](ROADMAP.md#23m-opt-in-messagepack-parser)) | 2.3M, after M3A |
 

@@ -51,7 +51,13 @@ func Data[T any](s *Socket) (T, bool) {
 func (s *Socket) setData(d *storedData) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	c := &s.nsp.srv.changes
+	c.boundary.RLock()
+	defer c.boundary.RUnlock()
 	s.data = d
+	if s.acked && !s.ended {
+		s.changed(Observation{Kind: ObserveDataUpdated})
+	}
 }
 
 // remoteData returns RemoteSocket.Data for d, the data of the socket or nil. It runs code of

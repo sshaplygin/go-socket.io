@@ -76,6 +76,8 @@ type Socket struct {
 	remote remoteHandshake
 
 	flushes []chan struct{} // the calls of Flush while the CONNECT is pending (outbound.flush)
+
+	place int // in Namespace.connected, from 1, or 0; Namespace.mu guards it
 }
 
 var _ Endpoint = (*Socket)(nil)
@@ -154,7 +156,7 @@ func (s *Socket) tryEnd(reason string, farewell *group) (ended, crowded bool) {
 
 // finish ends the socket for reason, or for that of its session when the session has begun to
 // end, because the first cause wins. It is the only function that ends one: it removes the
-// socket from the adapter, cancels its context, discards what waits behind a pending CONNECT
+// socket from the adapter and reports its end to the observers, cancels its context, discards what waits behind a pending CONNECT
 // and the events that have not started, ends the requests for an acknowledgement, frees the
 // namespace on the session and queues farewell, if any, behind the packets that the socket
 // has sent. An acked socket then reports the discarded events and its end to the hooks and runs
@@ -171,8 +173,7 @@ func (s *Socket) finish(reason string, farewell *group) (crowded bool) {
 	}
 	s.ended, s.reason = true, reason
 	if s.joined {
-		s.nsp.adapter.DelAll(s.id)
-		s.nsp.leave(s)
+		s.withdraw()
 	}
 	s.held, s.early = nil, nil
 	for i := range s.queue {
@@ -323,7 +324,9 @@ func (s *Socket) submit(g group, id uint64, reply chan parser.Packet) error {
 	case reply != nil && len(s.acks) >= s.nsp.srv.opts.MaxPendingAcks:
 		err = ErrTooManyPendingAcks
 	case s.acked:
-		err = s.ses.out.push(g)
+		if err = s.ses.out.push(g); err == nil {
+			s.sent(&g)
+		}
 	default:
 		if err = s.ses.out.reserve(g.size); err == nil {
 			s.held = append(s.held, g)
@@ -476,10 +479,5 @@ func (s *Socket) changeRooms(join, leave []Room) {
 		}
 		return
 	}
-	if len(join) > 0 {
-		s.nsp.adapter.AddAll(s.id, join)
-	}
-	for _, r := range leave {
-		s.nsp.adapter.Del(s.id, r)
-	}
+	s.moveRooms(join, leave)
 }

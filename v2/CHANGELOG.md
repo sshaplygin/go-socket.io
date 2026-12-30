@@ -10,6 +10,20 @@ are recorded in Git commits and PRs; see the [contribution policy](../CONTRIBUTI
 
 ### Added
 
+- The observation of a server (roadmap stage 5, B1). `Server.Observe` reports each namespace that is
+  created, each socket that connects or ends, each room joined or left and each `SetData`, with a
+  watermark, and on request each event received or sent. `Server.Snapshot` returns the namespaces
+  and up to a limit of connected sockets with their rooms and the watermark of the last change in
+  them, so that an observer registered before it gets every later change exactly once.
+  `Server.Namespaces` returns the namespaces with the number of their connected sockets, and
+  `Socket.Snapshot` the `RemoteSocket` of a socket, also after its end.
+- `BenchmarkServerSnapshot`: a snapshot of 1000 sockets of three rooms, during which every change of
+  the server waits, takes 121 us with 1000 connected sockets, 123 us with 10 000 and 130 us with
+  100 000 (medians of 10), with 135 KiB and 1005 allocations each. The longest of the `Join` calls
+  that ran all the time took 0.4 to 2.9 ms in a run. `BenchmarkEventDispatch/no-hooks`, against
+  `05f3295b` in turns, 10 samples of each side: 7.22 to 7.20 us/op, no significant difference, with
+  the same bytes and 101 allocs/op. Apple M1 Max (10 cores), macOS 26.7.3 (Darwin 25.6.0), Go 1.26.0
+  darwin/arm64, GOMAXPROCS 10, load average 7.8 before, 4.7 between and 3.2 after the runs.
 - The hooks of the Socket.IO layer (roadmap 2.4, stage 2.4S). The server calls `Options.Hooks` for
   CONNECTs, events, emits, acknowledgements, broadcasts, overflows and the end of a socket, with
   one End for each Start, under none of its locks and off the goroutine that reads the connection.

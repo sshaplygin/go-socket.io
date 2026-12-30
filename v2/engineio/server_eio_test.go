@@ -222,3 +222,15 @@ func TestBadEIOKeepsLiveSession(t *testing.T) {
 	assert.Equal(t, "hello", string(b), "the session is still served")
 	assert.Equal(t, http.StatusOK, <-status)
 }
+
+// TestCheckerHeader: the answer to a request has the header that the RequestChecker returned.
+func TestCheckerHeader(t *testing.T) {
+	srv := engineio.NewServer(&engineio.Options{RequestChecker: func(*http.Request) (http.Header, error) {
+		return http.Header{"Set-Cookie": {"a=b", "c=d"}}, nil
+	}})
+	defer func() { _ = srv.Close() }()
+	w := httptest.NewRecorder()
+	srv.ServeHTTP(w, httptest.NewRequest(http.MethodGet, "/?EIO=4&transport=polling", nil))
+	require.Equal(t, http.StatusOK, w.Code)
+	require.Equal(t, []string{"a=b", "c=d"}, w.Header().Values("Set-Cookie"))
+}

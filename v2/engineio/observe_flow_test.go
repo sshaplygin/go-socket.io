@@ -3,9 +3,11 @@ package engineio_test
 import (
 	"bytes"
 	"context"
+	"fmt"
 	"log/slog"
 	"net/http"
 	"net/http/httptest"
+	"os"
 	"runtime"
 	"strings"
 	"sync"
@@ -595,4 +597,128 @@ func TestPausedPollsWaitForTheHook(t *testing.T) {
 	close(release)
 	require.Equal(t, "6", receive(t, served, "the answer of the first poll"))
 	require.Eventually(t, func() bool { return len(packets(log.find("PacketWrite"))) == 1+polls }, 5*time.Second, time.Millisecond)
+}
+
+// TestUpgradeWaitsForOpen: an upgrade request that waits for the opening of its session is refused as
+// one of an unknown session, without an UpgradeStart, when the session does not open or has been
+// closed by its SessionOpen hook.
+func TestUpgradeWaitsForOpen(t *testing.T) {
+	for _, name := range []string{"SessionOpen closes the session", "OPEN fails"} {
+		t.Run(name, func(t *testing.T) {
+			var log hookLog
+			entered, release := make(chan struct{}), make(chan struct{})
+			inited := make(chan engineio.Conn, 1)
+			next := newAppConn(func(packet.Type) error {
+				if name == "OPEN fails" {
+					close(entered)
+					<-release
+					return errDenied
+				}
+				return nil
+			})
+			log.on = func(c hookCall) {
+				if c.name == "SessionOpen" {
+					close(entered)
+					<-release
+					_ = (<-inited).Close()
+				}
+			}
+			var accepted atomic.Bool
+			srv := engineio.NewServer(&engineio.Options{
+				Hooks: log.hooks(), Logger: slog.New(slog.DiscardHandler), SessionIDGenerator: sameIDs{},
+				ConnInitor: func(_ *http.Request, c engineio.Conn) { inited <- c },
+				Transports: []transport.Transport{
+					appTransport{func(*http.Request) (transport.Conn, error) { return next, nil }},
+					namedApp{appTransport{func(*http.Request) (transport.Conn, error) { accepted.Store(true); return newAppConn(nil), nil }}, "other"},
+				},
+			})
+			defer func() { _ = srv.Close() }()
+			srv.ServeHTTP(httptest.NewRecorder(), httptest.NewRequest(http.MethodGet, "/?EIO=4&transport=app", nil))
+			receive(t, entered, "the opening")
+			answer := make(chan *httptest.ResponseRecorder, 1)
+			go func() {
+				w := httptest.NewRecorder()
+				srv.ServeHTTP(w, httptest.NewRequest(http.MethodGet, "/?EIO=4&transport=other&sid=same", nil))
+				answer <- w
+			}()
+			waitGoroutine(t, "the upgrade waits", func(s string) bool { return strings.Contains(s, "session.(*Session).beginStep(") })
+			close(release)
+			w := receive(t, answer, "the answer to the upgrade")
+			require.Equal(t, http.StatusBadRequest, w.Code)
+			require.JSONEq(t, unknownSID, w.Body.String())
+			require.False(t, accepted.Load())
+			require.Empty(t, log.find("UpgradeStart"))
+			if name != "OPEN fails" {
+				log.wait(t, "SessionClose", 1)
+			}
+			log.requirePaired(t)
+		})
+	}
+}
+
+// TestSessionClosesAroundUpgrade: a session that closes while the transport accepts its upgrade, or
+// before the probe, ends the upgrade with the result closed and closes its connection. So does one
+// whose earlier upgrade has failed after the answer to the probe.
+func TestSessionClosesAroundUpgrade(t *testing.T) {
+	t.Run("while the upgrade is accepted", func(t *testing.T) {
+		var log hookLog
+		var conn engineio.Conn
+		next := newAppConn(nil)
+		srv := engineio.NewServer(&engineio.Options{Hooks: log.hooks(), Logger: slog.New(slog.DiscardHandler), Transports: []transport.Transport{
+			polling.Default, appTransport{func(*http.Request) (transport.Conn, error) { _ = conn.Close(); return next, nil }},
+		}})
+		defer func() { _ = srv.Close() }()
+		srv.ServeHTTP(httptest.NewRecorder(), httptest.NewRequest(http.MethodGet, "/?EIO=4&transport=polling", nil))
+		var err error
+		conn, err = srv.Accept()
+		require.NoError(t, err)
+		srv.ServeHTTP(httptest.NewRecorder(), httptest.NewRequest(http.MethodGet, "/?EIO=4&transport=app&sid="+conn.ID(), nil))
+		require.Equal(t, "closed", log.wait(t, "UpgradeEnd", 1)[0].result)
+		receive(t, next.done, "the close of the connection")
+		log.wait(t, "SessionClose", 1)
+		log.requirePaired(t)
+	})
+	for _, failed := range []bool{false, true} {
+		t.Run(fmt.Sprintf("before the probe, after a failed upgrade: %v", failed), func(t *testing.T) {
+			var log hookLog
+			f := newGuardFixture(t, &engineio.Options{Hooks: log.hooks(), PingInterval: time.Hour, UpgradeTimeout: time.Hour})
+			conn := f.openPolling(t)
+			n := 0
+			if failed {
+				ws, err := f.dial(t, conn.ID(), nil)
+				require.NoError(t, err)
+				sendProbe(t, ws)
+				require.NoError(t, ws.Close())
+				n = len(log.wait(t, "UpgradeEnd", 1))
+			}
+			ws, err := f.dial(t, conn.ID(), nil)
+			require.NoError(t, err)
+			waitGoroutine(t, "the upgrade waits for the probe", func(s string) bool {
+				return strings.Contains(s, "session.(*Session).probed(") && !strings.Contains(s, "awaitUpgrade")
+			})
+			require.NoError(t, conn.Close())
+			require.Equal(t, "closed", log.wait(t, "UpgradeEnd", n+1)[n].result)
+			_, err = nextType(ws, 5*time.Second)
+			require.Error(t, err)
+			require.NotErrorIs(t, err, os.ErrDeadlineExceeded, "the connection is open")
+			log.wait(t, "SessionClose", 1)
+			log.requirePaired(t)
+		})
+	}
+}
+
+// TestSessionInfoAddress: the hooks of an open session get at most 1024 bytes of an address that a
+// middleware has set.
+func TestSessionInfoAddress(t *testing.T) {
+	var log hookLog
+	f := newGuardFixture(t, &engineio.Options{Hooks: log.hooks()}, func(next http.Handler) http.Handler {
+		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			r.RemoteAddr = strings.Repeat("a", 3000)
+			next.ServeHTTP(w, r)
+		})
+	})
+	require.NoError(t, f.openPolling(t).Close())
+	for _, name := range []string{"PacketWrite", "SessionOpen", "SessionClose"} {
+		require.Len(t, log.wait(t, name, 1)[0].s.RemoteAddr, 1024, name)
+	}
 }

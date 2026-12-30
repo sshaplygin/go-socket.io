@@ -671,3 +671,42 @@ func TestUpgradeNoopsBehindHeldWriters(t *testing.T) {
 	}
 	require.NoError(t, next.Close()) // the client leaves, which ends the upgrade
 }
+
+// TestPongMovesReadDeadline: the PONG that answers a PING moves the read deadline.
+func TestPongMovesReadDeadline(t *testing.T) {
+	conn := newPeerConn()
+	s := openObserved(t, conn, "websocket", time.Hour, time.Hour, unobserved())
+	readUntilError(s)
+	conn.receive(t)
+	s.ping()
+	conn.deadline.Store(0)
+	conn.send(t, packet.PONG)
+	conn.send(t, packet.NOOP) // the reader has finished the PONG
+	require.NotZero(t, conn.deadline.Load())
+}
+
+// TestFailedPingClosesSession: a PING whose write fails ends the session, although its reader has not
+// noticed anything.
+func TestFailedPingClosesSession(t *testing.T) {
+	conn := newPeerConn()
+	s := openObserved(t, conn, "websocket", time.Hour, time.Hour, unobserved())
+	conn.failWrites.Store(true)
+	s.ping()
+	require.True(t, s.isClosed())
+	require.Equal(t, reasonTransportError, s.CloseReason())
+}
+
+// TestUpgradeNoopPace: a client that polls at once after each NOOP of an upgrade gets at most one in
+// 100 ms.
+func TestUpgradeNoopPace(t *testing.T) {
+	old, next := pausablePeer{newPeerConn()}, newPeerConn()
+	s := newTestSession(t, old, "polling")
+	start := time.Now()
+	s.Upgrade("websocket", next)
+	probe(t, next)
+	for range 4 {
+		require.Equal(t, packet.NOOP, old.receive(t).pt)
+	}
+	require.GreaterOrEqual(t, time.Since(start), 250*time.Millisecond)
+	require.NoError(t, next.Close())
+}

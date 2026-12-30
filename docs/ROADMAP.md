@@ -32,7 +32,8 @@ owning contract and consumer fixtures together.
 | 2D | S0E for 2D-E; S2, S3, S4 and 2D-E for 2D-R | one owner per part propagates instance loggers: 2D-E `engineio/`, 2D-R the root | logger precedence/isolation tests pass; the OTel wrapper part of the logger gate is in 2.4O-B |
 | 2E | 2D | 2.4E Engine.IO hook fire points (after 2D-E); 2.4S Socket.IO hook fire points (after 2D-R and 2.4E); 2.4O OTel bridge (`contrib/otel`) against frozen hook fixtures | all hook, span, metric and overhead checks pass |
 | 2C-C | S2 and S4 of 2C-S; scheduled after 5L-B | 2.3C client (`client/`, with the names and reconnection of 2.3 *v1 continuity*) | typed Go/Node tests in both directions and the client part of the *v1 continuity* acceptance pass; the client cases of 2.4 (2.4, *Tests without a Go client*) pass |
-| 2F | 2E, 2C-C | the client part of 2.5T (framework tests); 2.5D migration/examples/docs; 2.5M T3 (`cmd/socketio-migrate`) | M3 acceptance; publication verification at tag time |
+| 2C-F | 5L-B for F1 to F3; F2 and 2C-C for F4 | 2.3F: rooms of an ended socket, volatile messages, dynamic namespaces (root, `contrib/otel`); several namespaces on one client connection (`client/`) | 2.3F acceptance |
+| 2F | 2E, 2C-C, 2C-F | the client part of 2.5T (framework tests); 2.5D migration/examples/docs; 2.5M T3 (`cmd/socketio-migrate`) | M3 acceptance; publication verification at tag time |
 | 3A | M3 | freeze chat event schema; then server, browser/CLI and load client in separate directories | M4 single-server acceptance |
 | 5L-A | 2B | freeze single-server admin observation, snapshot/watermark types, command capability and command-result contracts, session-store interface and advertised features; pin the UI release and instrumentation fixtures | 5L contract gate |
 | 5L-B | 5L-A and 2E; B3 needs only 5L-A, 2D and 2.4O-A | core observers/snapshots; admin wire/auth module; memory-adapter command capability; browser tests against the pinned UI | M3A acceptance |
@@ -52,14 +53,14 @@ owning contract and consumer fixtures together.
 
 Each join builds/tests the whole v2 module and affected child modules. Mocks
 support isolated development; integration and release gates exercise real peers.
-The working single server comes first: 2C-S, 2D, 2E and 5L, then the Go client (2C-C) and
-the migration tool and documentation (2F). 5L needs no Go client, so M3A can be accepted
-before M3. No tag precedes M3: its content and release conditions are those of
-[Milestones](#milestones), the client and the tool included.
+The working single server comes first: 2C-S, 2D, 2E and 5L, then the Go client (2C-C)
+with the v1 features of 2C-F, and the migration tool and documentation (2F). 5L needs no Go
+client, so M3A can be accepted before M3. No tag precedes M3: its content and release conditions are those of
+[Milestones](#milestones), the client, the features of 2.3F and the tool included.
 2.5M writes its own module `cmd/socketio-migrate`, its CI job (the workflow job, its
 change-classifier entry and its place in `ci-ok`) and the `CLAUDE.md` layout row of the
 module, and joins no earlier gate: its T1 may start during 2B, 2C-S or 2C-C, each of its goldens
-using only declarations already on `master`, T2 starts once the 2.3S and 2.3C declarations it targets are on `master`,
+using only declarations already on `master`, T2 starts once the 2.3S, 2.3C and 2.3F declarations it targets are on `master`,
 and T3 belongs to 2F (2.5M).
 
 ### Stages to the single server with Admin UI
@@ -307,7 +308,7 @@ frozen declaration. API.md (*Frozen contract*) lists the result; this table owns
 | --- | --- | --- | --- |
 | `Adapter`, `AdapterFactory`, `BroadcastOptions`, both hook structs | settled as declared (2.2, 2.4) | 2B consumers build on them; they match the roadmap text line for line | none |
 | `RemoteSocket` | settled: four fields as Node's `fetchSockets`; `Handshake` omits exactly `auth` and the `authorization`, `cookie` and `proxy-authorization` headers and keeps every other key, header, `url` and `query` as Node does (they may carry credentials); `Data` nil or valid JSON, no binary | a snapshot crosses node boundaries and reaches application code; Node's own snapshot carries the three headers and `auth`, so a decoding adapter drops them too. The rest is not redacted because it is Node's own data that applications read back, a value filter would guess, and dropping more keys later changes observable snapshots; the limit is documented in the godoc and API.md | producer API for `Data` (2.3S); shared helper `socketio.RedactHandshake` (declared by 2A, written by 2.2) and conformance case (2.2, 4b) |
-| `BroadcastFlags` | settled: `Local` only | volatile and compress need the queue and codec design, timeout belongs to broadcast acks, which the contract does not have; a new field is additive for keyed literals | later flags, additive |
+| `BroadcastFlags` | settled: `Local` only | volatile and compress need the queue and codec design, timeout belongs to broadcast acks, which the contract does not have; a new field is additive for keyed literals | volatile: 2.3F; the others later, additive |
 | `Options` | settled: field names, budget names and the defaults of 2.3 *Resource limits* | the names were fixed by 2.3 and the tests pin the defaults; `OutboundQueueGroups` is 1024 because what one handler emits within a poll round trip has to fit (2.3 *Resource limits*) | none |
 | Payload preview redaction | moved out: the redactor type and `engineio.Options.PayloadRedactor` removed from the skeleton | the boundary hands unredacted packet bytes to a trusted component; its method set follows from the fire points and the Socket.IO classifier, which 2.4E and 2.4S own; `PayloadPreviewBytes` and `PacketInfo.Preview` stay because 2.4 names them | 2.4E, 2.4S |
 | Codec contract | settled minimum: `parser.Packet`, `Arguments`, `BinaryValue` and `ArgumentCodec[T]` as value forms; values passed to a callee are borrowed, returned values owned | 2.1 relies on no `parser` type (`engineio` never imports it); 2.3P and `adapter/codec` need the value forms and nothing else | stream encoder and decoder, placeholder validation (2.3P); descriptor binding (2.3S) |
@@ -665,7 +666,7 @@ here, `adaptertest` in 4b for every broker adapter) decodes a peer snapshot that
 `auth`, the three headers in mixed case, `x-api-key` and a `query` token, and asserts that
 the first two groups are gone and the other two are unchanged. `Data` is the slot
 of `socket.data`: nil, or valid JSON; binary values are not representable, and a producer
-that cannot encode it returns the entries it can with an error. `BroadcastFlags` is `{Local bool}`; volatile, compress and timeout are later
+that cannot encode it returns the entries it can with an error. `BroadcastFlags` is `{Local bool}`; 2.3F adds `Volatile`, and compress and timeout are later
 additive fields. The adapter-facing seam is `LocalSockets`, frozen at G2: `Deliver(ctx, sid,
 pkt)` queues a packet on one local socket (success counts in `LocalRecipients`) and
 `Snapshot(sid)` returns its `RemoteSocket`; a namespace hands it out through
@@ -690,10 +691,9 @@ owns its root test; 4b reproduces the broker cases.
 - *Names:* `""` is `/`, and a name without a leading slash gets one, as in `io.of()` of
   socket.io 4.8.4. Nothing else is changed: `//a` stays `//a`.
 - *Creation:* a namespace is created only by `Server.Namespace` and registered only when
-  the factory returned it. A CONNECT never creates one: a CONNECT to a namespace that is
-  not registered, including one being created, is rejected as unknown; dynamic
-  namespaces (mentioned in 2.4) have no owner stage yet, and the stage that adds them defines how a
-  CONNECT waits. One call decides in this order: (1) once shutdown has begun it returns
+  the factory returned it. A CONNECT never creates one, except through a rule of 2.3F
+  *Dynamic namespaces*, which defines how it waits: a CONNECT to a namespace that is
+  not registered, including one being created, is rejected as unknown. One call decides in this order: (1) once shutdown has begun it returns
   an error matching `ErrNamespaceClosed`, also for a registered namespace, and calls no
   factory; (2) a registered namespace is returned without calling the factory; (3) a
   creation in progress is waited for, and its namespace or error returned; (4) otherwise
@@ -917,7 +917,7 @@ nsp.OnRaw(func(ctx context.Context, s *socketio.Socket, e socketio.RawEvent) err
     says so.
   - *Packets by state.* What a packet does follows from the state of its namespace on the
     session. A namespace that is not registered is always free, and a CONNECT to it is
-    refused as unknown (2.2):
+    refused as unknown (2.2), except through a rule of 2.3F:
 
     | State of the namespace | CONNECT | DISCONNECT | EVENT, ACK |
     | --- | --- | --- | --- |
@@ -1321,7 +1321,8 @@ nsp.OnRaw(func(ctx context.Context, s *socketio.Socket, e socketio.RawEvent) err
     directs it to the error-first convention, which stays the default and the one every v2
     example uses.
 
-  Client side, 2.3C, in `client/`:
+  Client side, 2.3C, in `client/`. The rules are for a client with one namespace; 2.3F
+  *Several namespaces on one connection* adds others and says what changes with them:
 
   ```go
   func New(addr string, opts ...Option) (*Client, error)
@@ -1498,6 +1499,181 @@ nsp.OnRaw(func(ctx context.Context, s *socketio.Socket, e socketio.RawEvent) err
   returns at once and leaves no goroutine, and `Close` on a new client, on an ended one and
   called twice returns nil.
 - Example migration is owned by 2.5D after runtime and observability gates pass.
+
+### 2.3F V1 features required by M3
+
+Entry: 5L-B for the server stages F1 to F3, the client of 2.3C for F4. Exit: the acceptance
+below; M3 requires it, M3A does not. Four features of v1 that Node has too, as additions to
+the frozen contract:
+
+```go
+// Rooms of an ended socket.
+func (s *Socket) LastRooms() []Room
+
+// Volatile messages.
+func (s *Socket) Volatile() Endpoint
+func (b BroadcastOperator) Volatile() BroadcastOperator // sets the new field BroadcastFlags.Volatile
+type VolatileDeliverer interface { // implemented by the value of Namespace.LocalSockets
+    DeliverVolatile(ctx context.Context, sid SocketID, pkt parser.Packet) (queued bool, err error)
+}
+
+// Dynamic namespaces.
+type DynamicNamespace struct {
+    Pattern string // names the registration in metrics and in DynamicNamespaces; required, unique
+    Match   func(ctx context.Context, name string, h Handshake) bool
+    Setup   func(ctx context.Context, n *Namespace) error
+    Max     int           // children at a time; default 1000
+    Idle    time.Duration // a child without sockets is removed after it; default 1 min, negative: never
+}
+func (s *Server) NamespaceFunc(d DynamicNamespace) error
+func (s *Server) DynamicNamespaces(pattern string) []*Namespace
+func (n *Namespace) Pattern() string // of its rule, "" for an ordinary namespace
+
+// Several namespaces on one connection, in client/.
+func (c *Client) Socket(name string) *Socket
+func (c *Client) Volatile() socketio.Endpoint
+func (s *Socket) Name() string
+func (s *Socket) SetAuth(json.RawMessage)
+func (s *Socket) Connect(ctx context.Context) error
+func (s *Socket) Disconnect() error
+func (s *Socket) OnConnect(func(ctx context.Context, s *Socket) error)
+func (s *Socket) OnDisconnect(func(ctx context.Context, s *Socket, reason string))
+func (s *Socket) OnError(func(ctx context.Context, s *Socket, err error))
+func (s *Socket) Volatile() socketio.Endpoint
+```
+
+- **Rooms of an ended socket.** `LastRooms` returns a copy of the rooms the socket was in when
+  it ended, its ID room included, and nil before the end and for a socket that ended before
+  its middleware had passed. The server takes them in the step that removes the socket from
+  the adapter, so no `Join` or `Leave` falls between the two. It serves the `disconnecting`
+  event of v1 and Node: `OnDisconnect` calls `nsp.To(s.LastRooms()...)` to tell the rooms who
+  left. The result is empty for a socket that had left every room, its ID room too, and `To`
+  without rooms selects the whole namespace: the godoc and `docs/MIGRATION.md` show the check
+  of the length. The difference is that the socket is already out of them (*Adapter membership*): a
+  callback that runs while it is still a member would hold up its end on user code.
+- **Volatile messages.** A volatile message is dropped, for each recipient on its own, unless
+  the outbound queue of the session holds no group and writes none at that moment. It never
+  waits behind another message, so it never closes a session with `write buffer full`. The
+  reservation of a CONNECT task (2.3 *CONNECT tasks*) is not a group here; a volatile message
+  that does not fit beside the reservations or the byte budget is dropped too, and does not
+  close the queue. It is also dropped while the CONNECT ack of the socket is pending. Over polling one volatile
+  message can wait for the next poll, where Node drops it when no poll is open: the queue does
+  not know the state of the transport.
+  - A drop is not an error: `Emit` and `SendPacket` return nil. `RequestAck`, and so
+    `EmitWithAck`, returns at once an error matching the new `ErrVolatileDropped`, since no
+    answer can come. An ended socket, an encoding error and a message over a limit return
+    their usual errors.
+  - `LocalRecipients` does not count a dropped recipient, and `MessageQueued` is not called
+    for it, so `socketio.events.sent` counts only what was queued.
+  - An adapter that sees `BroadcastFlags.Volatile` calls `DeliverVolatile` in place of
+    `Deliver`. One that does not know the flag delivers the message as a normal one.
+- **Dynamic namespaces.** `NamespaceFunc` registers a rule for names the application has not
+  created. A registered namespace always wins; otherwise the rules are asked in the order of
+  registration, and the first whose `Match` returns true creates a *child*.
+  - *Registration.* `NamespaceFunc` returns an error for an empty or duplicate `Pattern`, a nil
+    `Match` and a negative `Max`, and one matching `ErrNamespaceClosed` after shutdown began. A
+    nil `Setup` registers nothing on a child.
+  - *Task.* With at least one rule, a CONNECT to an unregistered name is a CONNECT task (2.3
+    *CONNECT tasks*) with the same slots, bounds and states: `Match`, the creation, then the
+    middleware and `OnConnect` of the child. None of them runs on the reader, and
+    `ConnectTimeout` covers them all. The `*Socket` is created, and captures the callbacks,
+    once the child exists. Without a rule such a CONNECT is refused at once.
+  - *Trust.* `Match` gets the handshake with the `auth` of the CONNECT. It is not asked for a
+    child that exists, so it does not authorize a join: that is the work of the middleware
+    that `Setup` registers. A CONNECT that the middleware rejects leaves its child until
+    `Idle` ends, so one client can fill `Max` with names that `Match` accepts, and new names of
+    the rule are then refused for everyone. The godoc of `Match` and `Max` says both, and that
+    `Match` leaves out the namespace of the Admin UI, as a factory that registers callbacks on
+    every namespace does (ADMIN_UI.md, *Admission*).
+  - *Creation.* It follows 2.2 *Creation*, with `Setup` before the adapter factory. `Setup`
+    registers middleware, callbacks and handlers, under the rules of 2.2 *Registration in the
+    factory* and with the context of the factory. CONNECTs for one name share one creation. A
+    task that ends first leaves the creation running. A CONNECT that a rule matched joins a
+    creation of that name that the application started; the namespace is then an ordinary one
+    and `Max` does not apply.
+  - *Refusals.* No match and a reached `Max` answer `Invalid namespace`, as an unknown
+    namespace; an error of `Setup` or of the factory answers `internal error` and registers
+    nothing, so the next CONNECT tries again. The last three write the record
+    `socketio: unhandled error`; `OnError` has no socket to be called with.
+  - *Bound and removal.* `Max` counts children and creations in progress of its rule. A child
+    in use has a socket, a CONNECT task, a CONNECT that waits for a slot, or a socket whose
+    `OnDisconnect` has not returned. One that was not in use for `Idle` is unregistered, and
+    its adapter closed after its last `DelAll`. The decision and the arrival of a CONNECT for
+    that name exclude each other, so no CONNECT meets a child that is being removed: it
+    creates a new one. A `*Namespace` kept from a removed child returns errors matching
+    `ErrNamespaceClosed`. V1 never removes a child, and Node only with
+    `cleanupEmptyChildNamespaces`.
+  - *Observation and close.* The removal is a change of observed state: it happens under the
+    synchronization boundary of ADMIN_UI.md and is reported as the new kind
+    `ObserveNamespaceRemoved`, after the last observation of a socket of the child. An error of
+    its `Adapter.Close` is logged as `socketio: unhandled error` and never returned.
+    `Shutdown` and `Close` wait for a removal in progress as for the close of any other
+    adapter, and each adapter is closed once.
+  - *Access.* `DynamicNamespaces` lists the children of a rule on this server; a broadcast to
+    all of them, `io.of(/regex/).emit()` in Node, is a loop over it. `Server.Namespace` with
+    the name of a child, or of one being created, returns it and makes it permanent in the step
+    that finds it: `Idle` no longer applies, it no longer counts toward `Max` and
+    `DynamicNamespaces` still lists it. With another name it creates an ordinary namespace,
+    also when a rule matches. What the application gets thus lives until the shutdown,
+    whatever a client did first.
+  - *Metrics.* `SocketInfo`, `BroadcastInfo` and `AdapterMessage` gain `Pattern string`, empty
+    for an ordinary namespace; an adapter copies `Namespace.Pattern` into the last one.
+    `contrib/otel` uses it in place of the name in the `nsp` attribute of every metric (2.4);
+    spans and records keep the name. The error that `ConnectEnd` gets matches
+    `ErrUnknownNamespace` for every CONNECT that ended before a rule matched, whatever ended
+    it, and at a reached `Max`; the bridge counts these as `_unknown`. `WriteBufferFull` for such
+    a CONNECT has an empty `Namespace`. After a match `Pattern`
+    is set, also when `Setup` or the factory failed.
+- **Several namespaces on one connection.** `Client.Socket` returns the `*Socket` of a
+  namespace, the same one for the same name, and sends nothing. Names follow 2.2 *Names*.
+  `*Socket` implements `socketio.ClientRegistration`, so descriptors work on it. For the
+  namespace in the path of `addr` it is the socket behind the methods of `*Client`: both set
+  the same callbacks.
+  - *Connection.* All sockets share one Engine.IO session. A socket is *wanted* from its
+    `Connect` until `Disconnect`, a CONNECT_ERROR, an `OnConnect` error or a DISCONNECT of the
+    server. `Socket.Connect` follows the rules of `Client.Connect` in 2.3 *v1 continuity* for
+    its namespace: it dials when there is no session and joins a dial in progress.
+  - *End during a CONNECT.* `Disconnect` before the answer to the CONNECT ends the socket at
+    once and sends nothing: Node's server closes the session for a DISCONNECT of a pending
+    namespace. The end of the `ctx` or `WithTimeout` of a `Connect` that started the attempt of
+    its socket does the same, once no other `Connect` call of that socket waits. A `Connect`
+    that waits for the reconnection loop only stops waiting, as in 2.3 *Connect*, and its
+    socket stays wanted. A dial goes on while another socket is wanted, whichever call started
+    it, and stops with the last one. While other sockets keep the
+    session open, the client answers a CONNECT ack that still arrives with a DISCONNECT and
+    drops a CONNECT_ERROR, and a new `Connect` of that socket sends its CONNECT only after that.
+  - *End of one namespace.* It ends that socket only, with its queued emits and pending acks.
+    Where 2.3 says that the client closes, this holds when no other socket is wanted: the
+    session closes with the last one, as Node's manager does.
+  - *Loss of the session.* There is one reconnection loop, and its callbacks on `*Client` run
+    once per attempt. After it opened, every wanted namespace sends its CONNECT. A
+    failed first dial, `OnReconnectFailed` and a loss with `WithReconnection(false)` end every
+    socket; `Client.Close` ends them all,
+    with a DISCONNECT for each connected one.
+  - *Limits.* The outbound budget is that of the session; the handler queue, the pending acks
+    and the worker belong to one namespace, so a blocked handler holds up no other one.
+  - *Auth.* `WithAuth` applies to the namespace of `addr` only. `SetAuth` sets the payload of
+    the next CONNECT of its socket, reconnections included.
+  - *Volatile on the client* follows the rule of the server, and is dropped while the
+    namespace is not connected.
+
+One stage is one PR, under the rules and the common DoD of *Stages to the single server with
+Admin UI*, and records its differences from Node in `docs/V2_PROTOCOL.md`. F1, F2 and F3
+follow each other, because they change the same files, and may run beside 2.3C.
+
+| Stage | After | Content | Owned files | Budget |
+| --- | --- | --- | --- | --- |
+| F1 | 5L-B | `LastRooms` | `rooms.go`, `socket.go`, `observer.go`, `rooms_test.go` | 40/150 |
+| F2 | F1 | `Volatile` on sockets and broadcasts, `VolatileDeliverer`, the memory adapter | `outbound.go`, `socket.go`, `event.go` (the hooks of an emit on `Volatile()`), `namespace.go`, `local.go`, `adapter.go`, `errors.go`, new `volatile_test.go`, `internal/conformance/` | 180/500 |
+| F3 | F2 | `NamespaceFunc`, `DynamicNamespaces`, removal and its observation, `Pattern` in the hooks and in `contrib/otel` | new `dynamic.go` and `dynamic_test.go`, `server.go`, `namespace.go`, `connect.go`, `dispatch.go`, `session.go`, `socket.go`, `local.go`, `observer.go`, `options.go`, `contrib/otel/`, `contrib/admin/` (only a test that a removal leaves the views of the UI intact), `internal/conformance/`, `docs/OBSERVABILITY.md`, `docs/ADMIN_UI.md` | 500/1400 |
+| F4 | F2, 2.3C | `Client.Socket`, `Volatile` on the client | `client/` | 350/1000 |
+
+| Stage | Command of the DoD | Accepted when |
+| --- | --- | --- |
+| F1 | `go test -race -run '^TestLastRooms$' .` | in `OnDisconnect` it returns the rooms joined before the end for each disconnect reason that a peer or the application causes, while `Rooms` is empty; it is nil on a connected socket; a change of the returned slice is not seen by the next call; under concurrent `Join` and `Leave` it equals the rooms the adapter removed; a broadcast to it reaches the other members once and not the socket |
+| F2 | `go test -race -run '^TestVolatile$' .` and `make conformance` | on both transports: with a peer that stopped reading and a writer that is already blocked, 10 000 volatile emits leave the session open, with at most one of them queued at any moment, and a normal emit after them arrives once the peer reads; a full reservation by CONNECT tasks and a message above the free bytes give a drop and an open session; a volatile broadcast reaches the free recipients, skips the blocked one, and `LocalRecipients` and `MessageQueued` count the free ones only; `EmitWithAck` to a blocked socket returns `ErrVolatileDropped` at once and leaves no pending ack, and one that is answered with an error envelope gives it to `EmitEnd`; one emitted in `OnConnect` is dropped; a Node client that reads gets a volatile event and its ack; an adapter that ignores the flag delivers to all |
+| F3 | `go test -race -run '^TestDynamicNamespaces$' .`, `make contrib` and `make conformance` | two rules and an ordinary namespace resolve in the stated order; 16 concurrent CONNECTs of different sessions for one name run `Setup` once and all connect; a blocked `Match` and a blocked `Setup` leave heartbeat and the other namespaces working and end at `ConnectTimeout`; each refusal gives its message and record, and a CONNECT after a failed `Setup` succeeds; `Max` of 10 holds under 100 names that one session sends in turn, and a removed child frees its place; an idle child is removed, its adapter closed once and a new CONNECT gets a new child, also under a churn of connects and disconnects with `Idle` of 1 ms, where replaying the observations over a snapshot gives the final set of namespaces and `OnDisconnect` can always broadcast; a child that `Server.Namespace` returned outlives `Idle`; `Shutdown` during `Setup` and during a removal returns within its deadline; 100 children of one rule give one `nsp` value in the metrics, the adapter metrics included, and 100 names whose `Match` times out and 100 that no rule matches add only `_unknown`; a Node client connects to two children on one manager |
+| F4 | `go test -race -run '^(TestSockets\|TestClientVolatile)$' ./client/` and the Node cases of 2.3C | three namespaces connect over one handshake, against the Go server and a Node server; a CONNECT_ERROR, an `OnConnect` error, `Disconnect` and a server DISCONNECT of one leave the other two working; so do a `Disconnect` and a `ctx` that ends while a middleware of the server blocks, each followed by a `Connect` that succeeds; a `ctx` that ends during a dial that a second socket has joined does not fail the second, and one that ends during a reconnection leaves its socket wanted; the session closes with the last one; after a server restart all wanted ones reconnect in one loop, each with its own `auth`, and an ended one does not; a blocked handler of one delays no event of another; `Close` ends all and leaves no goroutine; `Socket` with the name of `addr` and the methods of `*Client` act on one namespace; a volatile emit while disconnected does not arrive later |
 
 ### 2.3M Opt-in MessagePack parser
 
@@ -1937,7 +2113,7 @@ Instruments (Prometheus names replace dots with `_` and add unit suffixes):
 `MessageQueued` has a TRACE log and is the sole source of sent-event counts;
 broadcasts do not add another count on top of per-recipient enqueues. `Emit`
 describes a fire-and-forget attempt, not delivery. Normalize raw/unregistered
-event names to `_unknown` and dynamic namespaces to their registered pattern
+event names to `_unknown` and dynamic namespaces to their registered pattern (2.3F)
 before creating metric attributes; raw names may remain in logs/spans. Session
 duration uses final transport; it does not represent duration per transport.
 
@@ -2017,7 +2193,9 @@ its anchors. Besides the two items above it covers:
 - mapping tables from each v1 declaration consumers use to its v2 form, with the 2.5M
   category of each: server construction and options, Engine.IO options and transports,
   namespace callbacks, `Conn` to `*Socket`, rooms and broadcast, acknowledgements, socket
-  data, the client;
+  data, the client, and the features of 2.3F: `OfFunc` to `NamespaceFunc`, whose
+  registrations move into `Setup`, and a `disconnecting` handler to `LastRooms` in
+  `OnDisconnect`;
 - the wire upgrade: Engine.IO 3 to 4, Socket.IO 4 to 5, JavaScript `socket.io-client`
   1.7/2.x to 4.x and its API changes, the explicit CONNECT to `/`, per-namespace socket
   IDs; no tool can make this change for the JavaScript side;
@@ -2051,7 +2229,8 @@ its anchors. Besides the two items above it covers:
   (a `struct{}` payload excepted); the Go client's `Connect` returning after the CONNECT
   ack, with a CONNECT_ERROR as its error, and its `WithCloseTimeout` bounded by the ping
   timeout;
-- the features not carried;
+- the features not carried, those that no v2 stage plans included: the event middleware
+  `Conn.Use`, the js/wasm transport of the client and `WithUpgrades(false)`;
 - the gradual migration, for an application that cannot update all its clients at once: a
   `socket.io-client` 1.x or 2.x cannot connect to v2, nor a 3.x or 4.x to v1. One process
   runs a v1 and a v2 server on the same path, and a handler sends each request with `EIO=4`
@@ -2153,7 +2332,7 @@ a `docs/MIGRATION.md` anchor. Categories:
   `Count`, `RoomLen` and `To` of 2.3 *v1 continuity*; `Conn.Namespace()` to the `Name()` of
   the namespace on which the enclosing callback or handler is registered (category C where
   there is none); `Context` and `SetContext` to `Data` and `SetData`; the client
-  constructor, options and callbacks; `Serve()` used as a statement or in a `go` statement,
+  constructor, options and callbacks, and `Socket(nsp)`; `Serve()` used as a statement or in a `go` statement,
   removed, since v2 has no `Serve` loop.
 - B, fix with a diagnostic for review: untyped `OnEvent` to
   `NewAckEvent[T, R](name).PlainAck().Handle`, and a handler without a result to
@@ -2174,7 +2353,8 @@ a `docs/MIGRATION.md` anchor. Categories:
   read as the result, `R` comes from the parameters of the callback `f` (`struct{}` for
   none, `Args2` for two), and `f`, unchanged, runs only for a reply, as in v1, the error
   being discarded; room and
-  namespace broadcasts to `EmitTo`; an adapter generated in the user package where a `Conn`
+  namespace broadcasts to `EmitTo`; an emit through `Volatile()` to the same emit on
+  `Volatile()` of the v2 socket, broadcast or client (2.3F); an adapter generated in the user package where a `Conn`
   flows into a user interface (below); the client's `Connect()` to `Connect(ctx)` with the
   `ctx` of the rule below, which now returns after the CONNECT ack; server
   `WithCloseTimeout` removed, because v2 bounds an application close by the session ping
@@ -2197,9 +2377,9 @@ a `docs/MIGRATION.md` anchor. Categories:
   `DisableCORS`; MIGRATION.md describes it for applications that write their own CORS
   headers in front of the server.
 - C, diagnostic only: option lists built at run time; handlers with more than two
-  arguments or an `interface{}` type switch; `OfFunc`, per-socket `Use`, `Volatile`,
-  `Compress`, `WithCookie` and `WithCookieEnabled(true)`, HTTP compression and
-  permessage-deflate options; the client's `OnPing`, `OnPong` and `Socket(nsp)` and the v1
+  arguments or an `interface{}` type switch; `OfFunc`, a `disconnecting` handler, per-socket
+  `Use`, `Compress`, `WithCookie` and `WithCookieEnabled(true)`, HTTP compression and
+  permessage-deflate options; the client's `OnPing` and `OnPong` and the v1
   typed `RegisterEvent`, `SendEvent` and `RequestAck`; `EIO=3` literals; the JavaScript
   client upgrade, reported once per package that imports a v1 package, at the first v1
   import of its first file in file-name order. Every v1 declaration the categories above do not
@@ -2264,7 +2444,7 @@ and `Namespace.To`/`Except`) may start before 2.3S; a T1 golden uses only declar
 already on `master` when it merges, so the `MaxPayload` rule and its golden wait for 2.1
 E2a. T2 (events, acks, the callbacks, the 2.3S accessors `RoomLen`, `Rooms`, `LeaveAll`,
 `Socket.To`, `Count` and `Data`, the client, `Serve` and `Close`, the generated adapter)
-starts once the 2.3S and 2.3C declarations it targets are on `master`; *Errors and
+starts once the 2.3S, 2.3C and 2.3F declarations it targets are on `master`; *Errors and
 contexts* applies from the stage that rewrites each call; T3 (category C and the corpus) runs in 2F with 2.5D. DoD: `analysistest` golden
 pairs for each analyzer, including the four CORS cases (no option without and with
 `CheckOrigin` on both transports, `WithCORS(false)` with and without a transport
@@ -2274,7 +2454,8 @@ a `go` statement and with a used result with and without an enclosing context, `
 `Conn.Namespace()` with and without a namespace, a registration call in a function with an
 error result and in one without, each `ctx` position, a namespace string used inside a
 handler closure, an emit with an ack callback on a socket and on the client, a client
-`OnEvent`, a broadcast `Emit` whose error is discarded, assigned and returned, the
+`OnEvent`, a client `Socket(nsp)`, a volatile emit on a socket, a broadcast and the client, a
+broadcast `Emit` whose error is discarded, assigned and returned, the
 generated adapter, as the golden of the file it is appended to, with and without a name
 collision, and a `googollee` import; a harness
 that builds every golden output against the v2 module of the same checkout in a temporary
@@ -2381,7 +2562,9 @@ single call cannot be required to hit.
 
 - **`adapters/redis`**: compatibility with the non-sharded
   [`@socket.io/redis-adapter@8.3.0` wire format](https://github.com/socketio/socket.io-redis-adapter/blob/8.3.0/lib/index.ts)
-  for stage 2.2 operations; cluster broadcast-with-ack is excluded. Channels:
+  for stage 2.2 operations; cluster broadcast-with-ack is excluded. `BroadcastFlags.Volatile`
+  is the `volatile` flag of the message in both directions, and a received one goes through
+  `VolatileDeliverer` (2.3F). Channels:
   `<prefix>#<nsp>#`, `<prefix>#<nsp>#<room>#`, `<prefix>-request#<nsp>#`,
   `<prefix>-response#<nsp>#` and targeted `<prefix>-response#<nsp>#<uid>#`.
   Broadcast messages are msgpack `[uid, packet, opts]` via `vmihailenco/msgpack/v5`
@@ -2474,7 +2657,8 @@ single call cannot be required to hit.
 - **`adapters/nats`**: subjects `<prefix>.<encoded-nsp>.broadcast` and
   `<prefix>.<encoded-nsp>.room.<encoded-room>`. Encode each arbitrary UTF-8 name as
   `b` plus unpadded base64url of its bytes (empty name becomes `b`); dots, wildcards
-  and whitespace never become subject syntax. Validate the configured prefix and
+  and whitespace never become subject syntax. A volatile broadcast carries its flag and is
+  delivered as in `adapters/redis` (2.3F). Validate the configured prefix and
   test empty, Unicode, dotted and wildcard-containing names. Broadcasts use the
   shared msgpack body. `Sockets`/`FetchSockets` use an explicit reply-inbox
   subscription for multiple responses, unique request IDs and a bounded deadline;
@@ -3136,7 +3320,7 @@ versions and the results.
 | Milestone | Content | Release |
 | --- | --- | --- |
 | M2 | G2, Engine.IO v4, memory adapter and Socket.IO codec integrated; consumer experiments absorbed into their packages | Reviewed `v2-next` snapshot |
-| M3 | Socket.IO runtime, client, observability, conformance, migration guide and tool | `v2.0.0`, `v2/contrib/otel/v2.0.0`; a `v2/cmd/socketio-migrate` tag (2.5M) |
+| M3 | Socket.IO runtime, client, the v1 features of 2.3F, observability, conformance, migration guide and tool | `v2.0.0`, `v2/contrib/otel/v2.0.0`; a `v2/cmd/socketio-migrate` tag (2.5M) |
 | M3A | Admin UI on a single server (5L); accepted before or after M3 | tagged after M3: `contrib/admin/v2.0.0`, which requires the first root tag with the additive core changes: `v2.0.0` when 5L merged before it, otherwise the next root minor |
 | M4 | Single-server chat | `v2.1.0` |
 | M5 | Broker adapters and cluster chat, including mixed Go/Node Redis | `v2.2.0`, then Redis/NATS module tags |

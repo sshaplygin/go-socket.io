@@ -171,7 +171,8 @@ count a restarted server twice until the page is reloaded.
 - The default is the host name. It survives a restart, so the restarted server keeps its
   entry. The UI merges each `server_stats` into that entry, and the array `namespaces` by
   index: a namespace that the restarted server no longer has stays in the dashboard until the
-  page is reloaded.
+  page is reloaded. The same holds after the removal of a dynamic namespace (ROADMAP 2.3F):
+  the last entries of the longer list stay.
 - Servers that would share it need an explicit `ServerID` each: two processes on one host,
   containers with the same host name, several `Server` values in one process. Within one
   process a second `Instrument` with the default ID returns an error until `Admin.Close` of
@@ -280,7 +281,8 @@ a command.
 - The module registers first and so owns the namespace: its middleware runs before any
   other, and a registration of `OnConnect` or `OnRaw` by the application fails as a
   duplicate, in the factory that the module wraps too. A factory of the application that registers
-  callbacks on every namespace leaves out the admin namespace.
+  callbacks on every namespace leaves out the admin namespace, and so does the `Match` of a
+  dynamic namespace (ROADMAP 2.3F): otherwise a client could create it before `Start`.
 
 ### Check
 
@@ -553,7 +555,8 @@ The **synchronization boundary** is one read-write lock of the server. Every cha
 observed state holds it for reading, from the change to the return of the observer callbacks;
 `Snapshot`, `Observe` and `stop` hold it for writing. The rules for the root:
 
-- Observed state is the set of namespaces, the set and state of sockets, room membership and
+- Observed state is the set of namespaces (ROADMAP 2.3F adds their removal, with the kind
+  `ObserveNamespaceRemoved`), the set and state of sockets, room membership and
   `SetData`. Each change happens under the boundary and, for one socket, also under its own
   lock, in the one function that ROADMAP 2.3 gives it (*Membership and data have one path*),
   so the changes of a socket are ordered. Emitting and dispatching do not take the boundary.

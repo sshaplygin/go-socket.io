@@ -111,12 +111,14 @@ experiments:
 	done
 
 # Vet, format, lint and race tests of every contrib module: each has its own go.mod, which
-# replaces the v2 module with this tree, so `./...` of the v2 module does not reach it.
+# replaces the v2 module with this tree, so `./...` of the v2 module does not reach it. The
+# tests also run without the race detector: contrib/admin recognizes its adapter factory by its
+# code address, which depends on what the compiler inlines.
 .PHONY: contrib
 contrib:
 	@set -e; for d in $(CONTRIB); do \
 		echo "==> $$d"; \
 		(cd $$d && go vet ./... && test -z "$$(gofmt -s -l . | tee /dev/stderr)" \
 			&& golangci-lint run --config "$(CURDIR)/.golangci.yml" ./... \
-			&& go test -race -count=1 ./...); \
+			&& go test -race -count=1 ./... && go test -count=1 ./...); \
 	done

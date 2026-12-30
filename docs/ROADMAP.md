@@ -2003,7 +2003,8 @@ add them), `docs/V2_PROTOCOL.md` update, `docs/OBSERVABILITY.md`,
 `contrib/otel/README.md`, tags `v2.0.0` and `v2/contrib/otel/v2.0.0` from the same commit, only
 after the owner's declaration and after `v1.5.0`, as specified in the
 [release policy](../CONTRIBUTING.md#releases). Verify that the module path and every
-`v2/_examples/*` module/import use `github.com/sshaplygin/go-socket.io/v2`, and that
+`v2/_examples/*` module/import use `github.com/sshaplygin/go-socket.io/v2`
+(`_examples/gradual-migration` requires v1 as well), and that
 the `v2/README.md` badge and links target v2 (the grep below and the Acceptance).
 Update the links in `engineio/README.md` and the import paths of `contrib/otel` and
 `adapters/*`. Task 2.5D migrates all non-Redis examples to
@@ -2059,8 +2060,11 @@ its anchors. Besides the two items above it covers:
   servers share no sockets, rooms, counts or socket data, so the application sends a
   broadcast through both and adds up their counts; one `Handle` or `OnEvent` serves the
   clients of one server only, so shared logic takes neither a v1 `Conn` nor a v2 `*Socket`;
-  the shutdown ends both; v2 has no counterpart of the v1 Redis adapter before M5. It also says how to see that no v1 client is left, with the v1 `Count`, and
-  what to delete then. `socketio-migrate` rewrites a package in place and does not produce
+  the shutdown ends both; v2 has no counterpart of the v1 Redis adapter before M5; with
+  several instances, session affinity cannot be keyed on the `io` cookie, which v2 does not
+  set; cross-origin browser clients need `CheckOrigin` on the v2 server before they move. It
+  also says how to see that no v1 client is left, with the v1 `Count`, and what to delete
+  then. `socketio-migrate` rewrites a package in place and does not produce
   this setup: the section shows how to keep the v1 code in a package of its own that the tool
   is not run on;
 - worked examples as before/after excerpts: `_examples/gin-gonic` and
@@ -2070,7 +2074,8 @@ its anchors. Besides the two items above it covers:
 
 The code of the gradual migration is `_examples/gradual-migration`, a module of its own that
 requires both v1 and v2, so neither library module requires the other. The `examples` CI job
-builds it and runs its `TestGradualMigration` under `-race`.
+installs Node and both pinned clients, builds the module and runs its `TestGradualMigration`
+under `-race`; the change classifier selects the job for a code change of either library module.
 
 The PR that creates `docs/MIGRATION.md` adds its row to the documentation table of
 `CLAUDE.md`.

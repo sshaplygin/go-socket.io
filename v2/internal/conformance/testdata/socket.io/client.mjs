@@ -5,6 +5,9 @@ import assert from "node:assert/strict";
 import { createInterface } from "node:readline";
 import { Manager } from "socket.io-client";
 
+// After its script the client waits until no event has arrived for so long.
+const QUIET_MS = 200;
+
 const [url, transports, script] = process.argv.slice(2);
 const names = transports.split(",");
 const manager = new Manager(url, {
@@ -14,6 +17,7 @@ const manager = new Manager(url, {
 });
 const sockets = new Set();
 let recording = true;
+let quiet; // the timer of QUIET_MS
 
 const print = (line) => process.stdout.write(JSON.stringify(line) + "\n");
 const next = (emitter, event) => new Promise((resolve) => emitter.once(event, resolve));
@@ -24,7 +28,10 @@ function socket(nsp, options) {
   const s = manager.socket(nsp, options);
   if (sockets.has(s)) return s;
   sockets.add(s);
-  const record = (event) => recording && print({ nsp, event });
+  const record = (event) => {
+    if (recording) print({ nsp, event });
+    quiet?.refresh();
+  };
   s.on("connect", () => record("connect"));
   s.on("disconnect", (reason) => record(`disconnect ${reason}`));
   // An active socket connects again by itself, an inactive one has given up.
@@ -75,10 +82,15 @@ await new AsyncFunction("socket", "manager", "next", "connected", "upgraded", "c
   socket, manager, next, connected, upgraded, call, assert,
 );
 
-// A client whose sockets have all given up has closed its connection itself. It is left
-// alone: another attempt would be recorded, and the process ends when nothing is left to do.
-if ([...sockets].some((s) => s.active)) {
-  await upgraded();
+// The client stays until the server has recorded what the case expects of it, and then until
+// nothing has arrived for QUIET_MS: a packet that the server should not have sent is recorded
+// if it is not later than that. A client whose sockets have all given up has closed its
+// connection itself, and the process ends when nothing is left to do.
+const active = () => [...sockets].some((s) => s.active);
+await call("wait for the expected events of the server");
+if (active()) await upgraded();
+await new Promise((resolve) => (quiet = setTimeout(resolve, QUIET_MS)));
+if (active()) {
   recording = false;
   manager._close();
 }

@@ -71,7 +71,8 @@ func TestNodeClientConnect(t *testing.T) {
 			server: map[string][]string{"/": {gone}, "/b": {`middleware {"token":"bad"}`, `middleware {"token":"good"}; ` + gone}},
 		},
 		{
-			// Nothing closes a client that has given up, so another attempt would be recorded.
+			// The client gives up and closes its connection, which has to upgrade before. Another
+			// attempt would be recorded.
 			name: "rejection",
 			setup: func(s *goServer) {
 				s.use(s.onConnect("/", nil), func(context.Context, *socketio.Socket, json.RawMessage) error {
@@ -154,7 +155,7 @@ func TestNodeClientConnect(t *testing.T) {
 			server: map[string][]string{"/": {gone}, "/b": {"connect; replaced; disconnect client namespace disconnect", gone}},
 		},
 		{
-			// The session goes on for the other namespace until the client leaves it.
+			// The session goes on for the other namespace.
 			name: "Disconnect in OnConnect",
 			setup: func(s *goServer) {
 				s.onConnect("/", nil)
@@ -166,17 +167,12 @@ func TestNodeClientConnect(t *testing.T) {
 				track("/", "/b");
 				io.of("/b").on("connection", (socket) => { socket.emit("bye"); socket.disconnect(); });`,
 			script: `
-				await upgraded();
-				const root = socket("/");
-				await Promise.all([connected(root), next(socket("/b"), "disconnect")]);
-				root.disconnect();`,
-			client: map[string]string{
-				"/":  "connect; disconnect io client disconnect",
-				"/b": `connect; event \["bye"\]; disconnect io server disconnect`,
-			},
-			server: map[string][]string{"/": {"connect; disconnect client namespace disconnect"}, "/b": {"connect; disconnect server namespace disconnect"}},
+				await Promise.all([connected(socket("/")), next(socket("/b"), "disconnect")]);`,
+			client: map[string]string{"/": accepted, "/b": `connect; event \["bye"\]; disconnect io server disconnect`},
+			server: map[string][]string{"/": {gone}, "/b": {"connect; disconnect server namespace disconnect"}},
 		},
 		{
+			// The client gives up as after a rejection.
 			name: "Disconnect in a middleware",
 			setup: func(s *goServer) {
 				s.use(s.onConnect("/", nil), func(_ context.Context, socket *socketio.Socket, _ json.RawMessage) error {

@@ -35,6 +35,9 @@ const (
 	// memory before the limit of the case. stderrKept is the end of its stderr that is kept.
 	outputLimit = 1 << 20
 	stderrKept  = 8 << 10
+
+	// settled is the step that client.mjs calls after its script.
+	settled = "wait for the expected events of the server"
 )
 
 var errLimit = fmt.Errorf("stopped after %v", caseLimit)
@@ -158,7 +161,11 @@ func (c nodeCase) run(t *testing.T, transport, list string, srv *server) {
 	client := newJournal()
 	// freeze keeps the events of the end that a failure causes out of the message.
 	freeze := func() { client.freeze(); srv.events.freeze() }
-	err := runClient(ctx, client, freeze, srv.steps, srv.url, list, c.script)
+	steps := map[string]step{settled: func(ctx context.Context) error {
+		return srv.events.wait(ctx, func(got map[string][]string) bool { return diff(got, c.server, sameOpenSockets) == "" })
+	}}
+	maps.Copy(steps, srv.steps)
+	err := runClient(ctx, client, freeze, steps, srv.url, list, c.script)
 	if err != nil {
 		t.Errorf("client: %v", err)
 	} else if err = srv.events.wait(ctx, func(got map[string][]string) bool { return diff(got, c.server, sameSockets) == "" }); err != nil {
@@ -199,6 +206,20 @@ func diff[W any](got map[string][]string, want map[string]W, same func(got []str
 // sameSockets compares the sockets of a namespace in any order.
 func sameSockets(got, want []string) bool {
 	return slices.Equal(slices.Sorted(slices.Values(got)), slices.Sorted(slices.Values(want)))
+}
+
+// sameOpenSockets is sameSockets for a client that has not left yet: a socket that ends with
+// "transport close" may still be open.
+func sameOpenSockets(got, want []string) bool {
+	open := func(sockets []string) (events []string) {
+		for _, s := range sockets {
+			if s = strings.TrimSuffix(strings.TrimSuffix(s, "disconnect transport close"), "; "); s != "" {
+				events = append(events, s)
+			}
+		}
+		return events
+	}
+	return sameSockets(open(got), open(want))
 }
 
 // message is one line of client.mjs or server.mjs: an event, a call of a step or a port.

@@ -388,6 +388,7 @@ func TestJoinInMiddleware(t *testing.T) {
 		f := start(t, Options{})
 		n := f.namespace("/")
 		var reject error
+		leave := false
 		inRoom := func(when string, want int) {
 			t.Helper()
 			result, err := news.EmitTo(bg, n.To("early", "later"), when)
@@ -401,7 +402,12 @@ func TestJoinInMiddleware(t *testing.T) {
 				return errors.Join(s.Join("early", "left"), s.Join("later"), s.Leave("left", "never", s.ID()))
 			},
 			second.middleware,
-			func(context.Context, *Socket, json.RawMessage) error { return reject },
+			func(_ context.Context, s *Socket, _ json.RawMessage) error {
+				if leave {
+					return s.Disconnect()
+				}
+				return reject
+			},
 		)
 		onConnect := newHold(t)
 		f.onConnect(n, func(ctx context.Context, s *Socket) error { sockets <- s; return onConnect.run(ctx, s) })
@@ -439,6 +445,15 @@ func TestJoinInMiddleware(t *testing.T) {
 		inRoom("after the rejection", 0)
 		require.Empty(t, n.adapter.(*memoryAdapter).rooms)
 		require.Nil(t, s.early)
+
+		// Forgotten when a later middleware calls Disconnect.
+		leave = true
+		p.send("0")
+		s = second.next()
+		second.let(nil)
+		receive(t, s.Context().Done())
+		inRoom("after Disconnect", 0)
+		require.Empty(t, n.adapter.(*memoryAdapter).rooms)
 	})
 }
 

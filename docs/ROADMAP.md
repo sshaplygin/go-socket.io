@@ -1606,9 +1606,9 @@ func (s *Socket) Volatile() socketio.Endpoint
   - *Observation and close.* The removal is a change of observed state: it happens under the
     synchronization boundary of ADMIN_UI.md and is reported as the new kind
     `ObserveNamespaceRemoved`, after the last observation of a socket of the child. An error of
-    its `Adapter.Close` is logged as `socketio: unhandled error` and not kept for `Shutdown`.
-    `Shutdown` and `Close` treat a removal in progress as the close of any other adapter, and
-    each adapter is closed once.
+    its `Adapter.Close` is logged as `socketio: unhandled error` and never returned.
+    `Shutdown` and `Close` wait for a removal in progress as for the close of any other
+    adapter, and each adapter is closed once.
   - *Access.* `DynamicNamespaces` lists the children of a rule on this server; a broadcast to
     all of them, `io.of(/regex/).emit()` in Node, is a loop over it. `Server.Namespace` with
     the name of a child, or of one being created, returns it and makes it permanent in the step
@@ -1621,7 +1621,8 @@ func (s *Socket) Volatile() socketio.Endpoint
     `contrib/otel` uses it in place of the name in the `nsp` attribute of every metric (2.4);
     spans and records keep the name. The error that `ConnectEnd` gets matches
     `ErrUnknownNamespace` for every CONNECT that ended before a rule matched, whatever ended
-    it, and at a reached `Max`; the bridge counts these as `_unknown`. After a match `Pattern`
+    it, and at a reached `Max`; the bridge counts these as `_unknown`. `WriteBufferFull` for such
+    a CONNECT has an empty `Namespace`. After a match `Pattern`
     is set, also when `Setup` or the factory failed.
 - **Several namespaces on one connection.** `Client.Socket` returns the `*Socket` of a
   namespace, the same one for the same name, and sends nothing. Names follow 2.2 *Names*.
@@ -1632,9 +1633,13 @@ func (s *Socket) Volatile() socketio.Endpoint
     `Connect` until `Disconnect`, a CONNECT_ERROR, an `OnConnect` error or a DISCONNECT of the
     server. `Socket.Connect` follows the rules of `Client.Connect` in 2.3 *v1 continuity* for
     its namespace: it dials when there is no session and joins a dial in progress.
-  - *End during a CONNECT.* `Disconnect`, or the end of the `ctx` or `WithTimeout` of `Connect`,
-    before the answer to the CONNECT ends the socket at once and sends nothing: Node's server
-    closes the session for a DISCONNECT of a pending namespace. While other sockets keep the
+  - *End during a CONNECT.* `Disconnect` before the answer to the CONNECT ends the socket at
+    once and sends nothing: Node's server closes the session for a DISCONNECT of a pending
+    namespace. The end of the `ctx` or `WithTimeout` of a `Connect` that started the attempt of
+    its socket does the same, once no other `Connect` call of that socket waits. A `Connect`
+    that waits for the reconnection loop only stops waiting, as in 2.3 *Connect*, and its
+    socket stays wanted. A dial goes on while another socket is wanted, whichever call started
+    it, and stops with the last one. While other sockets keep the
     session open, the client answers a CONNECT ack that still arrives with a DISCONNECT and
     drops a CONNECT_ERROR, and a new `Connect` of that socket sends its CONNECT only after that.
   - *End of one namespace.* It ends that socket only, with its queued emits and pending acks.
@@ -1643,8 +1648,8 @@ func (s *Socket) Volatile() socketio.Endpoint
   - *Loss of the session.* There is one reconnection loop, and its callbacks on `*Client` run
     once per attempt. After it opened, every wanted namespace sends its CONNECT. A
     failed first dial, `OnReconnectFailed` and a loss with `WithReconnection(false)` end every
-    socket; `Client.Close` ends them all
-    with one DISCONNECT each.
+    socket; `Client.Close` ends them all,
+    with a DISCONNECT for each connected one.
   - *Limits.* The outbound budget is that of the session; the handler queue, the pending acks
     and the worker belong to one namespace, so a blocked handler holds up no other one.
   - *Auth.* `WithAuth` applies to the namespace of `addr` only. `SetAuth` sets the payload of
@@ -1660,7 +1665,7 @@ follow each other, because they change the same files, and may run beside 2.3C.
 | --- | --- | --- | --- | --- |
 | F1 | 5L-B | `LastRooms` | `rooms.go`, `socket.go`, `observer.go`, `rooms_test.go` | 40/150 |
 | F2 | F1 | `Volatile` on sockets and broadcasts, `VolatileDeliverer`, the memory adapter | `outbound.go`, `socket.go`, `event.go` (the hooks of an emit on `Volatile()`), `namespace.go`, `local.go`, `adapter.go`, `errors.go`, new `volatile_test.go`, `internal/conformance/` | 180/500 |
-| F3 | F2 | `NamespaceFunc`, `DynamicNamespaces`, removal and its observation, `Pattern` in the hooks and in `contrib/otel` | new `dynamic.go` and `dynamic_test.go`, `server.go`, `namespace.go`, `connect.go`, `session.go`, `socket.go`, `local.go`, `observer.go`, `options.go`, `contrib/otel/`, `contrib/admin/` (the new observation), `internal/conformance/`, `docs/OBSERVABILITY.md`, `docs/ADMIN_UI.md` | 500/1400 |
+| F3 | F2 | `NamespaceFunc`, `DynamicNamespaces`, removal and its observation, `Pattern` in the hooks and in `contrib/otel` | new `dynamic.go` and `dynamic_test.go`, `server.go`, `namespace.go`, `connect.go`, `dispatch.go`, `session.go`, `socket.go`, `local.go`, `observer.go`, `options.go`, `contrib/otel/`, `contrib/admin/` (only a test that a removal leaves the views of the UI intact), `internal/conformance/`, `docs/OBSERVABILITY.md`, `docs/ADMIN_UI.md` | 500/1400 |
 | F4 | F2, 2.3C | `Client.Socket`, `Volatile` on the client | `client/` | 350/1000 |
 
 | Stage | Command of the DoD | Accepted when |
@@ -1668,7 +1673,7 @@ follow each other, because they change the same files, and may run beside 2.3C.
 | F1 | `go test -race -run '^TestLastRooms$' .` | in `OnDisconnect` it returns the rooms joined before the end for each disconnect reason that a peer or the application causes, while `Rooms` is empty; it is nil on a connected socket; a change of the returned slice is not seen by the next call; under concurrent `Join` and `Leave` it equals the rooms the adapter removed; a broadcast to it reaches the other members once and not the socket |
 | F2 | `go test -race -run '^TestVolatile$' .` and `make conformance` | on both transports: with a peer that stopped reading and a writer that is already blocked, 10 000 volatile emits leave the session open, with at most one of them queued at any moment, and a normal emit after them arrives once the peer reads; a full reservation by CONNECT tasks and a message above the free bytes give a drop and an open session; a volatile broadcast reaches the free recipients, skips the blocked one, and `LocalRecipients` and `MessageQueued` count the free ones only; `EmitWithAck` to a blocked socket returns `ErrVolatileDropped` at once and leaves no pending ack, and one that is answered with an error envelope gives it to `EmitEnd`; one emitted in `OnConnect` is dropped; a Node client that reads gets a volatile event and its ack; an adapter that ignores the flag delivers to all |
 | F3 | `go test -race -run '^TestDynamicNamespaces$' .`, `make contrib` and `make conformance` | two rules and an ordinary namespace resolve in the stated order; 16 concurrent CONNECTs of different sessions for one name run `Setup` once and all connect; a blocked `Match` and a blocked `Setup` leave heartbeat and the other namespaces working and end at `ConnectTimeout`; each refusal gives its message and record, and a CONNECT after a failed `Setup` succeeds; `Max` of 10 holds under 100 names that one session sends in turn, and a removed child frees its place; an idle child is removed, its adapter closed once and a new CONNECT gets a new child, also under a churn of connects and disconnects with `Idle` of 1 ms, where replaying the observations over a snapshot gives the final set of namespaces and `OnDisconnect` can always broadcast; a child that `Server.Namespace` returned outlives `Idle`; `Shutdown` during `Setup` and during a removal returns within its deadline; 100 children of one rule give one `nsp` value in the metrics, the adapter metrics included, and 100 names whose `Match` times out and 100 that no rule matches add only `_unknown`; a Node client connects to two children on one manager |
-| F4 | `go test -race -run '^(TestSockets\|TestClientVolatile)$' ./client/` and the Node cases of 2.3C | three namespaces connect over one handshake, against the Go server and a Node server; a CONNECT_ERROR, an `OnConnect` error, `Disconnect` and a server DISCONNECT of one leave the other two working; so do a `Disconnect` and a `ctx` that ends while a middleware of the server blocks, each followed by a `Connect` that succeeds; the session closes with the last one; after a server restart all wanted ones reconnect in one loop, each with its own `auth`, and an ended one does not; a blocked handler of one delays no event of another; `Close` ends all and leaves no goroutine; `Socket` with the name of `addr` and the methods of `*Client` act on one namespace; a volatile emit while disconnected does not arrive later |
+| F4 | `go test -race -run '^(TestSockets\|TestClientVolatile)$' ./client/` and the Node cases of 2.3C | three namespaces connect over one handshake, against the Go server and a Node server; a CONNECT_ERROR, an `OnConnect` error, `Disconnect` and a server DISCONNECT of one leave the other two working; so do a `Disconnect` and a `ctx` that ends while a middleware of the server blocks, each followed by a `Connect` that succeeds; a `ctx` that ends during a dial that a second socket has joined does not fail the second, and one that ends during a reconnection leaves its socket wanted; the session closes with the last one; after a server restart all wanted ones reconnect in one loop, each with its own `auth`, and an ended one does not; a blocked handler of one delays no event of another; `Close` ends all and leaves no goroutine; `Socket` with the name of `addr` and the methods of `*Client` act on one namespace; a volatile emit while disconnected does not arrive later |
 
 ### 2.3M Opt-in MessagePack parser
 

@@ -599,6 +599,42 @@ func TestPausedPollsWaitForTheHook(t *testing.T) {
 	require.Eventually(t, func() bool { return len(packets(log.find("PacketWrite"))) == 1+polls }, 5*time.Second, time.Millisecond)
 }
 
+// TestPauseWaitsForNoHook: a PacketWrite that has the NOOP with which the connection answers a poll does
+// not hold an upgrade, which waits for no other goroutine's calls. The poll ends with the hook.
+func TestPauseWaitsForNoHook(t *testing.T) {
+	var log hookLog
+	entered, release := make(chan struct{}), make(chan struct{})
+	var once sync.Once
+	h := log.hooks()
+	h.PacketWrite = func(_ context.Context, _ engineio.SessionInfo, p engineio.PacketInfo) {
+		if p.Type == packet.NOOP {
+			once.Do(func() { close(entered); <-release })
+		}
+	}
+	f := newGuardFixture(t, &engineio.Options{Hooks: h, PingInterval: time.Hour, UpgradeTimeout: time.Hour})
+	released := sync.OnceFunc(func() { close(release) })
+	defer released()
+	conn := f.openPolling(t)
+	ctx, cancel := context.WithDeadline(t.Context(), time.Now()) // the connection answers the poll itself
+	defer cancel()
+	served := make(chan string, 1)
+	go func() {
+		w := httptest.NewRecorder()
+		f.srv.ServeHTTP(w, httptest.NewRequest(http.MethodGet, "/?EIO=4&transport=polling&sid="+conn.ID(), nil).WithContext(ctx))
+		served <- w.Body.String()
+	}()
+	receive(t, entered, "the hook")
+
+	ws, err := f.dial(t, conn.ID(), nil)
+	require.NoError(t, err)
+	sendProbe(t, ws)
+	writePacket(t, ws, packet.UPGRADE, "")
+	require.Equal(t, "ok", log.wait(t, "UpgradeEnd", 1)[0].result)
+	require.Empty(t, served, "the poll has not waited for the hook")
+	released()
+	require.Equal(t, "6", receive(t, served, "the answer of the poll"))
+}
+
 // TestUpgradeWaitsForOpen: an upgrade request that waits for the opening of its session is refused as
 // one of an unknown session, without an UpgradeStart, when the session does not open or has been
 // closed by its SessionOpen hook.

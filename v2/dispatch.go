@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"log/slog"
 	"sync"
 	"sync/atomic"
 
@@ -102,11 +103,10 @@ func (s *Socket) next() (task, parser.Packet) {
 // no goroutine and no queue.
 //
 // Code of the application can end the goroutine with runtime.Goexit wherever it runs: in a
-// handler, in OnDisconnect, and in the Error method or the log handler that conclude calls.
-// Another goroutine then goes on. It first concludes exited, the event whose handler has done
-// that; a conclusion is not repeated.
-func (s *Socket) work(exited *call) {
-	var current *call // whose handler runs
+// handler, in OnDisconnect, and in OnError, the Error method or the log handler that conclude
+// calls. Another goroutine then goes on, first with what is left to do for current, the event
+// that was handled.
+func (s *Socket) work(current *call) {
 	rested := false
 	defer func() {
 		if rested {
@@ -118,8 +118,9 @@ func (s *Socket) work(exited *call) {
 		}
 		go s.work(current) // after runtime.Goexit
 	}()
-	if exited != nil {
-		s.conclude(exited, outcome{failure: handlerFailed, err: errCallbackExited})
+	if current != nil {
+		s.conclude(current)
+		current = nil
 	}
 	for {
 		todo, p := s.next()
@@ -127,9 +128,9 @@ func (s *Socket) work(exited *call) {
 		case runEvent:
 			c, args := s.newCall(p)
 			current = c
-			o := s.dispatch(c, args)
+			c.outcome = s.dispatch(c, args)
+			s.conclude(c)
 			current = nil
-			s.conclude(c, o)
 		case runDisconnect:
 			s.calls.onDisconnect(context.WithoutCancel(s.ctx), s, s.reason)
 		default:
@@ -139,17 +140,29 @@ func (s *Socket) work(exited *call) {
 	}
 }
 
-// call is an event whose handler runs. It does not hold the arguments: they can take many
-// times the bytes of the packet, and a typed handler needs them no longer once they are
+// call is an event whose handler runs or has run. It does not hold the arguments: they can take
+// many times the bytes of the packet, and a typed handler needs them no longer once they are
 // decoded.
 type call struct {
-	name string
-	ack  *responder // nil when the client asked for no acknowledgement
+	name    string
+	ack     *responder // nil when the client asked for no acknowledgement
+	outcome outcome    // that of runtime.Goexit until the handler has returned
+	step    step       // of conclude: the last one that has started
 }
+
+// step is one of the steps that follow a handler.
+type step int
+
+const (
+	running step = iota
+	answering
+	reporting // to OnError
+	logging
+)
 
 func (s *Socket) newCall(p parser.Packet) (*call, parser.Arguments) {
 	name, args, _ := parser.EventArguments(p) // no error: the assembler has accepted p
-	c := &call{name: name}
+	c := &call{name: name, outcome: outcome{failure: handlerFailed, err: errCallbackExited}}
 	if p.ID != nil {
 		c.ack = &responder{s: s, id: *p.ID}
 	}
@@ -162,7 +175,7 @@ type handler func(ctx context.Context, s *Socket, args parser.Arguments, acked b
 
 // outcome is what an event gave.
 type outcome struct {
-	reply   *parser.Arguments // of a success, for a client that asked; nil for none
+	reply   *parser.Arguments // for a client that asked: the results, or the AckError of a failure; nil for none
 	failure failure
 	err     error // of the failure
 }
@@ -202,38 +215,80 @@ func (s *Socket) dispatch(c *call, args parser.Arguments) outcome {
 			e.Ack = c.ack
 		}
 		if err := raw(s.ctx, s, e); err != nil {
-			return outcome{failure: handlerFailed, err: err}
+			return failed(err)
 		}
 		return outcome{}
 	}
 	return outcome{failure: unknownEvent, err: fmt.Errorf("socketio: no handler for the event %q", clip(c.name, loggedName))}
 }
 
-// conclude answers c, when the client asked and OnRaw has not answered, and then logs a
-// failure. OnError (S2) gets it here.
-func (s *Socket) conclude(c *call, o outcome) {
-	if c.ack != nil && o.reply != nil {
-		g, err := c.ack.encode(*o.reply)
-		if err == nil {
-			_ = c.ack.send(g) // only the end of the socket hinders it
-		} else {
-			o = unencoded(c.name, err)
+// conclude does what follows the handler of c: it answers, and gives a failure to OnError and
+// to the log. A step has started before code of the application runs in it, so when that ends
+// the goroutine, the next call of conclude goes on behind it: no step is repeated or left out.
+func (s *Socket) conclude(c *call) {
+	for c.step < logging {
+		c.step++
+		switch c.step {
+		case answering:
+			s.answer(c)
+		case reporting:
+			if c.outcome.failure != succeeded && s.calls.onError != nil {
+				s.calls.onError(s.ctx, s, c.outcome.err)
+			}
+		case logging:
+			s.logFailure(c)
 		}
 	}
+}
+
+// answer answers c, when the client asked and OnRaw has not answered. Only the end of the
+// socket hinders it.
+func (s *Socket) answer(c *call) {
+	reply := c.outcome.reply
+	c.outcome.reply = nil // it can be large, and OnError can take its time
+	if c.ack == nil {
+		return
+	}
+	if reply != nil {
+		g, err := c.ack.encode(*reply)
+		if err == nil {
+			_ = c.ack.send(g)
+			return
+		}
+		if c.outcome.failure == succeeded {
+			c.outcome = unencoded(c.name, err)
+		} // else the AckError is over a limit
+	}
+	if c.outcome.failure == succeeded {
+		return
+	}
+	if g, err := c.ack.encode(c.outcome.failure.reply()); err == nil {
+		_ = c.ack.send(g)
+	}
+}
+
+// logFailure logs the failure of c, at DEBUG when OnError has got it.
+func (s *Socket) logFailure(c *call) {
+	o := c.outcome
 	if o.failure == succeeded {
 		return
 	}
-	if c.ack != nil {
-		if g, err := c.ack.encode(o.failure.reply()); err == nil {
-			_ = c.ack.send(g)
-		}
+	level := slog.LevelWarn
+	if s.calls.onError != nil {
+		level = slog.LevelDebug
+	}
+	var text any = o.err
+	var private *payloadError // also in the error of a handler that returns that of its EmitWithAck
+	if errors.As(o.err, &private) {
+		text = private.logged()
 	}
 	args := []any{"sid", s.ses.conn.ID(), "nsp", clip(s.nsp.name, loggedName)}
+	message := "socketio: unhandled error"
 	if o.failure == handlerFailed {
-		s.nsp.srv.log.Warn("socketio: handler error", append(args, "event", clip(c.name, loggedName), "err", o.err)...)
-		return
+		message = "socketio: handler error"
+		args = append(args, "event", clip(c.name, loggedName))
 	}
-	s.nsp.srv.log.Warn("socketio: unhandled error", append(args, "err", o.err)...)
+	s.nsp.srv.log.Log(context.Background(), level, message, append(args, "err", text)...)
 }
 
 var errAnswered = errors.New("socketio: the event has been acknowledged")

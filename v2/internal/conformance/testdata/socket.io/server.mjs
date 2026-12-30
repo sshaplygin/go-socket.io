@@ -8,14 +8,14 @@ const print = (line) => process.stdout.write(JSON.stringify(line) + "\n");
 const http = createServer();
 const io = new Server(http);
 
-// use registers a middleware, which rejects with the message it returns. Node gives {} to the
-// middleware of a client that sent no credentials, where Go gives nil.
+// use registers a middleware, which rejects with the message or the Error it returns. Node gives
+// {} to the middleware of a client that sent no credentials, where Go gives nil.
 function use(name, middleware) {
   io.of(name).use(async (socket, next) => {
     const { auth } = socket.handshake;
     print({ nsp: name, socket: socket.id, event: ["middleware", ...(Object.keys(auth).length ? [JSON.stringify(auth)] : [])].join(" ") });
-    const message = await middleware(auth);
-    next(message ? new Error(message) : undefined);
+    const rejection = await middleware(auth);
+    next(typeof rejection === "string" && rejection ? new Error(rejection) : rejection || undefined);
   });
 }
 

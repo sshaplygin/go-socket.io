@@ -328,7 +328,7 @@ Deliberate differences from the Node.js parser:
 
 ## Implemented in `v2/`: Socket.IO sessions of the server
 
-The `v2/` root package, stages S1a, SC, S1b and S4 of 2.3S. A session carries the packets of all namespaces of
+The `v2/` root package, stages S1a, SC, S1b, S2 and S4 of 2.3S. A session carries the packets of all namespaces of
 one client. Compared with `socket.io` 4.8.4 on `engine.io` 6.6.13, with `socket.io-client`
 4.8.4 over websocket, over polling and with the upgrade. The cases of
 [`v2/internal/conformance`](../v2/internal/conformance/testdata/socket.io/README.md) run that
@@ -339,7 +339,9 @@ client against this server in CI, and against `socket.io` where both servers beh
   accepted it. The middleware gets its payload, `auth` in Node. A CONNECT
   to another name is answered with CONNECT_ERROR `{"message":"Invalid namespace"}`, as by
   Node.
-- An error of a middleware is answered with CONNECT_ERROR `{"message":"<text of the error>"}`.
+- An error of a middleware or of `OnConnect` is answered with CONNECT_ERROR
+  `{"message":"<text of the error>"}`, and one that is a `ConnectError` also with its `data`,
+  which the client reads as `err.data`, as that of an `Error` in Node.
   A CONNECT that the client sends when it reads the answer is accepted.
 - `Socket.Disconnect` in `OnConnect` gives the client the CONNECT ack, the events sent before
   and then the DISCONNECT, as `disconnect()` in the `connection` handler of Node does.
@@ -351,9 +353,10 @@ client against this server in CI, and against `socket.io` where both servers beh
   packet that arrives, a CONNECT included, is dropped without an answer.
 - The messages queued when the client polls go out in one response, as from Node.
 - The acknowledgements that descriptors send and expect are error-first: `[null, ...results]`
-  or `[{"code":"...","message":"..."}]`. A callback of the client gets `(err, result)`, with
-  `timeout()` `(timeoutError, err, result)`. `Namespace.OnRaw` and `Socket.RequestAck` leave the
-  arguments to the application. An event that is an `Args2` has two arguments, a `struct{}`
+  or `[{"code":"...","message":"..."}]`. Those of a descriptor from `PlainAck` have the results
+  alone, `[...results]`, and the same failure. What a call of `socket.io-client` gives for each
+  is in *Acknowledgements for a Node client*, below. `Namespace.OnRaw` and `Socket.RequestAck`
+  leave the arguments to the application. An event that is an `Args2` has two arguments, a `struct{}`
   none, and every other type one.
 - Acknowledgement IDs start at 0 and are counted in each namespace for all its clients. An
   answer that a client sends late, also over a new connection, completes no other request. That
@@ -385,7 +388,8 @@ Differences from the Node server:
   then closes the connection without the rest. In a middleware and in `OnConnect` it takes effect
   when that has returned: the client gets what `Socket.Disconnect` gives there, and then the
   other namespaces and the connection end.
-- The message of a CONNECT_ERROR is cut to 1 KiB of UTF-8, and it carries no `data`.
+- The message of a CONNECT_ERROR is cut to 1 KiB of UTF-8. Its `data` is left out when the
+  whole JSON passes 8 KiB or `Engine.MaxPayload`. Node has no limit.
 - The callbacks of a CONNECT have `Options.ConnectTimeout` (10 s), after which the client gets
   a CONNECT_ERROR `context deadline exceeded` and does not try again by itself; the other
   namespaces of the client go on. Node has no limit for a middleware, but closes a session
@@ -463,7 +467,8 @@ Differences from the Node server:
 - An event without a handler is acknowledged with `unknown_event` when the namespace has no
   `OnRaw`, one whose payload does not decode with `invalid_payload`, and one whose handler
   failed with `internal_error`; the text of the error stays on the server. A handler without a
-  result acknowledges with `[null]` when it has returned. In Node an acknowledgement is sent
+  result acknowledges with `[null]`, or `[]` after `PlainAck`, when it has returned. An
+  `AckError` of the handler chooses the code and the message. In Node an acknowledgement is sent
   only when the handler calls the callback.
 - The outbound queue is limited: `Options.OutboundQueueGroups` (1024 messages) and
   `OutboundQueueBytes` (8 MiB, attachments included), counted until a message is written. A
@@ -506,6 +511,26 @@ Differences from the Node server:
   CONNECT_ERROR.
   For a message over `maxHttpBufferSize` it gives `transport error`, and none for a session
   without a socket.
+
+### Acknowledgements for a Node client
+
+What `socket.io-client` 4.8.4 gives for the acknowledgements of the server. `failure` is
+`{code, message}`. The same holds for a Node server that answers with the same arguments.
+
+| Call | Error-first, the default | `PlainAck` |
+| --- | --- | --- |
+| `emit(event, v, callback)` | `callback(null, ...results)`, `callback(failure)` | `callback(...results)`, `callback(failure)` |
+| `timeout(ms).emit(event, v, callback)` | `callback(null, null, ...results)`, `callback(null, failure)`, `callback(timeoutError)` | `callback(null, ...results)`, `callback(null, failure)`, `callback(timeoutError)` |
+| `await emitWithAck(event, v)` | `null` for every success, `failure` | the first result, `failure` |
+| `await timeout(ms).emitWithAck(event, v)` | the same, and it rejects at the timeout | the same, and it rejects at the timeout |
+
+The promise has the first argument of the acknowledgement only and never rejects for a failure.
+An error-first success therefore loses its result there, and an event that a client sends with
+`emitWithAck()` needs `PlainAck`. Its caller tests the value for `code`.
+
+In the other direction `EmitWithAck` returns a failure of the client as an `*AckError`. After
+`PlainAck` it takes one object whose only members are the strings `code` and `message` for a
+failure, and any other answer for the result.
 
 ## Protocol changes from v1: Engine.IO v4 and Socket.IO v5
 

@@ -1312,8 +1312,8 @@ func exitInReport(t *testing.T, exit string) {
 // handlerPanic selects what the process that TestHandlerPanic starts does.
 const handlerPanic = "SOCKETIO_TEST_HANDLER_PANIC"
 
-// TestHandlerPanic: a panic of a handler or of OnDisconnect ends the process with that panic,
-// and nothing is sent for it. Each case runs in a process of its own.
+// TestHandlerPanic: a panic of a handler, of OnError or of OnDisconnect ends the process with that
+// panic, and nothing is sent for it. Each case runs in a process of its own.
 func TestHandlerPanic(t *testing.T) {
 	if in := os.Getenv(handlerPanic); in != "" {
 		f := start(t, Options{})
@@ -1325,6 +1325,8 @@ func TestHandlerPanic(t *testing.T) {
 		}
 		require.NoError(t, NewEvent[struct{}]("a").Handle(n, func(context.Context, *Socket, struct{}) error { fail("handler"); return nil }))
 		f.raw(n, func(context.Context, *Socket, RawEvent) error { fail("OnRaw"); return nil })
+		require.NoError(t, n.OnError(func(context.Context, *Socket, error) { fail("OnError") }))
+		require.NoError(t, NewEvent[int]("c").Handle(n, func(context.Context, *Socket, int) error { return nil }))
 		require.NoError(t, n.OnDisconnect(func(context.Context, *Socket, string) { fail("OnDisconnect") }))
 		p := f.dial(nil)
 		f.connect(p, "/")
@@ -1333,6 +1335,8 @@ func TestHandlerPanic(t *testing.T) {
 			p.send(`20["a"]`)
 		case "OnRaw":
 			p.send(`20["b"]`)
+		case "OnError":
+			p.send(`2["c","no number"]`)
 		default:
 			p.send("1")
 		}
@@ -1341,7 +1345,7 @@ func TestHandlerPanic(t *testing.T) {
 		}
 		select {} // the parent stops a process that does not end
 	}
-	for _, in := range []string{"handler", "OnRaw", "OnDisconnect"} {
+	for _, in := range []string{"handler", "OnRaw", "OnError", "OnDisconnect"} {
 		t.Run(in, func(t *testing.T) {
 			ctx, cancel := context.WithTimeout(bg, time.Minute) // only a hang reaches it
 			defer cancel()

@@ -4,6 +4,7 @@ package positive
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"net/http"
 
 	sio "github.com/sshaplygin/go-socket.io/v2"
@@ -40,6 +41,23 @@ func Server(ctx context.Context, n *sio.Namespace, s *sio.Socket) error {
 	if err := n.OnDisconnect(func(_ context.Context, _ *sio.Socket, reason string) { assertType[string](reason) }); err != nil {
 		return err
 	}
+	if err := n.OnError(func(_ context.Context, s *sio.Socket, err error) {
+		var failure *sio.AckError
+		assertType[bool](errors.As(err, &failure))
+	}); err != nil {
+		return err
+	}
+	if err := MessageEvent.PlainAck().Handle(n, func(context.Context, *sio.Socket, Message) error {
+		return &sio.AckError{Code: "denied", Message: "not you"}
+	}); err != nil {
+		return err
+	}
+	if err := n.Use(func(context.Context, *sio.Socket, json.RawMessage) error {
+		return &sio.ConnectError{Message: "full", Data: json.RawMessage(`{"retry":7}`)}
+	}); err != nil {
+		return err
+	}
+	assertType[sio.AckEvent[Message, Receipt]](Send.PlainAck())
 	if err := n.OnRaw(func(ctx context.Context, _ *sio.Socket, event sio.RawEvent) error {
 		if event.Ack != nil {
 			return event.Ack.Respond(ctx, parser.Arguments{Values: []json.RawMessage{json.RawMessage(`"ok"`)}})

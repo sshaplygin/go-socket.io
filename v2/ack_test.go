@@ -79,8 +79,8 @@ func TestEmitWithAck(t *testing.T) {
 		for i, tt := range []struct{ reply, value, err string }{
 			{`[null,"result"]`, "result", ""},
 			{` [ null , "result" ]`, "result", ""},
-			{`[{"code":"denied","message":"not you"}]`, "", "socketio: the peer answered denied: not you"},
-			{`[{"code":"denied"},"result"]`, "", "socketio: the peer answered denied: "},
+			{`[{"code":"denied","message":"not you"}]`, "", "denied: not you"},
+			{`[{"code":"denied"},"result"]`, "", "denied"},
 			{`["text"]`, "", errNotErrorFirst.Error()},
 			{`[{"message":"no code"}]`, "", errNotErrorFirst.Error()},
 			{`[{"code":7}]`, "", errNotErrorFirst.Error()},

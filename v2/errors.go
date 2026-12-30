@@ -1,6 +1,9 @@
 package socketio
 
-import "errors"
+import (
+	"encoding/json"
+	"errors"
+)
 
 // ErrNotImplemented is returned by every operation whose runtime has not landed yet: those
 // that need a client (roadmap 2.3C). An operation that returns it has no effect.
@@ -39,3 +42,41 @@ var (
 	// IDs reached the JavaScript safe integer maximum (2^53-1).
 	ErrAckIDExhausted = errors.New("socketio: ack ID space exhausted")
 )
+
+// AckError is a failure that an error-first acknowledgement carries, [{"code": Code, "message":
+// Message}], on both sides.
+//
+// A handler that returns an error which matches *AckError with errors.As and has a Code answers
+// its client with that code and message; any other error is answered with "internal_error" and
+// its text stays on the server. AckEvent.EmitWithAck returns the failure that the peer
+// answered as an *AckError. A handler that returns the error of its own EmitWithAck, also
+// wrapped with %w, therefore passes the answer of that peer on to its client: one that does not
+// want this returns another error.
+type AckError struct {
+	Code    string
+	Message string
+}
+
+// Error returns the code and the message.
+func (e *AckError) Error() string {
+	if e.Message == "" {
+		return e.Code
+	}
+	return e.Code + ": " + e.Message
+}
+
+// ConnectError is a rejection with data. An error of a Middleware or of Namespace.OnConnect that
+// matches *ConnectError with errors.As adds its Data to the CONNECT_ERROR, and a Node client
+// reads it as err.data. The message is the text of the error that was returned, thus Message
+// when it is not wrapped.
+//
+// The message, cut to 1 KiB, and the data together have to fit in 8 KiB of JSON, and in
+// Options.Engine.MaxPayload. Data that does not fit, or that is no valid JSON, is left out and
+// logged; the client is rejected all the same.
+type ConnectError struct {
+	Message string
+	Data    json.RawMessage // none when empty
+}
+
+// Error returns the message.
+func (e *ConnectError) Error() string { return e.Message }

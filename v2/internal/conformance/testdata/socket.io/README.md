@@ -15,6 +15,8 @@ make conformance-deps conformance
 | `server.mjs` | the reference server of a case |
 | `../../node_test.go` | the Go server, the processes and the comparison |
 | `../../connect_test.go` | cases: how a client connects, is rejected and leaves |
+| `../../events_test.go` | cases: events, acknowledgements in both directions, binary data, rooms and broadcasts |
+| `../../errors_test.go` | cases: failures, both conventions of an acknowledgement, `OnError` and the data of a rejection |
 | `../../end_test.go` | cases: `Socket.Close`, and a restart of the server after `Shutdown` |
 
 A case is a `nodeCase`: `setup` for the Go server, `script` for the client, the expected
@@ -42,8 +44,9 @@ value that is not a recorded event, such as the result of an acknowledgement.
 Recorded events of the client are `connect`, `disconnect <reason>`, `event <arguments>` and
 `connect_error <message> <data>`, without the data if there is none and with ` (active)` if the
 client tries again by itself. Those of the server are `middleware <auth>`, `connect` (the start
-of `OnConnect`), `replaced` (the end of a callback whose CONNECT a later one has replaced) and
-`disconnect <reason>`.
+of `OnConnect`), `replaced` (the end of a callback whose CONNECT a later one has replaced),
+`error <text>` (`OnError`) and `disconnect <reason>`. A callback for an acknowledgement is an
+argument of the event and is recorded as `null`.
 
 ## Order of the events of the server
 

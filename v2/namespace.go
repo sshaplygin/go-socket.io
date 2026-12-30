@@ -22,7 +22,7 @@ import (
 // a goroutine of their own, at most Options.MaxConcurrentConnects of them for one client
 // connection, within Options.ConnectTimeout.
 //
-// Use, OnConnect and OnDisconnect can be called at any time, also by the AdapterFactory on
+// Use, OnConnect, OnDisconnect and OnError can be called at any time, also by the AdapterFactory on
 // the namespace it receives. A registration applies to the sockets whose middleware starts
 // after it returned. They return an error for a nil function, and one that matches
 // ErrNamespaceClosed once Shutdown or Close of the server has begun. The same holds for
@@ -57,6 +57,7 @@ type callbacks struct {
 	middleware   []Middleware // only ever appended to, so the copies can share it
 	onConnect    func(context.Context, *Socket) error
 	onDisconnect func(context.Context, *Socket, string)
+	onError      func(context.Context, *Socket, error)
 }
 
 var (
@@ -122,7 +123,8 @@ func (n *Namespace) Name() string {
 // It must not modify them.
 //
 // An error rejects the client with a CONNECT_ERROR whose message is the text of the error,
-// cut to 1 KiB. A Node client does not connect again by itself after that.
+// cut to 1 KiB, and with the data of a ConnectError. A Node client does not connect again by
+// itself after that. Neither OnError nor the log gets the error.
 //
 // The context has the values of Socket.Context and ends with it, at the latest
 // Options.ConnectTimeout after the first middleware started. The client is then rejected with
@@ -168,8 +170,9 @@ func (n *Namespace) Use(m Middleware) error {
 }
 
 // OnConnect registers the function that runs after the middleware has accepted a socket and
-// before the client gets its CONNECT ack. An error rejects the client as a middleware does,
-// and ctx is the one that the middleware got. A second registration returns an error.
+// before the client gets its CONNECT ack. An error rejects the client as a middleware does and
+// goes to OnError, and ctx is the one that the middleware got. A second registration returns an
+// error.
 //
 // The socket is in the room of its ID. What f sends waits behind the CONNECT ack, in order,
 // and is discarded when f returns an error. The client therefore cannot answer while f runs:
@@ -221,6 +224,41 @@ func (n *Namespace) OnDisconnect(f func(ctx context.Context, s *Socket, reason s
 	})
 }
 
+// OnError registers the function that gets the failures of the namespace that no caller gets. A
+// second registration returns an error. These are:
+//
+//   - the error of an event handler or of the function of OnRaw, also when the client got an
+//     acknowledgement;
+//   - a payload that does not decode, an event without a handler, and a result that cannot be
+//     sent;
+//   - the error of OnConnect. When Options.ConnectTimeout passed before OnConnect returned, it is
+//     called after that return, with the error of the context if OnConnect returned nil. It is
+//     not called when the CONNECT ended without an answer, because the client left or the server
+//     shut down, and OnConnect returned the error or the cause of its context for that reason.
+//
+// It is not called for the error of a middleware, for one that a method returns to its caller,
+// nor for the end of a session: OnDisconnect gets the reason of that.
+//
+// s is never nil and can have ended. f runs after the answer to the client was queued, where the
+// function runs that failed: for an event in the order of the events of the socket, before the
+// next one starts; for OnConnect in its place, which OnConnect still holds in
+// Options.MaxConcurrentConnects, and before OnDisconnect. ctx is that of the function that
+// failed. The text of err can quote the payload of a client.
+//
+// The server logs a failure of an event at WARN, and at DEBUG when f gets it.
+func (n *Namespace) OnError(f func(ctx context.Context, s *Socket, err error)) error {
+	if f == nil {
+		return errNilCallback
+	}
+	return n.register(func(c *callbacks) error {
+		if c.onError != nil {
+			return errAlreadyRegistered
+		}
+		c.onError = f
+		return nil
+	})
+}
+
 // OnRaw registers the function that gets the events for which no descriptor is registered,
 // with the arguments as they arrived. It is called as the handler of a descriptor is
 // (Event.Handle), in the same order. A second registration returns an error.
@@ -229,7 +267,7 @@ func (n *Namespace) OnDisconnect(f func(ctx context.Context, s *Socket, reason s
 // RawEvent.Ack, in the convention of the application. When h returns an error and has not
 // answered, the client gets the error-first answer of a failed handler.
 //
-// Without h, an event that has no handler is logged, and a client that asked for an
+// Without h, an event that has no handler goes to OnError or the log, and a client that asked for an
 // acknowledgement gets [{"code": "unknown_event", "message": "unknown event"}].
 func (n *Namespace) OnRaw(h RawHandler) error {
 	if h == nil {

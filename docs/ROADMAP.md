@@ -111,7 +111,7 @@ package fails when a library goroutine remains after cleanup, as
 | SC | S1a | the CONNECT task (2.3 *CONNECT tasks*, *Choices of the runtime*): `Use`, `Auth`, `OnConnect`, `OnDisconnect` on the worker and in the task, slots, waiting and its bound, the pending row of *Packets by state*, reservation, `ConnectTimeout`, `Disconnect` in a task, packets held behind the CONNECT ack, ends without an answer; the middleware and callbacks that a factory registers on the namespace it receives (2.2 *Registration in the factory*). It keeps the auth payload for S3 | new `connect.go`, `dispatch.go` (the worker), `connect_test.go`; `session.go`, `outbound.go`, `namespace.go`, `socket.go`, `server.go`, `options.go` and `adapter.go` (godoc), `session_test.go`, `skeleton_test.go`, `internal/fixtures/positive/usage.go` | `socket.go`: `connect`, `enter`, `open`; `session.go`: `connect`, `release`; `namespace.go`: `admit`, `Use`, `Auth`, the callbacks; `TestConnect` | 865/2549 |
 | SN | SC | Node harness: `socket.io-client` 4 against a Go server, in the `conformance-v2` job; each later stage adds a file of cases | `internal/conformance/`, `Makefile`, `.github/workflows/ci.yaml`, `.github/changes/` | none | 0/909 |
 | S1b | SC; merges after SN | descriptors and codecs, handler queue that grows on demand, the bound on ended sockets whose worker still runs, `OnRaw`, acks, `EmitWithAck`, `Join`, `Leave` and the one function for room changes, broadcast encoded once, `LocalSockets`, held broadcasts and acks; handlers and `OnRaw` that a factory registers on the namespace it receives (2.2 *Registration in the factory*) | new `codec.go`, `local.go` (`LocalSockets`, broadcast); `dispatch.go`, `event.go`, `socket.go`, `session.go`, `namespace.go`, `connect.go`, `adapter.go`, `options.go`, `errors.go`, `server.go`, `packet_handlers.go` (godoc), new `bench_test.go`, `dispatch_test.go`, `ack_test.go`, `broadcast_test.go`; `skeleton_test.go`, `session_test.go`, `adapter_memory_test.go` | `codec.go`, `dispatch.go`, `event.go`, the matching parts of `socket.go` and `namespace.go` | 1074/2895 |
-| S2 | S1b | `OnError` with its table except the row on `Data` of a socket, the log levels, `PlainAck`, `AckError`, `ConnectError` with `data` | `dispatch.go`, `codec.go`, `event.go`, `connect.go`, `errors.go`, `namespace.go` | none | 350/1000 |
+| S2 | S1b | `OnError` with its table except the row on `Data` of a socket, the log levels, `PlainAck`, `AckError`, `ConnectError` with `data` | `dispatch.go`, `codec.go`, `event.go`, `connect.go`, `errors.go`, `namespace.go`, `parser/json.go` (the decode error is wrapped), `server.go`, `options.go`, `logger/logger.go` (godoc), new `errors_test.go`, `ack_test.go`, `dispatch_test.go`, new `internal/conformance/events_test.go` and `errors_test.go`, the server and the README of its fixture | none | 504/1709 |
 | S3 | S1b | `Handshake`, `RemoteHeader`, `RemoteAddr`, `LocalAddr`, `URL`, `SetData`, `Data` with its row of the `OnError` table, `Rooms`, `LeaveAll`, `Socket.To`, `RoomLen`, `Sockets`, full `Snapshot` | new `handshake.go`, `data.go`, `rooms.go`; `local.go`, `adapter.go` (godoc) | `Snapshot` only as a placeholder to replace | 400/960 |
 | S4 | S1b | `Socket.Close` and the drain (2.0), final `Shutdown`/`Close`, `Server.Count`, R3, R7 and R9 of `TestNamespaceReadiness`; `engineio.Lifecycle.SetCloseReason` (2.0) | `session.go`, `outbound.go`, `server.go`, `socket.go`, `readiness_test.go`, new `end_test.go` and `wire_test.go`; `engineio/conn.go`, `engineio/session/lifecycle.go` and `engineio/lifecycle_test.go` (`SetCloseReason` only); new `internal/conformance/end_test.go` | none | 240/923 |
 | S5 | S2, S3, S4, SN | official `socket.io-protocol` v5 suite; the Node script of 2.5, reconnection after a `Shutdown` restart included; the Go/Node handshake comparison; `BenchmarkEventDispatch/no-hooks` and the baseline | `internal/conformance/`, `bench_test.go`, `.github/workflows/ci.yaml` | `BenchmarkPollingDrain` | 0/700 |
@@ -816,7 +816,8 @@ nsp.OnRaw(func(ctx context.Context, s *socketio.Socket, e socketio.RawEvent) err
   handlers can interoperate with other application conventions. Known public errors
   have explicit codes: `type AckError struct{ Code, Message string }`, whose pointer is an
   error, is both sides of the envelope. A handler error that matches `*AckError` with
-  `errors.As` and has a non-empty `Code` is answered with its code and message, and
+  `errors.As` and has a non-empty `Code` is answered with its code and message, or with
+  `internal_error` when these are over a limit of `Options`, and
   `EmitWithAck` returns the envelope it receives as an `*AckError`; the godoc says that a
   handler returning the error of its own `EmitWithAck` with `%w` passes it on. Every other
   handler error exposes `internal_error` with a
@@ -1043,9 +1044,9 @@ nsp.OnRaw(func(ctx context.Context, s *socketio.Socket, e socketio.RawEvent) err
   | Stage | Difference |
   | --- | --- |
   | S1a | an EVENT or ACK for a free namespace after a CONNECT, which is dropped; a CONNECT for a connected namespace, which Node usually accepts over websocket; no `connectTimeout`; the outbound limits; the reasons for a message over `Engine.MaxPayload` over polling; a queue that a violation discards; the reason `parse error` where Node reports `forced close`, `forced server close`, `transport error` or none |
-  | SC | `OnConnect` runs before the CONNECT ack and can reject, so the client's `connect` waits for it, an `EmitWithAck` awaited in it gets no answer and `OnDisconnect` can follow it without an ack; what a middleware sends, which the client gets after `connect` and not at all after a rejection, where Node's client emits it before `connect` in both cases; `Disconnect`, `Close` and `Join` in a middleware; at most 4 running and 64 waiting CONNECTs, and the session closed after a wait of `ConnectTimeout`; a pending CONNECT ended by a CONNECT or a DISCONNECT; `disconnect()` and `connect()` in a row on a connected namespace, for which Node often closes the session; `ConnectTimeout`, where Node closes a session that has joined no namespace; the length of a CONNECT_ERROR message, and no `data` in it |
+  | SC | `OnConnect` runs before the CONNECT ack and can reject, so the client's `connect` waits for it, an `EmitWithAck` awaited in it gets no answer and `OnDisconnect` can follow it without an ack; what a middleware sends, which the client gets after `connect` and not at all after a rejection, where Node's client emits it before `connect` in both cases; `Disconnect`, `Close` and `Join` in a middleware; at most 4 running and 64 waiting CONNECTs, and the session closed after a wait of `ConnectTimeout`; a pending CONNECT ended by a CONNECT or a DISCONNECT; `disconnect()` and `connect()` in a row on a connected namespace, for which Node often closes the session; `ConnectTimeout`, where Node closes a session that has joined no namespace; the length of a CONNECT_ERROR message |
   | S1b | the limit of the handler queue, which a burst of more than 1024 events can reach also with fast handlers, and of the ended sockets whose worker still runs; one handler of a socket at a time; the events that a client sends right before it leaves, which an idle server can lose; the acknowledgements that the server sends without a call of the handler |
-  | S2 | what `emitWithAck()` and `timeout()` callers get in both acknowledgement conventions; `ConnectError` replaces the entry on `data` |
+  | S2 | what `emitWithAck()` and `timeout()` callers get in both acknowledgement conventions; the size of `data` in a CONNECT_ERROR |
   | S3 | the handshake `query` of engine.io before 6.6.5; the zone abbreviation in `time` |
 
 - `BenchmarkEventDispatch` (root) is added with the new model, so stage 2.4 has a real
@@ -1160,7 +1161,8 @@ nsp.OnRaw(func(ctx context.Context, s *socketio.Socket, e socketio.RawEvent) err
     `err.data`: an error that matches `type ConnectError struct { Message string; Data
     json.RawMessage }` (its pointer is an error, its text is `Message`) with `errors.As`
     adds its `Data` as `data`. `Data` that is not valid JSON, or that makes the answer
-    larger than its reservation, is left out with a `socketio: unhandled error` record. When
+    larger than its reservation or than `Engine.MaxPayload`, is left out with a
+    `socketio: unhandled error` record. When
     `ConnectTimeout` expires first, the CONNECT_ERROR is queued at the deadline with the
     message of the context's error, and a later return of the middleware or `OnConnect`
     sends nothing to the client (its slot is held until it returns, *CONNECT tasks*); what
@@ -1251,6 +1253,12 @@ nsp.OnRaw(func(ctx context.Context, s *socketio.Socket, e socketio.RawEvent) err
     | CONNECT to an unknown namespace, or one that a bound of *CONNECT tasks* refuses | n/a | CONNECT_ERROR | no (no socket) | `socketio: unhandled error` |
     | a packet that closes the session with `parse error` | n/a | the session closes | no; `OnDisconnect` gets the reason | `socketio: unhandled error` |
     | a queued message that the transport refuses, such as one over a limit that only a transport of the application knows | n/a | the session closes with `transport error` | no; `OnDisconnect` gets the reason | `socketio: unhandled error` |
+
+    A record of a decode failure has the event, the position and the Go type and no text of
+    the decoder, which can quote a value of the payload; so has the record of a handler that
+    returns the decode error of its own `EmitWithAck`. `OnError` gets the whole error. A
+    callback that ends its goroutine with `runtime.Goexit` has failed: `OnError` gets an error
+    for it, and one that does so in `OnError` hinders neither the worker nor the slot.
 
     The client `OnError` (2.3C) receives the same rows for its own handlers, plus a
     CONNECT_ERROR from the server; the end of a session is not an error on either side.

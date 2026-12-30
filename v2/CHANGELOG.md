@@ -10,6 +10,17 @@ are recorded in Git commits and PRs; see the [contribution policy](../CONTRIBUTI
 
 ### Added
 
+- `Namespace.OnError` (roadmap 2.3, stage S2) gets the failures that no caller gets: the error of
+  an event handler, a payload that does not decode, an event without a handler, a result that
+  cannot be sent and the error of `OnConnect`. The record of a failure that it gets is DEBUG, any
+  other WARN. The record of a payload that does not decode has the position and the Go type and
+  no value of the payload.
+- `AckError`. A handler that returns one, also wrapped, answers with its code and message in place
+  of `internal_error`, and `AckEvent.EmitWithAck` returns the failure of the peer as one.
+- `Event.PlainAck` and `AckEvent.PlainAck` return a descriptor whose acknowledgement has the
+  results alone, as in v1. A Node client that calls `emitWithAck()` needs it: the promise has the
+  first argument only, which is `null` for an error-first success.
+- `ConnectError` rejects a client with `data`, which a Node client reads as `err.data`.
 - `Socket.Close` ends every namespace of a client connection, writes what is queued and then
   closes the connection, after `Options.Engine.PingTimeout` at the latest (roadmap 2.3, stage
   S4). The client gets a DISCONNECT in each namespace and does not connect again by itself.

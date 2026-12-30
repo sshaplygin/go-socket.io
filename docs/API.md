@@ -12,8 +12,10 @@ stage S1a: `Server.ServeHTTP`, `Socket.Context`, `Socket.Connected`, `Socket.Sen
 `Namespace.OnConnect` and `Namespace.OnDisconnect`) and the events, acknowledgements, rooms
 and broadcasts of the server (2.3S, stage S1b: the methods of `Event` and `AckEvent` except
 `HandleClient`, `Namespace.OnRaw`, `Socket.RequestAck`, `Socket.Join`, `Socket.Leave` and
-`Namespace.LocalSockets`, whose `Snapshot` has no handshake and no data yet) and the close of a
-connection by the application (2.3S, stage S4: `Socket.Close` and `Server.Count`).
+`Namespace.LocalSockets`, whose `Snapshot` has no handshake and no data yet), the errors of the
+application (2.3S, stage S2: `Namespace.OnError`, `AckError`, `ConnectError` and `PlainAck` of
+both descriptors) and the close of a connection by the application (2.3S, stage S4:
+`Socket.Close` and `Server.Count`).
 Behaviour is specified in
 [ROADMAP.md](ROADMAP.md) (sections 2.0 to 2.4) and, once it exists, in the godoc of each
 declaration. This file lists signatures and does not restate behaviour. A signature
@@ -38,12 +40,14 @@ from the declaration, and `make graph` checks the package graph.
 | --- | --- | --- |
 | `event.go` | `NewEvent` | `NewEvent[T any](name string) Event[T]` |
 | `event.go` | `Event.Name` | `(Event[T]) Name() string` |
+| `event.go` | `Event.PlainAck` | `(Event[T]) PlainAck() Event[T]`; a copy |
 | `event.go` | `Event.Handle` | `(Event[T]) Handle(*Namespace, func(ctx, *Socket, T) error) error` |
 | `event.go` | `Event.HandleClient` | `(Event[T]) HandleClient(ClientRegistration, func(ctx, Endpoint, T) error) error` |
 | `event.go` | `Event.Emit` | `(Event[T]) Emit(ctx, Endpoint, T) error` |
 | `event.go` | `Event.EmitTo` | `(Event[T]) EmitTo(ctx, BroadcastOperator, T) (BroadcastResult, error)` |
 | `event.go` | `NewAckEvent` | `NewAckEvent[T, R any](name string) AckEvent[T, R]` |
 | `event.go` | `AckEvent.Name` | `(AckEvent[T, R]) Name() string` |
+| `event.go` | `AckEvent.PlainAck` | `(AckEvent[T, R]) PlainAck() AckEvent[T, R]`; a copy |
 | `event.go` | `AckEvent.Handle` | `(AckEvent[T, R]) Handle(*Namespace, func(ctx, *Socket, T) (R, error)) error` |
 | `event.go` | `AckEvent.HandleClient` | `(AckEvent[T, R]) HandleClient(ClientRegistration, func(ctx, Endpoint, T) (R, error)) error` |
 | `event.go` | `AckEvent.EmitWithAck` | `(AckEvent[T, R]) EmitWithAck(ctx, Endpoint, T) (R, error)` |
@@ -68,6 +72,7 @@ from the declaration, and `make graph` checks the package graph.
 | `namespace.go` | `Namespace.Use` | `(*Namespace) Use(Middleware) error` |
 | `namespace.go` | `Namespace.OnConnect` | `(*Namespace) OnConnect(func(ctx, *Socket) error) error`; one function per namespace |
 | `namespace.go` | `Namespace.OnDisconnect` | `(*Namespace) OnDisconnect(func(ctx, *Socket, reason string)) error`; one function per namespace |
+| `namespace.go` | `Namespace.OnError` | `(*Namespace) OnError(func(ctx, *Socket, error)) error`; one function per namespace |
 | `namespace.go` | `Namespace.OnRaw` | `(*Namespace) OnRaw(RawHandler) error` |
 | `namespace.go` | `Namespace.To` | `(*Namespace) To(...Room) BroadcastOperator` |
 | `namespace.go` | `Namespace.Hooks` | `(*Namespace) Hooks() *Hooks`; nil-safe, for adapters in other modules |
@@ -113,6 +118,10 @@ from the declaration, and `make graph` checks the package graph.
 | `options.go` | result values | `EventResultOK`, `EventResultError`, `EventResultNoHandler`, `EventResultDecodeError`, `EventResultClosed`; `ConnectResultOK`, `ConnectResultError`, `ConnectResultUnknownNamespace`; `AckResultOK`, `AckResultTimeout`, `AckResultClosed`, `AckResultCanceled`, `AckResultError`; `AdapterMessageBroadcast`, `AdapterMessageRequest`, `AdapterMessageResponse` |
 | `errors.go` | `ErrNotImplemented` | returned by every skeleton operation that needs the runtime |
 | `errors.go` | runtime errors | `ErrNamespaceClosed`, `ErrAckTimeout`, `ErrWriteBufferFull`, `ErrSocketClosed`, `ErrTooManyPendingAcks`, `ErrMessageTooLarge`, `ErrTooManyAttachments`, `ErrAckIDExhausted`; match with `errors.Is` |
+| `errors.go` | `AckError` | `{Code, Message string}`; the pointer is an error, match with `errors.As` |
+| `errors.go` | `AckError.Error` | `(*AckError) Error() string` |
+| `errors.go` | `ConnectError` | `{Message string; Data json.RawMessage}`; the pointer is an error, match with `errors.As` |
+| `errors.go` | `ConnectError.Error` | `(*ConnectError) Error() string` |
 
 Socket.IO hook fields (`socketio.Hooks`):
 
@@ -273,8 +282,7 @@ defined by the stage named; all are additions to the frozen declarations.
 | The Socket.IO supplier of `engineio.PayloadRedactor` and `socketio.Options.PreviewExclude` | 2.4S |
 | Binding a codec to an event descriptor; constructors without handler reflection | 2.3S |
 | Lifecycle context of `Namespace` | 2.3S |
-| `AckError`, the typed form of the acknowledgement error envelope ([ROADMAP 2.3](ROADMAP.md#23-socketio-v5-and-the-generic-api), *Typed ack errors*), and `ConnectError`, a rejection with `data` (*Identity and connect order*) | 2.3S (S2) |
-| The v1 continuity declarations of the root ([ROADMAP 2.3](ROADMAP.md#23-socketio-v5-and-the-generic-api), *v1 continuity*): `Namespace.OnError`, `Namespace.RoomLen`, `Namespace.Sockets`; `Socket.Handshake`, `Socket.RemoteHeader`, `Socket.RemoteAddr`, `Socket.LocalAddr`, `Socket.URL`, `Socket.To`, `Socket.Rooms`, `Socket.LeaveAll`; the type `Handshake`; `SetData` and `Data`; `Event.PlainAck` and `AckEvent.PlainAck` | 2.3S |
+| The v1 continuity declarations of the root ([ROADMAP 2.3](ROADMAP.md#23-socketio-v5-and-the-generic-api), *v1 continuity*): `Namespace.RoomLen`, `Namespace.Sockets`; `Socket.Handshake`, `Socket.RemoteHeader`, `Socket.RemoteAddr`, `Socket.LocalAddr`, `Socket.URL`, `Socket.To`, `Socket.Rooms`, `Socket.LeaveAll`; the type `Handshake`; `SetData` and `Data` | 2.3S |
 | Delivery of a received `ServerSideEmit` to application handlers, and acknowledgements of server-side emits | 4b, additively, with 2.3S for the namespace side |
 | Further broadcast flags: volatile, compress, timeout | a later stage, additive |
 | Disconnect reasons (values in ROADMAP 2.3, *Disconnect reasons*) and adapter results as constants | 2.4S ([OBSERVABILITY.md](OBSERVABILITY.md)) |

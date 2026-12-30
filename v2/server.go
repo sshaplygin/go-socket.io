@@ -7,10 +7,11 @@
 // namespaces. The application authenticates a client in Namespace.Use, accepts it in
 // Namespace.OnConnect and learns of its end in Namespace.OnDisconnect. The descriptors Event
 // and AckEvent handle the events of the clients, send events and wait for acknowledgements;
-// Namespace.OnRaw handles events without a schema. Socket.Join puts a socket into a room, and
-// Event.EmitTo sends to the rooms that Namespace.To selects. The operations on a client return
-// ErrNotImplemented, and no hook is called. The v1 server, with the reflection based API, is
-// the repository-root module github.com/sshaplygin/go-socket.io.
+// Namespace.OnRaw handles events without a schema and Namespace.OnError the failures.
+// Socket.Join puts a socket into a room, and Event.EmitTo sends to the rooms that Namespace.To
+// selects. The operations on a client return ErrNotImplemented, and no hook is called. The v1
+// server, with the reflection based API, is the repository-root module
+// github.com/sshaplygin/go-socket.io.
 package socketio
 
 import (

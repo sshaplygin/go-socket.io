@@ -393,7 +393,7 @@ func TestHooks(t *testing.T) {
 
 		q := open(t, other)
 		q.send("40/ui,") // any payload will do
-		if got := q.settle(); len(got) != 1 || !strings.HasPrefix(got[0], "40/ui,") {
+		if got := q.settle(); len(got) < 3 || !strings.HasPrefix(got[0], "40/ui,") || !strings.HasPrefix(got[1], `42/ui,["config",`) || !strings.HasPrefix(got[2], `42/ui,["server_stats",`) {
 			t.Errorf("without authentication: %v", got)
 		}
 		equal(t, otherLog.take(), []string{"INFO admin: login sid remote_addr by=none"})

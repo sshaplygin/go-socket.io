@@ -25,6 +25,8 @@ import (
 // of its session (socketio.Options.MaxConcurrentConnects).
 //
 // An error is a failed login too. It is logged, so its text must not have the password.
+// An AuthFunc must not end its goroutine with runtime.Goexit: the client then gets another
+// answer than "invalid credentials", and the UI opens no login dialog for it.
 type AuthFunc func(ctx context.Context, username, password string) (bool, error)
 
 // errInvalidCredentials is the answer to every failure. The UI opens its login dialog on a

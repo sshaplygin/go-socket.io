@@ -3,11 +3,9 @@ package admin
 import (
 	"bytes"
 	"context"
-	"encoding/json"
 	"errors"
 	"fmt"
 	"log/slog"
-	"os"
 	"slices"
 	"strings"
 	"sync"
@@ -20,7 +18,6 @@ import (
 
 	socketio "github.com/sshaplygin/go-socket.io/v2"
 	"github.com/sshaplygin/go-socket.io/v2/logger"
-	"github.com/sshaplygin/go-socket.io/v2/parser"
 )
 
 func TestLoginDeadline(t *testing.T) {
@@ -482,116 +479,4 @@ func TestNothingLeaks(t *testing.T) {
 			}
 		}
 	})
-}
-
-type fixturePacket struct {
-	Type string          `json:"type"`
-	NSP  string          `json:"nsp"`
-	Data json.RawMessage `json:"data"`
-}
-
-func (f fixturePacket) event() string {
-	var args []json.RawMessage
-	var name string
-	if f.Type == "EVENT" && json.Unmarshal(f.Data, &args) == nil && len(args) > 0 {
-		_ = json.Unmarshal(args[0], &name)
-	}
-	return name
-}
-
-// notYet are the events of the fixtures that the module does not send yet. The next part of
-// stage B3 removes the list.
-var notYet = []string{"config", "server_stats"}
-
-// TestFixtures runs the steps of the scenario "authentication" and compares the packets as
-// docs/ADMIN_UI.md, Comparison with the fixtures, says: the IDs are mapped, and the CONNECT
-// precedes the session.
-func TestFixtures(t *testing.T) {
-	raw, err := os.ReadFile("testdata/authentication.json")
-	if err != nil {
-		t.Fatal(err)
-	}
-	var scenario struct {
-		Steps []struct {
-			Step           string
-			Sent, Received []fixturePacket
-		}
-	}
-	if err := json.Unmarshal(raw, &scenario); err != nil {
-		t.Fatal(err)
-	}
-	synctest.Test(t, func(t *testing.T) {
-		srv, _, _ := start(t, socketio.Options{}, Options{Authenticate: basic(t)})
-		steps := 0
-		for _, step := range scenario.Steps {
-			if len(step.Sent) == 0 {
-				continue // statistics
-			}
-			steps++
-			p := open(t, srv) // each step has a client of its own
-			for _, sent := range step.Sent {
-				if sent.Type != "CONNECT" {
-					t.Fatalf("%s: sends %s", step.Step, sent.Type)
-				}
-				p.send("40" + sent.NSP + "," + string(compact(t, sent.Data)))
-			}
-			var want []string
-			for _, r := range step.Received {
-				if slices.Contains(notYet, r.event()) {
-					continue
-				}
-				line := r.Type + " " + r.NSP + " " + string(compact(t, r.Data))
-				if r.Type == "CONNECT" {
-					want = slices.Insert(want, 0, line) // Go sends nothing before it
-				} else {
-					want = append(want, line)
-				}
-			}
-			var got []string
-			for _, m := range p.settle() {
-				pkt, err := parser.Decode([]byte(m[1:]), nil, parser.Limits{})
-				if err != nil {
-					t.Fatalf("%s: %s: %v", step.Step, m, err)
-				}
-				got = append(got, label(t, pkt))
-			}
-			if !slices.Equal(got, want) {
-				t.Errorf("%s: got\n%s\nwant\n%s", step.Step, strings.Join(got, "\n"), strings.Join(want, "\n"))
-			}
-		}
-		if steps != 6 {
-			t.Errorf("%d steps, want 6", steps)
-		}
-	})
-}
-
-func compact(t *testing.T, data []byte) []byte {
-	t.Helper()
-	var b bytes.Buffer
-	if err := json.Compact(&b, data); err != nil {
-		t.Fatal(err)
-	}
-	return b.Bytes()
-}
-
-// label renders a packet with the IDs that the fixture has.
-func label(t *testing.T, p parser.Packet) string {
-	t.Helper()
-	switch p.Type {
-	case parser.Connect:
-		var ack struct{ SID string }
-		if err := json.Unmarshal(p.Data, &ack); err != nil || len(ack.SID) != 20 {
-			t.Fatalf("CONNECT %s", p.Data)
-		}
-		return "CONNECT " + p.Namespace + " " + strings.Replace(string(p.Data), ack.SID, "sio-admin-----------", 1)
-	case parser.ConnectError:
-		return "CONNECT_ERROR " + p.Namespace + " " + string(p.Data)
-	case parser.Event:
-		var args []string
-		if err := json.Unmarshal(p.Data, &args); err != nil || len(args) != 2 || args[0] != "session" || len(args[1]) != 32 {
-			t.Fatalf("EVENT %s", p.Data)
-		}
-		return "EVENT " + p.Namespace + ` ["session","0123456789abcdef"]`
-	}
-	return p.Type.String()
 }

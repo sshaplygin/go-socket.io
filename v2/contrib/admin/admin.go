@@ -12,9 +12,9 @@
 //	// ...
 //	err = ui.Start(ctx, srv)
 //
-// The package is being added by the stages B3 to B5 of docs/ROADMAP.md. It authenticates admin
-// clients and keeps their sessions. It sends no features, statistics, sockets or events yet and
-// ignores commands, so the UI logs in and shows nothing.
+// The package is being added by the stages B3 to B5 of docs/ROADMAP.md. It has the production mode
+// of the UI: the login, and the statistics of the server without its namespaces. It is read-only
+// and ignores every command.
 package admin
 
 import (
@@ -23,6 +23,7 @@ import (
 	"fmt"
 	"os"
 	"reflect"
+	"strings"
 	"sync"
 
 	socketio "github.com/sshaplygin/go-socket.io/v2"
@@ -35,14 +36,19 @@ type Admin struct {
 	cfg  Options // with the defaults applied
 	next socketio.AdapterFactory
 
-	mu      sync.Mutex // no function of the server or of the application is called under it
-	started bool
-	closed  bool
-	nsp     *socketio.Namespace // the admin namespace, from the start of its factory on
+	hostname string // "" when the system does not tell it
+	counts   counters
+
+	mu     sync.Mutex       // no function of the server or of the application is called under it
+	srv    *socketio.Server // from Start on
+	closed bool
+	nsp    *socketio.Namespace // the admin namespace, from the start of its factory on
 	// clients has the mark of each socket whose CONNECT passed the check and that has not
-	// ended. leaving counts its entries.
-	clients map[*socketio.Socket]*client
-	leaving sync.WaitGroup
+	// ended. leaving counts its entries and the goroutine of sendStats.
+	clients   map[*socketio.Socket]*client
+	leaving   sync.WaitGroup
+	receivers int           // the clients that get server_stats
+	stop      chan struct{} // ends sendStats; nil without a receiver
 
 	release func() // the default server ID, once; does nothing for an explicit one
 }
@@ -51,6 +57,8 @@ type Admin struct {
 type client struct {
 	by      string // how it has logged in: the value of the record
 	session string // the new session, "" for none
+
+	receives bool // server_stats; Admin.mu guards it
 }
 
 var (
@@ -87,13 +95,18 @@ func Instrument(opts socketio.Options, cfg Options) (socketio.Options, *Admin, e
 	if a.cfg, err = cfg.normalize(); err != nil {
 		return socketio.Options{}, nil, err
 	}
+	a.hostname, err = os.Hostname()
 	if a.cfg.ServerID == "" { // last, because only Close gives it back
-		if a.cfg.ServerID, a.release, err = takeHostname(); err != nil {
+		if err != nil {
+			return socketio.Options{}, nil, fmt.Errorf("admin: ServerID is required: %w", err)
+		}
+		if a.release, err = takeHostname(); err != nil {
 			return socketio.Options{}, nil, err
 		}
+		a.cfg.ServerID = a.hostname
 	}
 	opts.Adapter = a.adapter
-	opts.Engine.Hooks = engineio.ChainHooks(opts.Engine.Hooks, &engineio.Hooks{SessionOpen: rememberSID})
+	opts.Engine.Hooks = engineio.ChainHooks(opts.Engine.Hooks, a.counts.hooks())
 	return opts, a, nil
 }
 
@@ -108,17 +121,14 @@ var hostname struct {
 	taken bool
 }
 
-func takeHostname() (name string, release func(), err error) {
-	if name, err = os.Hostname(); err != nil {
-		return "", nil, fmt.Errorf("admin: ServerID is required: %w", err)
-	}
+func takeHostname() (release func(), err error) {
 	hostname.mu.Lock()
 	defer hostname.mu.Unlock()
 	if hostname.taken {
-		return "", nil, errServerID
+		return nil, errServerID
 	}
 	hostname.taken = true
-	return name, sync.OnceFunc(func() {
+	return sync.OnceFunc(func() {
 		hostname.mu.Lock()
 		defer hostname.mu.Unlock()
 		hostname.taken = false
@@ -128,10 +138,6 @@ func takeHostname() (name string, release func(), err error) {
 // sidKey is the key of the Engine.IO session ID in the context of a session, and so in that of
 // its sockets.
 type sidKey struct{}
-
-func rememberSID(ctx context.Context, s engineio.SessionInfo) context.Context {
-	return context.WithValue(ctx, sidKey{}, s.SID)
-}
 
 // markKey is the key of the mark that adapter passes to the factory it calls.
 type markKey struct{}
@@ -200,7 +206,7 @@ func (a *Admin) Start(ctx context.Context, srv *socketio.Server) error {
 	if err != nil {
 		return fmt.Errorf("admin: %w", err)
 	}
-	if err := a.start(nsp); err != nil {
+	if err := a.start(srv, nsp); err != nil {
 		return err
 	}
 	if a.cfg.DisableAuth {
@@ -209,7 +215,7 @@ func (a *Admin) Start(ctx context.Context, srv *socketio.Server) error {
 	return nil
 }
 
-func (a *Admin) start(nsp *socketio.Namespace) error {
+func (a *Admin) start(srv *socketio.Server, nsp *socketio.Namespace) error {
 	a.mu.Lock()
 	defer a.mu.Unlock()
 	if err := a.startable(); err != nil {
@@ -218,7 +224,7 @@ func (a *Admin) start(nsp *socketio.Namespace) error {
 	if a.nsp != nsp {
 		return errForeign
 	}
-	a.started = true
+	a.srv = srv
 	return nil
 }
 
@@ -227,7 +233,7 @@ func (a *Admin) startable() error {
 	switch {
 	case a.closed:
 		return errClosed
-	case a.started:
+	case a.srv != nil:
 		return errStarted
 	}
 	return nil
@@ -235,12 +241,13 @@ func (a *Admin) startable() error {
 
 // Close ends the admin clients, rejects later ones and gives the default ServerID back. A
 // client gets a DISCONNECT, after which the UI does not connect again. Close returns when these
-// clients have ended, which for one whose CONNECT is not answered yet is at the latest after
+// clients and the goroutine that sends their statistics have ended, which for one whose CONNECT is not answered yet is at the latest after
 // socketio.Options.ConnectTimeout. It is idempotent and can be called before Start and after
 // the end of the server. An Admin that was closed does not start again.
 //
 // It does not wait for a running AuthFunc or SessionStore, whose client is rejected when it
-// returns.
+// returns. Do not call it from a hook or a log handler of the server: the goroutine that it waits
+// for can be the one that runs them.
 func (a *Admin) Close() error {
 	a.mu.Lock()
 	a.closed = true
@@ -261,7 +268,14 @@ func (a *Admin) Close() error {
 func (a *Admin) admitting() bool {
 	a.mu.Lock()
 	defer a.mu.Unlock()
-	return a.started && !a.closed
+	return a.srv != nil && !a.closed
+}
+
+// server returns the server that Start got. It is not nil for an admin client.
+func (a *Admin) server() *socketio.Server {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	return a.srv
 }
 
 // mark records that s has passed the check, until its context ends. It returns false when the
@@ -269,7 +283,7 @@ func (a *Admin) admitting() bool {
 func (a *Admin) mark(s *socketio.Socket, c *client) bool {
 	a.mu.Lock()
 	defer a.mu.Unlock()
-	if !a.started || a.closed {
+	if a.srv == nil || a.closed {
 		return false
 	}
 	a.clients[s] = c
@@ -279,6 +293,7 @@ func (a *Admin) mark(s *socketio.Socket, c *client) bool {
 		a.mu.Lock()
 		defer a.mu.Unlock()
 		delete(a.clients, s)
+		a.left(c)
 	})
 	return true
 }
@@ -294,7 +309,15 @@ func (a *Admin) marked(s *socketio.Socket) *client {
 	return a.clients[s]
 }
 
-var sessionEvent = socketio.NewEvent[string]("session")
+var (
+	sessionEvent = socketio.NewEvent[string]("session")
+	configEvent  = socketio.NewEvent[config]("config")
+)
+
+// config is the argument of the event of that name.
+type config struct {
+	SupportedFeatures []string `json:"supportedFeatures"`
+}
 
 // connect is the OnConnect of the admin namespace. What it sends follows the CONNECT ack.
 func (a *Admin) connect(ctx context.Context, s *socketio.Socket) error {
@@ -302,11 +325,33 @@ func (a *Admin) connect(ctx context.Context, s *socketio.Socket) error {
 	if c == nil {
 		return errInvalidCredentials
 	}
-	if c.session == "" {
-		return nil
+	if c.session != "" {
+		if err := sessionEvent.Emit(ctx, s, c.session); err != nil {
+			return err
+		}
 	}
-	return sessionEvent.Emit(ctx, s, c.session)
+	if err := configEvent.Emit(ctx, s, config{[]string{"AGGREGATED_EVENTS"}}); err != nil {
+		return err
+	}
+	if err := statsEvent.Emit(ctx, s, a.stats([]aggregated{})); err != nil {
+		return err
+	}
+	a.connected(s, c)
+	return nil
 }
 
-// event is the OnRaw of the admin namespace. It ignores every event, the commands included.
-func (a *Admin) event(context.Context, *socketio.Socket, socketio.RawEvent) error { return nil }
+// maxCommandName bounds the name of an ignored command in its record, in bytes.
+const maxCommandName = 64
+
+// event is the OnRaw of the admin namespace. It ignores every event, whatever its arguments are.
+func (a *Admin) event(ctx context.Context, s *socketio.Socket, e socketio.RawEvent) error {
+	if a.marked(s) == nil {
+		return s.Disconnect()
+	}
+	name := e.Name // any text that the client sends
+	if len(name) > maxCommandName {
+		name = strings.ToValidUTF8(name[:maxCommandName], "")
+	}
+	a.namespace().Logger().DebugContext(ctx, "admin: command ignored", "sid", ctx.Value(sidKey{}), "command", name, "reason", "read-only")
+	return nil
+}

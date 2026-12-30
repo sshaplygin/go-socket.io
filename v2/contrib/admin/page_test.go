@@ -148,6 +148,8 @@ type page struct {
 	srv  *socketio.Server
 	sid  string
 	rest []string // packets that were polled and not taken
+
+	stats []string // the server_stats that settle has left out
 }
 
 func open(t *testing.T, srv *socketio.Server) *page {
@@ -191,16 +193,18 @@ func (p *page) next() string {
 	return first
 }
 
-// settle returns the messages that come before the next PING, which it answers. Then no work is
-// left that a message has caused.
+// settle returns the messages that come before the next PING, which it answers, without the
+// server_stats. Then no work is left that a message has caused.
 func (p *page) settle() []string {
 	p.t.Helper()
 	var got []string
 	for {
-		switch m := p.next(); m {
-		case "2":
+		switch m := p.next(); {
+		case m == "2":
 			p.send("3")
 			return got
+		case p.isStats(m):
+			p.stats = append(p.stats, m)
 		default:
 			got = append(got, m)
 		}
@@ -214,19 +218,28 @@ func (p *page) expect(want string) {
 	}
 }
 
-// accepted expects the CONNECT ack of /admin and, with session set, the ID of a new session.
+func (p *page) isStats(m string) bool { return strings.HasPrefix(m, `42/admin,["server_stats",`) }
+
+const configured = `42/admin,["config",{"supportedFeatures":["AGGREGATED_EVENTS"]}]`
+
+// accepted expects what an admitted client gets, in its order: the CONNECT ack of /admin, with
+// session set the ID of a new session, the features and statistics without counts.
 func (p *page) accepted(session bool) string {
 	p.t.Helper()
 	if got := p.next(); !strings.HasPrefix(got, `40/admin,{"sid":`) {
 		p.t.Fatalf("got %s, want a CONNECT", got)
 	}
-	if !session {
-		return ""
+	id := ""
+	if session {
+		got := p.next()
+		id = strings.TrimSuffix(strings.TrimPrefix(got, `42/admin,["session","`), `"]`)
+		if len(id) != 32 || len(got) != len(id)+len(`42/admin,["session",""]`) {
+			p.t.Fatalf("got %s, want a session", got)
+		}
 	}
-	got := p.next()
-	id := strings.TrimSuffix(strings.TrimPrefix(got, `42/admin,["session","`), `"]`)
-	if len(id) != 32 || len(got) != len(id)+len(`42/admin,["session",""]`) {
-		p.t.Fatalf("got %s, want a session", got)
+	p.expect(configured)
+	if got := p.next(); !p.isStats(got) || !strings.HasSuffix(got, `,"aggregatedEvents":[]}]`) {
+		p.t.Fatalf("got %s, want server_stats without counts", got)
 	}
 	return id
 }

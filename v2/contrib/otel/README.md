@@ -4,9 +4,7 @@ Traces, metrics and trace IDs in the log records of a go-socket.io v2 server. Th
 its own, `github.com/sshaplygin/go-socket.io/v2/contrib/otel/v2`, so that the v2 module does not depend
 on OpenTelemetry.
 
-**Status.** In development, without a release. The server calls the hooks of both layers. The tests
-of this module call the hooks themselves; a test on a live server is stage 2.4O-B of the
-[roadmap](../../../docs/ROADMAP.md).
+**Status.** In development, without a release.
 
 ```go
 import (
@@ -40,7 +38,9 @@ func newServer(tracers *sdktrace.TracerProvider, meters *sdkmetric.MeterProvider
   Engine.IO hooks record.
 - The application owns the providers: it creates them before `NewHooks` and shuts them down after
   the server.
-- [example_test.go](example_test.go) has the same function with a program around it.
+- [example_test.go](example_test.go) has the same function with a program around it, and
+  [_examples/observability](../../_examples/observability/README.md) is a chat with a collector,
+  Jaeger and `/metrics`.
 - `engineio.ChainHooks` and `socketio.ChainHooks` add other observers. One to the right of this module
   sees its spans.
 - `WithoutTraces` and `WithoutMetrics` turn one part off. `WithEventAllowList` names the events that

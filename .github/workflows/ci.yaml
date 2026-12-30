@@ -81,7 +81,7 @@ jobs:
             cat reasons.txt outputs.txt
             echo '```'
           } >> "$GITHUB_STEP_SUMMARY"
-      # Not every path starts a job that runs gofmt (v2/_examples/ starts none), so the
+      # Not every path starts a job that runs gofmt (a v1-API example of v2 starts none), so the
       # format of every changed Go file is checked here.
       - name: Format of the changed Go files
         if: github.event_name == 'pull_request'
@@ -608,7 +608,7 @@ jobs:
           } >> "$GITHUB_STEP_SUMMARY"
 
   examples-v2:
-    name: Check examples v2
+    name: Examples v2
     needs: changes
     if: needs.changes.outputs.examples_v2 == 'true'
     runs-on: ubuntu-latest
@@ -622,10 +622,15 @@ jobs:
         with:
           go-version: stable
           check-latest: true
-          cache-dependency-path: v2/go.sum
-      # Stage 2.0 removed the runtime the v2/_examples applications build against, so only
-      # the identical-copy check of chat.go runs until 2.5D migrates them.
-      - name: Check the shared example sources
+          cache-dependency-path: |
+            v2/go.sum
+            v2/_examples/observability/go.sum
+      - name: Install golangci-lint
+        # As in experiments-v2: make examples lints each module.
+        run: go install github.com/golangci/golangci-lint/v2/cmd/golangci-lint@v2.15.0
+      # The examples written against the v1 API do not build until stage 2.5D migrates them: of
+      # these only the identical copies of chat.go are compared.
+      - name: Vet, format, lint and test the examples of the v2 API
         run: make examples
 
   experiments-v2:

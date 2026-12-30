@@ -7,6 +7,7 @@ import (
 	"maps"
 	"runtime"
 	"slices"
+	"sort"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -505,6 +506,79 @@ func TestFullMessage(t *testing.T) {
 		}
 		if got := u.events(); len(got) != 3 { // ui reports those of a socket that it does not show
 			t.Errorf("events %v", got)
+		}
+	})
+}
+
+// TestFullMessageLimit has lists around the largest one that a message holds, byte by byte: each arrives,
+// and none is above the limit.
+func TestFullMessageLimit(t *testing.T) {
+	const (
+		limit = 64 << 10
+		large = 28 << 10
+	)
+	for name, opts := range map[string]socketio.Options{
+		"MaxEventBytes": {MaxEventBytes: limit},
+		"MaxPayload":    {Engine: engineio.Options{MaxPayload: limit}},
+	} {
+		t.Run(name, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				srv, _, _ := start(t, opts, Options{DisableAuth: true, Mode: ModeDevelopment, MaxPayloadBytes: 1000})
+				n := serve(t, srv)
+				connect := application(t, srv, n, "/")
+				data := func(m *member, size int) {
+					socketio.SetData(m.socket, map[string]string{"text": strings.Repeat("x", size)})
+				}
+				data(connect(), large)
+				data(connect(), large)
+				last := connect()
+				complete := func(size int) bool { // or truncated
+					t.Helper()
+					data(last, size)
+					u := n.admin(t)
+					u.update()
+					defer u.app.close()
+					if u.lists != 1 {
+						t.Fatalf("no all_sockets with %d bytes of data", size)
+					}
+					if bytes := len(u.app.messages()[2]) + 1; bytes > limit { // the packet type of Engine.IO
+						t.Errorf("all_sockets has %d bytes", bytes)
+					}
+					return u.view.State == stateComplete
+				}
+				most := sort.Search(limit-2*large, func(size int) bool { return !complete(size) }) - 1
+				if most < 1000 {
+					t.Fatalf("no complete list above %d bytes of data", most)
+				}
+				for size := most - 20; size <= most+20; size++ {
+					if got := complete(size); got != (size <= most) {
+						t.Errorf("with %d bytes of data the list is complete: %v", size, got)
+					}
+				}
+			})
+		})
+	}
+}
+
+// TestSmallMessage has a record above what a message of a small Engine.MaxPayload holds: it is reduced
+// and not left out.
+func TestSmallMessage(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		srv, _, _ := start(t, socketio.Options{Engine: engineio.Options{MaxPayload: 64 << 10}}, Options{DisableAuth: true, Mode: ModeDevelopment, MaxPayloadBytes: 1000})
+		n := serve(t, srv)
+		m := application(t, srv, n, "/")()
+		large := map[string]string{"text": strings.Repeat("x", 100<<10)}
+		socketio.SetData(m.socket, large)
+		u := n.admin(t)
+		u.update()
+		if s := u.sockets[string(m.socket.ID())]; s == nil || len(s.Data) != 0 {
+			t.Errorf("the socket is shown as %+v", s)
+		}
+		socketio.SetData(m.socket, large)
+		time.Sleep(statsInterval)
+		u.update()
+		if u.view != (adminView{stateComplete, 2, 2, 0}) {
+			t.Errorf("view %+v", u.view)
 		}
 	})
 }
@@ -1038,6 +1112,36 @@ func TestFlowControl(t *testing.T) {
 			})
 		})
 	}
+}
+
+// TestSharedSession has an admin client and one of the application on a session that nobody polls. The
+// worker leaves half of the outbound bytes for the application.
+func TestSharedSession(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		const budget = 256 << 10
+		srv, a, _ := start(t, socketio.Options{OutboundQueueBytes: budget, MaxEventBytes: budget / 2}, Options{DisableAuth: true, Mode: ModeDevelopment, MaxPayloadBytes: 32 << 10})
+		n := serve(t, srv)
+		web := application(t, srv, n, "/")()
+		shared, err := srv.Namespace(bg, "/shared")
+		if err != nil {
+			t.Fatal(err)
+		}
+		p := open(t, srv)
+		p.send("40/admin,")
+		for !p.isStats(p.next()) { // the last one of the synchronization: then the worker follows
+		}
+		p.send("40/shared,")
+		synctest.Wait()
+		text := strings.Repeat("x", 8<<10)
+		for i := range 2 * budget / len(text) {
+			web.app.send(fmt.Sprintf(`2["note",%d,%q]`, i, text))
+		}
+		large := parser.Arguments{Values: []json.RawMessage{quote(strings.Repeat("y", budget/2-1<<10))}}
+		result, err := shared.To().SendPacket(bg, event(t, "large", large))
+		if err != nil || result.LocalRecipients != 1 || a.marks() != 1 {
+			t.Errorf("%d recipients (%v), %d admin clients: the worker has filled the session", result.LocalRecipients, err, a.marks())
+		}
+	})
 }
 
 // TestStalledClient has clients that stop reading during a write, or only stop polling. No socket

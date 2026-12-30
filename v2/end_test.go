@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"net"
 	"net/http"
 	"runtime"
 	"strings"
@@ -19,6 +20,7 @@ import (
 	"github.com/sshaplygin/go-socket.io/v2/engineio"
 	"github.com/sshaplygin/go-socket.io/v2/engineio/transport"
 	"github.com/sshaplygin/go-socket.io/v2/engineio/transport/polling"
+	"github.com/sshaplygin/go-socket.io/v2/engineio/transport/websocket"
 )
 
 // inBubble runs test with a server and a client without a network in a synctest bubble. The
@@ -181,16 +183,26 @@ func TestSocketClose(t *testing.T) {
 	})
 
 	// A client closes the connection when it has read the DISCONNECT of its last namespace. The
-	// drain is the first cause all the same.
+	// drain is the first cause all the same. The websocket client ends without a close frame: the
+	// server answers such a frame, and its writer is held here.
 	t.Run("the peer closes", func(t *testing.T) {
 		overTransports(t, func(t *testing.T, tr transport.Transport) {
 			f, g := startGated(t, Options{})
 			left := f.onDisconnect(f.namespace("/"))
-			p := f.dial(tr)
+			var p *peer
+			leave := func() { _ = p.conn.Close() }
+			if ws, ok := tr.(*websocket.Transport); ok {
+				ws.NetDial = func(network, addr string) (net.Conn, error) {
+					conn, err := net.Dial(network, addr)
+					leave = func() { _ = conn.Close() }
+					return conn, err
+				}
+			}
+			p = f.dial(tr)
 			s := f.connect(p, "/")
 			reopen := f.stallWriter(g, s)
 			require.NoError(t, s.Close())
-			go func() { _ = p.conn.Close() }() // over polling its last request waits for an answer
+			go leave() // over polling its last request waits for an answer
 			receive(t, s.ses.done)
 			reopen()
 			require.Equal(t, "forced close", s.ses.conn.CloseReason())

@@ -1010,7 +1010,7 @@ func TestServerEnd(t *testing.T) {
 		p.send("0/b,")
 		p.send("1")
 		// Two frames with 6 bytes of header and mask: the close must find no unread data, or
-		// it resets the connection (Shutdown).
+		// it resets the connection.
 		sent := int64(len("40/b,") + len("41") + 2*6)
 		require.Eventually(t, func() bool { return g.read.Load() == read+sent }, waitFor, time.Millisecond)
 		reopen()

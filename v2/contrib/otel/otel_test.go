@@ -252,7 +252,7 @@ func TestSpans(t *testing.T) {
 		"connects": {func(f *fixture, ctx context.Context) {
 			f.connect(ctx, chat, nil)
 			f.connect(ctx, chat, errors.New("denied"))
-			f.connect(ctx, socketio.SocketInfo{SID: "s1", Namespace: "/none"}, errors.New("Invalid namespace")) //nolint:staticcheck // the text of the server
+			f.connect(ctx, socketio.SocketInfo{SID: "s1", Namespace: "/none"}, socketio.ErrUnknownNamespace)
 		}, []string{
 			"socketio.connect /chat: server" + linked + "{" + socket,
 			"socketio.connect /chat: server" + linked + "Error(denied) {error=denied " + socket,
@@ -488,7 +488,7 @@ func TestMetricAttributesBounded(t *testing.T) {
 			s := engineio.SessionInfo{SID: n, Transport: "polling", RemoteAddr: n}
 			ctx := f.session(s)
 			f.engine.SessionClose(ctx, s, engineio.CloseReason(n), errors.New(n), time.Second)
-			f.connect(ctx, socketio.SocketInfo{SID: n, Namespace: "/" + n}, errors.New("Invalid namespace")) //nolint:staticcheck // the text of the server
+			f.connect(ctx, socketio.SocketInfo{SID: n, Namespace: "/" + n}, socketio.ErrUnknownNamespace)
 			f.connect(ctx, socketio.SocketInfo{SID: n, SocketID: n, Namespace: "/chat"}, errors.New(n))
 			f.event(ctx, socketio.EventInfo{Socket: chat, Event: n, AckID: uint64(i), NeedAck: true},
 				socketio.EventResult{Result: socketio.EventResultNoHandler, Err: errors.New(n)}, nil)

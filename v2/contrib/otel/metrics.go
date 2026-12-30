@@ -2,6 +2,7 @@ package otelsocketio
 
 import (
 	"context"
+	"errors"
 	"time"
 
 	"go.opentelemetry.io/otel"
@@ -162,18 +163,13 @@ func (m *instruments) connect(ctx context.Context, s socketio.SocketInfo, err er
 	switch {
 	case err == nil:
 		add(ctx, m.sockets, 1, nsp(name))
-	case errorText(err) == invalidNamespace:
+	case errors.Is(err, socketio.ErrUnknownNamespace):
 		name, result = unknown, socketio.ConnectResultUnknownNamespace
 	default:
 		result = socketio.ConnectResultError
 	}
 	count(ctx, m.connects, nsp(name), attribute.String("result", result))
 }
-
-// invalidNamespace is the text of the error for a CONNECT to a namespace that does not exist,
-// as Node sends it to the client (docs/V2_PROTOCOL.md). The root package exports no error for
-// it.
-const invalidNamespace = "Invalid namespace"
 
 func (m *instruments) event(ctx context.Context, name, event string, r socketio.EventResult) {
 	if m == nil {
@@ -207,9 +203,9 @@ func (m *instruments) adapterMessage(ctx context.Context, dir engineio.Direction
 	if m == nil {
 		return
 	}
-	result := "ok"
+	result := socketio.AdapterResultOK
 	if err != nil {
-		result = "error"
+		result = socketio.AdapterResultError
 	}
 	direction := attribute.String("direction", dir.String())
 	count(ctx, m.adapterMessages, nsp(msg.Namespace), direction, attribute.String("kind", msg.Kind), attribute.String("result", result))
@@ -243,12 +239,13 @@ func (b *bridge) writeBufferFull(ctx context.Context, s socketio.SocketInfo) {
 // closeReason returns the attribute of the reason of a session or a socket. An application can
 // close a session with a reason of its own, which can hold anything.
 func closeReason(reason string) attribute.KeyValue {
-	switch engineio.CloseReason(reason) {
-	case engineio.CloseTransportClose, engineio.CloseTransportError, engineio.ClosePingTimeout,
-		engineio.CloseForced, engineio.CloseServerShuttingDown, engineio.CloseParseError,
-		// The reasons of Namespace.OnDisconnect that Engine.IO does not have.
-		"client namespace disconnect", "server namespace disconnect", "connect timeout",
-		"write buffer full", "handler queue full":
+	switch reason {
+	case socketio.DisconnectReasonTransportClose, socketio.DisconnectReasonTransportError,
+		socketio.DisconnectReasonPingTimeout, socketio.DisconnectReasonParseError,
+		socketio.DisconnectReasonShutdown, socketio.DisconnectReasonClientDisconnect,
+		socketio.DisconnectReasonServerDisconnect, socketio.DisconnectReasonConnectTimeout,
+		socketio.DisconnectReasonWriteBufferFull, socketio.DisconnectReasonHandlerQueueFull,
+		string(engineio.CloseForced): // of a session only
 	default:
 		reason = unknown
 	}

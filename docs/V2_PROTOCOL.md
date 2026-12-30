@@ -34,8 +34,9 @@ described in [PROTOCOL.md](PROTOCOL.md#engineio-protocol-v3).
   caps the messages the server writes (see WebSocket framing below).
   A polling session is open once `OPEN` is in the answer to the request that opens it, because no
   other request can name the session before. When that request ends first (its context is done, the
-  write fails or `ConnInitor` panics), the handshake fails and the session leaves the server;
-  no session waits for a first poll without a bound. After `OPEN` the ping timeout bounds it.
+  write fails, `ConnInitor` panics or closes the session), the handshake fails and the session leaves
+  the server; no session waits for a first poll without a bound. The answer to such a request is
+  HTTP 400 with code 3, not a `NOOP` or `CLOSE`: `engine.io-client` would wait for `OPEN` after them. After `OPEN` the ping timeout bounds it.
 - Heartbeat: the server sends `PING` (`2`)
   `pingInterval` after the handshake and `pingInterval` after each `PONG` (`3`), as the Node
   server does, and closes the session with reason `ping timeout` when no `PONG` arrives within
@@ -50,7 +51,9 @@ described in [PROTOCOL.md](PROTOCOL.md#engineio-protocol-v3).
   write timeout below. A `PONG` counts only as the answer to a `PING` that has been written, and
   once; any other one is ignored. A polling client that sends `PONG`s and never polls gets no
   `PING`, so its session ends with `ping timeout`, where the Node server lets each `PONG`
-  extend it. A `PING` from the
+  extend it. Only a `PONG` ends the wait: the Node server also starts `pingTimeout` again, once for each
+  `PING`, when another packet arrives while the `PONG` is due, so a client whose large message delays its
+  `PONG` for longer than `pingTimeout` keeps its session there and loses it here. A `PING` from the
   client is not answered: it closes the session with reason `transport error` and
   `invalid heartbeat direction`, as on the Node server. The Go client (`engineio/client`)
   sends no `PING`; its `NextReader` answers each `PING` with `PONG`, and when no `PING`
@@ -156,11 +159,15 @@ described in [PROTOCOL.md](PROTOCOL.md#engineio-protocol-v3).
   websocket each message is a data message of its own.
 - Polling payload: packets are
   separated by the record separator `0x1e`; binary packets are base64 behind a `b`
-  prefix; every body is `text/plain; charset=UTF-8`, and a POST of `application/octet-stream`
-  is HTTP 400. A POST body is read up to the transport's `MaxPayload` (default 1 MiB,
+  prefix; every body that this module sends is `text/plain; charset=UTF-8`. As on the Node server,
+  a POST may have any `Content-Type`, or none, except `application/octet-stream`, which is HTTP 400
+  here also with parameters or capitals; `python-engineio` sends `text/plain` without a charset. The
+  body is UTF-8, whatever charset the header names. A POST body is read up to the transport's `MaxPayload` (default 1 MiB,
   `polling.Transport.MaxPayload`) before it is decoded: an announced or actual size over it is
   HTTP 413 and delivers nothing; a malformed body is HTTP 400, delivers nothing and ends
-  the session. The server does not limit its responses: a response carries every packet the
+  the session. A POST refused for its content type or its size does not end the session: the server goes
+  on until the client sends `CLOSE` or the ping timeout, where the Node server ends it at once with
+  `transport error`. The server does not limit its responses: a response carries every packet the
   session writers hand over at once. The Go client reads a response (and the open
   response) up to the same `MaxPayload`; a longer one ends the session with
   `payload.ErrTooLarge`, which readers see, and a longer poll response also with `CLOSE`. The client batches its POSTs up to the
@@ -229,8 +236,16 @@ server->>server: close old conn
   of the moment the server accepts the websocket connection: one timer, started then, bounds
   the probe, its answer and `UPGRADE`, and the probe does not extend it. If anything else
   follows the probe or the timer expires, the upgrade fails: the websocket connection is
-  closed and the session stays on polling, which was never paused. If the
-  session closes during the upgrade (for example on a ping timeout), it ends at once with its
+  closed and the session stays on polling, which was never paused.
+
+  `UPGRADE` switches the session once the application has read the POST bodies that were received in
+  full and a poll response in progress is written. If the session closes meanwhile, the upgrade ends
+  with it; the ping timeout bounds an application that does not read. A POST whose body is not
+  complete when `UPGRADE` arrives is not waited for: its packets are dropped and it gets HTTP 400
+  when it ends, where the Node server destroys the request. `engine.io-client` sends `UPGRADE` only
+  after the answers to its POSTs.
+
+  If the session closes during the upgrade (for example on a ping timeout), it ends at once with its
   polling connection and is not switched. The websocket connection is closed with it before the
   answer to the probe. After it, the connection stays open until the client sends `UPGRADE` or
   leaves, or the upgrade timer expires: a client that pauses polling and reads the close of the
@@ -266,7 +281,7 @@ server->>server: close old conn
   | 0 | `Transport unknown` | 400 | `transport` is not one of `Options.Transports` |
   | 1 | `Session ID unknown` | 400 | no session has the `sid`, or the session is closed but still registered and the request is a poll, a POST or a websocket request (the Node server deletes a closed client) |
   | 2 | `Bad handshake method` | 400 | a handshake (no `sid`) that is neither GET nor an OPTIONS preflight |
-  | 3 | `Bad request` | 400 | for an open session, a poll while another one waits, a transport change it cannot make or a websocket request while it is upgrading or already on websocket; a failed session start; a polling request that is not GET, POST or OPTIONS |
+  | 3 | `Bad request` | 400 | for an open session, a poll while another one waits, a transport change it cannot make or a websocket request while it is upgrading or already on websocket; a handshake that ends without `OPEN` in its answer; a polling request that is not GET, POST or OPTIONS |
   | 4 | `Forbidden` | 403 | `Options.RequestChecker` returned an error |
   | 5 | `Unsupported protocol version` | 400 | `EIO` is missing or not `4` |
 
@@ -274,7 +289,9 @@ server->>server: close old conn
   as a CORS preflight (HTTP 200, with the CORS headers unless `DisableCORS` is set). On the websocket transport it gets
   the WebSocket transport's rejection of a request that is not an upgrade (HTTP 405 from
   `gobwas/ws`, below) and is logged with `reason="accept"`.
-  A failed transport accept (HTTP 502), a writer without `http.Hijacker` (HTTP 501), a
+  A handshake with a server that has been closed (`engineio.Server.Close`; `Shutdown` or `Close` of a
+  Socket.IO server from its beginning) gets HTTP 503 with the plain text `server shutting down`, before
+  any other check. A failed transport accept (HTTP 502), a writer without `http.Hijacker` (HTTP 501), a
   rejected polling POST (HTTP 400 or 413, above) and a poll whose write deadline has passed
   (HTTP 500) are plain text.
   So are the WebSocket transport's own handshake answers: HTTP 403 when `CheckOrigin` refuses

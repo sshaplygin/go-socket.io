@@ -573,13 +573,14 @@ func TestCloseDuringDrainKeepsFrameDeliverable(t *testing.T) {
 
 // TestCloseTellsThePeer: Close ends the read and the write in progress at once, and the peer reads
 // a close frame and the end of the connection although it has sent data that nobody reads, which
-// would turn a plain close into a reset. After a write that was cut there is no frame. The socket
-// is closed when the peer has closed its end, or after closeTimeout.
+// would turn a plain close into a reset, on the server and on the client. The socket is closed when
+// the peer has closed its end, or after closeTimeout. TestCloseCutsTheWrite has the frame that must
+// not follow a write that was cut.
 func TestCloseTellsThePeer(t *testing.T) {
-	start := func(t *testing.T) (*messageConn, *net.TCPConn, *closeRecorder) {
+	start := func(t *testing.T, client bool) (*messageConn, *net.TCPConn, *closeRecorder) {
 		s, p := tcpPair(t)
 		rec := &closeRecorder{TCPConn: s, closed: make(chan struct{})}
-		c, err := newMessageConn(rec, nil, false, 1<<30, 0)
+		c, err := newMessageConn(rec, nil, client, 1<<30, 0)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -596,9 +597,10 @@ func TestCloseTellsThePeer(t *testing.T) {
 			t.Fatal("Close left the socket open")
 		}
 	}
-	for _, unread := range []bool{false, true} {
-		t.Run(fmt.Sprintf("unread data %v", unread), func(t *testing.T) {
-			c, p, rec := start(t)
+	for _, end := range []struct{ client, unread bool }{{false, false}, {false, true}, {true, false}, {true, true}} {
+		unread := end.unread
+		t.Run(fmt.Sprintf("client %v, unread data %v", end.client, unread), func(t *testing.T) {
+			c, p, rec := start(t, end.client)
 			read := make(chan error, 1)
 			if unread {
 				if err := wsutil.WriteClientBinary(p, bytes.Repeat([]byte{1}, 64<<10)); err != nil {
@@ -608,6 +610,7 @@ func TestCloseTellsThePeer(t *testing.T) {
 			} else {
 				go func() { _, _, err := c.readMessage(); read <- err }()
 			}
+			began := time.Now()
 			if err := c.Close(); err != nil {
 				t.Fatal(err)
 			}
@@ -631,13 +634,16 @@ func TestCloseTellsThePeer(t *testing.T) {
 				_ = p.Close()
 			}
 			socketClosed(t, rec)
+			if d := time.Since(began); unread && d < closeTimeout/2 {
+				t.Errorf("socket closed after %v, while the peer could still send; want about %v", d, closeTimeout)
+			}
 			if err := c.Close(); err != nil {
 				t.Errorf("second Close = %v", err)
 			}
 		})
 	}
 	t.Run("stalled write", func(t *testing.T) {
-		c, p, rec := start(t)
+		c, p, rec := start(t, false)
 		written := make(chan error, 1)
 		go func() {
 			// Windows takes a write of any size at once while its send buffer has room.

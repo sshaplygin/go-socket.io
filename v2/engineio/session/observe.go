@@ -387,6 +387,14 @@ func (k *sink) Wrote(ft frame.Type, pt packet.Type, data []byte, borrowed bool) 
 	}
 }
 
+func (k *sink) WroteNoop() {
+	if f := k.s.out.Load(); f != nil && f.active.Load() {
+		f.add(k.transport, frame.String, packet.NOOP, nil, false, true)
+	}
+}
+
+func (k *sink) Wait() { k.s.out.Load().deliver(true) }
+
 func (k *sink) Later() {
 	if f := k.s.out.Load(); f != nil && f.pending.Load() > 0 {
 		go f.deliver(true)

@@ -123,7 +123,11 @@ func (c Options) Normalize() (Options, error) {
 type CheckerFunc func(*http.Request) (http.Header, error)
 
 // ConnInitorFunc is called on the goroutine of the request with the connection of a new session.
-// A session whose ConnInitor panics is closed; the panic goes on to the HTTP server.
+// Server.Accept returns the connection once it has returned, so it is the place for Conn.SetContext.
+// It must not read or write packets: over polling the client gets OPEN, and can poll, only after it.
+// Over websocket OPEN does not wait for it, so the hooks of the session can run at the same time. It
+// may close the connection: the handshake then fails, over websocket unless OPEN has been
+// written. A session whose ConnInitor panics is closed; the panic goes on to the HTTP server.
 type ConnInitorFunc func(*http.Request, Conn)
 
 func (c *Options) getLogger() *slog.Logger {

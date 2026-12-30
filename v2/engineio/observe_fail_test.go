@@ -8,6 +8,7 @@ import (
 	"net"
 	"net/http"
 	"net/http/httptest"
+	"runtime"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -368,4 +369,30 @@ func TestPreviewsDecidedAtOpen(t *testing.T) {
 			require.Zero(t, redacted.Load())
 		}
 	}
+}
+
+// TestOpenHookEndsItsGoroutine: a SessionOpen that calls runtime.Goexit, as t.FailNow does, closes
+// the session, which leaves the server and has no SessionClose; an upgrade that waits for the open is
+// answered.
+func TestOpenHookEndsItsGoroutine(t *testing.T) {
+	var log hookLog
+	entered, release := make(chan string, 1), make(chan struct{})
+	h := log.hooks()
+	h.SessionOpen = func(_ context.Context, s engineio.SessionInfo) context.Context {
+		entered <- s.SID
+		<-release
+		runtime.Goexit()
+		return nil
+	}
+	f := newGuardFixture(t, &engineio.Options{Hooks: h, PingInterval: time.Hour})
+	status, _ := request(t, http.MethodGet, f.url+"/?EIO=4&transport=polling", "", nil)
+	require.Equal(t, http.StatusOK, status)
+	sid := receive(t, entered, "SessionOpen")
+	refused := make(chan error, 1)
+	go func() { _, err := f.dial(t, sid, nil); refused <- err }()
+	waitGoroutine(t, "the upgrade waits", func(s string) bool { return strings.Contains(s, "session.(*Session).beginStep(") })
+	close(release)
+	requireRefused(t, receive(t, refused, "the answer to the upgrade"), unknownSID)
+	require.Eventually(t, func() bool { return f.srv.Count() == 0 }, 5*time.Second, time.Millisecond)
+	require.Empty(t, log.find("SessionClose", "UpgradeStart"))
 }

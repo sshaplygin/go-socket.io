@@ -242,7 +242,8 @@ func (s *Server) serveNew(w http.ResponseWriter, r *http.Request, hs *handshake,
 	}
 
 	hs.stage = HandshakeResultInit
-	newSession, err := s.newSession(hs, conn, t.Name())
+	inited := make(chan bool, 1) // whether ConnInitor has returned
+	newSession, err := s.newSession(hs, conn, t.Name(), inited)
 	if err != nil {
 		internal.WriteError(w, http.StatusBadRequest, internal.CodeBadRequest)
 		s.refuse(hs, r, RejectInit, err)
@@ -254,9 +255,15 @@ func (s *Server) serveNew(w http.ResponseWriter, r *http.Request, hs *handshake,
 		if !returned { // a panic of the application, which net/http can recover
 			internal.Abort(newSession, errPanicked)
 			s.forget(newSession.ID()) // unless it has been open, initFailed does this too
+			select {
+			case inited <- false:
+			default: // ServeHTTP has panicked
+			}
 		}
 	}()
+	internal.SetHandshake(conn, r)
 	s.connInitor(r, newSession)
+	inited <- true
 	newSession.ServeHTTP(w, r)
 	returned = true
 	internal.RequestEnded(newSession)
@@ -291,8 +298,9 @@ func (s *Server) Remove(sid string) {
 	s.sessions.Remove(sid)
 }
 
-// newSession creates the session of hs, which ends the handshake unless newSession fails.
-func (s *Server) newSession(hs *handshake, conn transport.Conn, reqTransport string) (*session.Session, error) {
+// newSession creates the session of hs, which ends the handshake unless newSession fails. Accept gets
+// the session once it is open and inited has true; false means that the caller has closed it.
+func (s *Server) newSession(hs *handshake, conn transport.Conn, reqTransport string, inited <-chan bool) (*session.Session, error) {
 	params := transport.ConnParameters{
 		PingInterval: s.pingInterval,
 		PingTimeout:  s.pingTimeout,
@@ -315,8 +323,25 @@ func (s *Server) newSession(hs *handshake, conn transport.Conn, reqTransport str
 
 	h := hs.Handshake
 	go func(newSession *session.Session) {
-		if err := internal.Open(newSession, h); err != nil {
+		returned := false
+		defer func() {
+			if !returned { // a hook of the application has ended this goroutine, and Open the session
+				s.forget(newSession.ID())
+			}
+		}()
+		err := internal.Open(newSession, h)
+		returned = true
+		if err != nil {
 			return // initFailed has removed it
+		}
+		select {
+		case ok := <-inited:
+			if !ok {
+				return
+			}
+		case <-s.closed:
+			s.drop(newSession)
+			return
 		}
 
 		select {

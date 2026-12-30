@@ -399,12 +399,22 @@ are recorded in Git commits and PRs; see the [contribution policy](../CONTRIBUTI
 
 ### Changed
 
+- A polling POST may have any `Content-Type`, or none, except `application/octet-stream`, as on the
+  Node server. Before, it needed `text/plain` with the charset UTF-8, so that `python-socketio`, which
+  sends no charset, could not connect over polling.
 - `engineio/transport/websocket`: `Close` ends an open connection with a close frame without a
   status and a FIN, as the Node server does, and closes the socket when the peer has closed its
   end, at most two seconds later. Before, it closed the socket at once.
 - A `PONG` counts only as the answer to a `PING` that was written (roadmap 2.4E). A polling
   client that sends `PONG`s and never polls loses its session with `ping timeout`; before, it
   kept the session and each `pingInterval` added a goroutine that waited to send a `PING`.
+- `engineio.Server.Accept` returns a session only when its `ConnInitor` has returned. Before, it could
+  return a websocket session earlier, and `Conn.Context` raced with the `SetContext` of the `ConnInitor`.
+- A polling handshake that ends without `OPEN`, because the deadline of its request has passed or its
+  session was closed, is answered with HTTP 400 and code 3, and has one `RequestRejected`, with the
+  reason `init`. Before, the answer after the deadline was a `NOOP` with status 200, so that the
+  client waited for its own timeout, and a session closed by `ConnInitor` had a second
+  `RequestRejected`, with `unknown sid`.
 - A polling handshake whose request ends before the `OPEN` packet is in its answer fails, and a
   session whose `ConnInitor` panics is closed, also on websocket; both leave the server. Before, such
   a polling session waited for ever for a poll that could not come.
@@ -631,6 +641,21 @@ are recorded in Git commits and PRs; see the [contribution policy](../CONTRIBUTI
 
 ### Fixed
 
+- A websocket connection over TLS whose peer does not read is closed at most two seconds after
+  `Close`, as over TCP. Before, it could stay open for six, because `crypto/tls` gives its
+  `close_notify` five seconds.
+- A `SessionOpen` hook that ends its goroutine, as `t.FailNow` does, closes the session. Before, the
+  session stayed in the server for ever, and an upgrade request for it was never answered.
+- However many upgrades of a polling session fail after their probe, one goroutine with one `NOOP`
+  waits for the next poll. Before, each of them left one until that poll or the end of the session.
+- The `NOOP`s that answer the polls of a connection which an upgrade has paused, or whose request has
+  reached its deadline, no longer pile up behind a slow `PacketWrite`: such a poll ends when the hook
+  has had its `NOOP`.
+- A client that sent `UPGRADE` while the body of a POST was not complete held the upgrade, its
+  websocket connection and `SessionClose` until the read deadline of the body, without a bound behind a
+  `ResponseWriter` that has none, also when the session was closed meanwhile. The upgrade does not wait
+  for such a body any more, and drops it; one that waits for the application or for a write ends when
+  the session closes.
 - A CONNECT or DISCONNECT whose namespace ends the packet without a comma, such as `0/random`, is
   read as by Node. Before, it closed the connection as malformed. The official Socket.IO v5 test
   suite sends such packets.

@@ -60,6 +60,11 @@ type PacketSink interface {
 	// its own making, or whose writer may have returned before Wrote; for the others the
 	// session calls the hooks on the goroutine of the writer.
 	Later()
+	// WroteNoop is Wrote for the NOOP with which a connection answers a poll itself, on the
+	// goroutine of the poll. The goroutine then calls Wait, which returns when the hook has had the
+	// packet: a client can poll again and again, and the packets must not pile up.
+	WroteNoop()
+	Wait()
 }
 
 // PacketSource is a connection that tells its sink every packet that it writes. The session
@@ -74,6 +79,17 @@ var SetPayloadSink func(p io.Closer, sink PacketSink)
 // reports a request of the session that conn answers with an error. It does nothing for another
 // connection. Package polling sets it; engineio.Server calls it.
 var SetRejected func(conn io.Closer, rejected func(r *http.Request, reason string, err error))
+
+// SetHandshake tells conn, a connection that a polling transport has accepted, that r opens its
+// session. If the answer to r cannot have the OPEN packet, conn answers with an error and does not
+// report it: the session has failed, which the server reports. It does nothing for another
+// connection. Package polling sets it; engineio.Server calls it before it serves r.
+var SetHandshake func(conn io.Closer, r *http.Request)
+
+// FlushOpen is the FlushOutContext of p, a *payload.Payload, for the poll that opens the session:
+// where that writes a NOOP, FlushOpen writes nothing and returns an error. Package payload sets it;
+// package polling calls it.
+var FlushOpen func(ctx context.Context, p io.Closer, w io.Writer) error
 
 // The reasons of a rejected request; package engineio exports and documents them.
 const (

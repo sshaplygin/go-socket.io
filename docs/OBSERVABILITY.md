@@ -90,14 +90,16 @@ slows the client, whose POST is answered when its body has been read, and these 
 a hook, with their payloads if there is a redactor: those of the writes in progress, one that the
 reader has read, and the two that an upgrade reads from its connection, for each upgrade that the
 client starts meanwhile. A writer or the reader calls the hook for the packets before its own, and
-then hands over.
+then hands over. A poll that the connection answers with a `NOOP` itself, because an upgrade has
+paused it or the deadline of the request has passed, ends when `PacketWrite` has had that `NOOP`: one
+of them waits for each such poll in progress.
 
 The goroutines of the heartbeat and of an upgrade wait for no other goroutine's calls. Each time
 one of them has a packet it makes at most two calls of a packet hook, its own included, and none
 for a packet that a writer or the reader waits for. The control packets that the session itself
 writes have no goroutine that waits for them: `OPEN`, a `PING` for each ping interval, the `PONG`
-and the `NOOP`s of an upgrade, and the `NOOP` or `CLOSE` that answers a poll of a paused or closed
-connection. They wait behind a slow `PacketWrite`, one for each of these events, and a goroutine
+and the `NOOP`s of an upgrade, and the `NOOP` or `CLOSE` that answers the poll which waits when the
+session ends. They wait behind a slow `PacketWrite`, one for each of these events, and a goroutine
 that the library starts reports those that are left when the others have made their calls. Once
 the session is closed nobody waits, and the packets that are left are reported in the same way.
 While a hook holds the heartbeat goroutine (`PingSent`, `PacketWrite` of a `PING`), the session
@@ -108,6 +110,10 @@ net/http does; on another one the panic ends the process. The operation whose st
 no end hook. A packet whose redactor or hook panics is not reported again; the packets that waited
 behind it are reported with the next packet of that session and direction. A handshake or an upgrade in which other application code panics, such as the
 `RequestChecker`, `ConnInitor` or the transport, ends with the error `panic in application code`.
+
+A hook must not call `runtime.Goexit` either, as `t.FailNow` of a test does. It ends the goroutine with
+what that was doing: a `SessionOpen` that does so closes its session, which has no `SessionClose` and
+does not reach `Accept`.
 
 **Metadata.** What a hook gets is borrowed for the call: copy what you keep, `Preview` above all.
 Error texts, reasons and addresses are at most 1024 bytes long; a cut error still matches with
@@ -180,9 +186,9 @@ The reason of `RequestRejected`, one of the `Reject...` constants, is the `reaso
 | `bad method` | a polling request with another method than `GET`, `POST` and `OPTIONS` | WARN |
 | `flush` | a poll that overlaps another one, or that fails because the deadline of the application for writes has passed | WARN |
 | `flush again` | a later poll with that failure, or one after the close | DEBUG |
-| `content type` | a POST without a polling content type | DEBUG |
+| `content type` | a POST of the type `application/octet-stream` | DEBUG |
 | `too large` | a POST over `MaxPayload` | DEBUG |
-| `post` | a POST whose body cannot be read or decoded, that overlaps another one, or whose session ends | DEBUG |
+| `post` | a POST whose body cannot be read or decoded, that overlaps another one, that an upgrade overtakes, or whose session ends | DEBUG |
 | `server closed` | a handshake that comes after `Server.Close`, or after `Shutdown` or `Close` of a Socket.IO server began; the answer is 503 | DEBUG |
 
 ## Socket.IO hooks
@@ -438,8 +444,13 @@ the hook, so that a handler can add the trace of the application. A failed opera
 
 `transport` in `handshake start` and `request rejected` is the name in the request. `dir` is `in` or
 `out`, seen from the server, `frame` is `text` or `binary`, and `payload` is the preview, present
-only when there is one. The other records of the engineio packages name a failure with `err` that no
-hook has, such as a connection that does not close. They are at DEBUG, except
+only when there is one. The other records of the engineio packages name with `err` a failure of one
+step, such as a connection that does not close, and most of these have no hook. Three come in addition to
+the record of a hook, so do not count them: `engineio: unsupported content type` and
+`engineio: post payload failed` before the `request rejected` of the same POST, and
+`engineio: upgrade probe failed` before an `upgrade end`, whose `err` is that failure unless the upgrade
+timed out or the session closed. `engineio: upgrade noop failed` is no fault: a `NOOP` that waits for a
+poll when `UPGRADE` arrives or the session closes ends so. These records are at DEBUG, except
 `engineio: close reader failed` of a client, at WARN when its `Dial` cannot close the reader of the
 `OPEN` packet. On the server they have the context of the request, session or upgrade. A record of
 a client has `context.Background()`.

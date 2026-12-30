@@ -101,7 +101,10 @@ func TestServerPost(t *testing.T) {
 		{"empty record", text, "4a\x1e\x1e4b", false, http.StatusBadRequest, nil},
 		{"v3 length prefix", text, "9:4abcd", false, http.StatusBadRequest, nil},
 		{"octet-stream is v3 only", "application/octet-stream", "4a", false, http.StatusBadRequest, nil},
-		{"no content type", "", "4a", false, http.StatusBadRequest, nil},
+		{"octet-stream with a parameter", "application/octet-stream; charset=UTF-8", "4a", false, http.StatusBadRequest, nil},
+		{"no charset, as python-engineio", "text/plain", "4a", false, http.StatusOK, []string{"a"}},
+		{"no content type", "", "4a", false, http.StatusOK, []string{"a"}},
+		{"another content type", "text/html", "4a", false, http.StatusOK, []string{"a"}},
 	}
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {

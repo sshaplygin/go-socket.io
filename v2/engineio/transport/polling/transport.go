@@ -23,6 +23,11 @@ func init() {
 			c.log = internal.ClientLogger(log)
 		}
 	}
+	internal.SetHandshake = func(conn io.Closer, r *http.Request) {
+		if c, ok := conn.(*serverConn); ok {
+			c.opens.Store(r)
+		}
+	}
 	internal.SetRejected = func(conn io.Closer, rejected func(*http.Request, string, error)) {
 		if c, ok := conn.(*serverConn); ok {
 			c.onRejected = rejected

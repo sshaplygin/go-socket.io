@@ -12,7 +12,7 @@ import (
 	"github.com/sshaplygin/go-socket.io/v2/engineio/packet"
 )
 
-// recordingSink keeps the packets of an internal.PacketSink, and "later" for each call of Later.
+// recordingSink keeps the packets of an internal.PacketSink and the calls of its other methods.
 type recordingSink struct{ got []string }
 
 func (s *recordingSink) Wrote(_ frame.Type, pt packet.Type, data []byte, borrowed bool) {
@@ -22,7 +22,9 @@ func (s *recordingSink) Wrote(_ frame.Type, pt packet.Type, data []byte, borrowe
 	}
 	s.got = append(s.got, text)
 }
-func (s *recordingSink) Later() { s.got = append(s.got, "later") }
+func (s *recordingSink) Later()     { s.got = append(s.got, "later") }
+func (s *recordingSink) WroteNoop() { s.got = append(s.got, "own noop") }
+func (s *recordingSink) Wait()      { s.got = append(s.got, "wait") }
 
 // stuckWriter blocks in Write until release is closed.
 type stuckWriter struct{ entered, release chan struct{} }
@@ -35,8 +37,8 @@ func (w stuckWriter) Write(p []byte) (int, error) {
 
 // TestPacketSink: the sink gets the packets of each body in their order before the write. The
 // calls that follow it are left to the writers, except for a packet without a writer that waits
-// for the body: the NOOP that answers a poll of a paused payload, and the packets of a body
-// that is being written when the payload closes.
+// for the body: FlushOut waits for the hook of the NOOP that answers a poll of a paused payload, and
+// leaves the packets of a body that is being written when the payload closes to another goroutine.
 func TestPacketSink(t *testing.T) {
 	sink := &recordingSink{}
 	p := New(0, 0)
@@ -57,7 +59,7 @@ func TestPacketSink(t *testing.T) {
 	var body bytes.Buffer
 	require.NoError(t, p.FlushOut(&body))
 	require.Equal(t, "6", body.String())
-	require.Equal(t, []string{"noop ", "later"}, sink.got)
+	require.Equal(t, []string{"own noop", "wait"}, sink.got)
 	p.Resume()
 
 	sink.got = nil

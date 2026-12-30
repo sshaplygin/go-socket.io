@@ -7,6 +7,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"net/url"
+	"strings"
 	"testing"
 	"time"
 
@@ -260,4 +261,75 @@ func TestHandshakeRequest(t *testing.T) {
 		require.Equal(t, engineio.HandshakeRequest{}, s.HandshakeRequest())
 		require.Equal(t, context.Background(), s.LifetimeContext())
 	})
+}
+
+// TestAcceptAfterConnInitor: Accept returns a session only when its ConnInitor has returned, on
+// both transports, so that the application finds what the ConnInitor has set. On websocket the
+// session is open before. The race detector finds a Context that does not follow the SetContext.
+func TestAcceptAfterConnInitor(t *testing.T) {
+	for _, name := range []string{"polling", "websocket"} {
+		t.Run(name, func(t *testing.T) {
+			var log hookLog
+			release := make(chan struct{})
+			f := newGuardFixture(t, &engineio.Options{Hooks: log.hooks(), ConnInitor: func(_ *http.Request, c engineio.Conn) {
+				<-release
+				c.SetContext("user")
+			}})
+			accepted := make(chan any, 1)
+			go func() {
+				conn, err := f.srv.Accept()
+				if err != nil {
+					accepted <- err
+					return
+				}
+				accepted <- conn.Context()
+				_ = conn.Close()
+			}()
+			opened := make(chan error, 1)
+			go func() {
+				if name == "websocket" {
+					_, err := f.dial(t, "", nil)
+					opened <- err
+					return
+				}
+				resp, err := http.Get(f.url + "/?EIO=4&transport=polling")
+				if err == nil {
+					err = resp.Body.Close()
+				}
+				opened <- err
+			}()
+			if name == "websocket" {
+				log.wait(t, "SessionOpen", 1)
+				require.Eventually(t, func() bool {
+					for _, s := range engineGoroutines(nil) {
+						if strings.Contains(s, "newSession.func") && strings.Contains(s, "[select") {
+							return true
+						}
+					}
+					return len(accepted) > 0
+				}, 5*time.Second, time.Millisecond, "the session waits for ConnInitor")
+			}
+			require.Empty(t, accepted, "Accept returns before ConnInitor")
+			close(release)
+			require.NoError(t, <-opened)
+			require.Equal(t, "user", <-accepted)
+		})
+	}
+}
+
+// TestCloseWhileConnInitorRuns: Server.Close closes an open session whose ConnInitor still runs.
+func TestCloseWhileConnInitorRuns(t *testing.T) {
+	var log hookLog
+	inited, release := make(chan engineio.Conn, 1), make(chan struct{})
+	f := newGuardFixture(t, &engineio.Options{Hooks: log.hooks(), ConnInitor: func(_ *http.Request, c engineio.Conn) {
+		inited <- c
+		<-release
+	}})
+	defer close(release)
+	_, err := f.dial(t, "", nil)
+	require.NoError(t, err)
+	log.wait(t, "SessionOpen", 1)
+	require.NoError(t, f.srv.Close())
+	require.Equal(t, "server shutting down", log.wait(t, "SessionClose", 1)[0].result)
+	require.Zero(t, f.srv.Count())
 }

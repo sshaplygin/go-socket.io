@@ -2096,6 +2096,29 @@ func TestDisconnectInConnect(t *testing.T) {
 		}
 	}
 
+	// The client leaves while the callback runs, and a recorded Close does not wait for its return.
+	for _, in := range []string{"middleware", "OnConnect"} {
+		t.Run("closes during "+in, func(t *testing.T) {
+			f := start(t, Options{ConnectTimeout: time.Hour})
+			h := newHold(t)
+			if in == "middleware" {
+				f.use(f.namespace("/"), h.middleware)
+			} else {
+				f.onConnect(f.namespace("/"), h.run)
+			}
+			p := f.dial(nil)
+			p.send("0")
+			s := h.next()
+			require.NoError(t, s.Close())
+			p.send("1")
+			receive(t, s.ses.done)
+			require.Equal(t, "closed", p.next())
+			f.endedFor(s, leftFirst)
+			h.let(nil)
+			f.settled(s.ses)
+		})
+	}
+
 	// A session that closes for a replaced task gives the new CONNECT no answer.
 	t.Run("closes and is replaced", func(t *testing.T) {
 		f := start(t, Options{ConnectTimeout: time.Hour})

@@ -193,11 +193,21 @@ func TestNoopsOfTheNextUpgrade(t *testing.T) {
 				waitGoroutine(t, "the upgrade waits for UPGRADE", func(s string) bool { return strings.Contains(s, "session.(*Session).awaitUpgrade(") })
 				return ws
 			}
-			endNoops := func() {
+			// The packets of a session are reported in order by whichever goroutine comes first, so
+			// the hook of a NOOP is awaited while no upgrade can report it in place of sendNoops.
+			inHook := func() {
 				t.Helper()
 				require.Contains(t, receive(t, entered, "PacketWrite of the NOOP"), "session.(*Session).sendNoops(")
+			}
+			leaveHook := func() {
+				t.Helper()
 				close(release)
 				receive(t, exited, "the end of the hook")
+			}
+			endNoops := func() {
+				t.Helper()
+				inHook()
+				leaveHook()
 			}
 
 			ws := start()
@@ -222,11 +232,13 @@ func TestNoopsOfTheNextUpgrade(t *testing.T) {
 				}, 5*time.Second, time.Millisecond, "the NOOPs go on after the failed upgrade")
 			case between:
 				endNoops()
+			case duringTwo:
+				inHook()
 			}
 
 			ws = start()
 			if exit == duringTwo {
-				endNoops()
+				leaveHook()
 			}
 			for range 3 {
 				poll()

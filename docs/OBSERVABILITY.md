@@ -182,7 +182,7 @@ The reason of `RequestRejected`, one of the `Reject...` constants, is the `reaso
 | `flush again` | a later poll with that failure, or one after the close | DEBUG |
 | `content type` | a POST of the type `application/octet-stream` | DEBUG |
 | `too large` | a POST over `MaxPayload` | DEBUG |
-| `post` | a POST whose body cannot be read or decoded, that overlaps another one, or whose session ends | DEBUG |
+| `post` | a POST whose body cannot be read or decoded, that overlaps another one, that an upgrade overtakes, or whose session ends | DEBUG |
 | `server closed` | a handshake that comes after `Server.Close`, or after `Shutdown` or `Close` of a Socket.IO server began; the answer is 503 | DEBUG |
 
 ## Socket.IO hooks

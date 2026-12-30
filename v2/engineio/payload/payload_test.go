@@ -435,3 +435,49 @@ func waitClosed(t *testing.T, ch <-chan struct{}, what string) {
 		t.Fatalf("timed out waiting for %s", what)
 	}
 }
+
+// TestPauseWithStuckRequest: Pause waits neither for a body that has not arrived, whose FeedIn then
+// returns a temporary error, nor for a write in progress once the payload has closed.
+func TestPauseWithStuckRequest(t *testing.T) {
+	returns := func(t *testing.T, f func()) {
+		t.Helper()
+		done := make(chan struct{})
+		go func() { defer close(done); f() }()
+		select {
+		case <-done:
+		case <-time.After(5 * time.Second):
+			t.Fatal("Pause waits")
+		}
+	}
+	t.Run("body", func(t *testing.T) {
+		p := New(0, 0)
+		body, peer := io.Pipe()
+		fed := make(chan error, 1)
+		go func() { fed <- p.FeedIn(body) }()
+		_, err := peer.Write([]byte("9")) // FeedIn reads
+		require.NoError(t, err)
+		returns(t, p.Pause)
+		require.NoError(t, peer.Close())
+		var temporary Error
+		require.ErrorAs(t, <-fed, &temporary)
+		require.True(t, temporary.Temporary())
+		require.False(t, p.Closed(), "a malformed body after the pause ends nothing")
+	})
+	t.Run("write", func(t *testing.T) {
+		p := New(0, 0)
+		stuck := stuckWriter{make(chan struct{}), make(chan struct{})}
+		flushed := make(chan error, 1)
+		go func() { flushed <- p.FlushOut(stuck) }()
+		w, err := p.NextWriter(frame.String, packet.MESSAGE)
+		require.NoError(t, err)
+		go func() { _ = w.Close() }()
+		<-stuck.entered
+		paused := make(chan struct{})
+		go func() { defer close(paused); p.Pause() }()
+		<-p.pauser.PausingTrigger()
+		require.NoError(t, p.Close())
+		returns(t, func() { <-paused })
+		close(stuck.release)
+		require.NoError(t, <-flushed)
+	})
+}

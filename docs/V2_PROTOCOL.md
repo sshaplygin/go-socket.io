@@ -232,8 +232,16 @@ server->>server: close old conn
   of the moment the server accepts the websocket connection: one timer, started then, bounds
   the probe, its answer and `UPGRADE`, and the probe does not extend it. If anything else
   follows the probe or the timer expires, the upgrade fails: the websocket connection is
-  closed and the session stays on polling, which was never paused. If the
-  session closes during the upgrade (for example on a ping timeout), it ends at once with its
+  closed and the session stays on polling, which was never paused.
+
+  `UPGRADE` switches the session once the application has read the POST bodies that were received in
+  full and a poll response in progress is written. If the session closes meanwhile, the upgrade ends
+  with it; the ping timeout bounds an application that does not read. A POST whose body is not
+  complete when `UPGRADE` arrives is not waited for: its packets are dropped and it gets HTTP 400
+  when it ends, where the Node server destroys the request. `engine.io-client` sends `UPGRADE` only
+  after the answers to its POSTs.
+
+  If the session closes during the upgrade (for example on a ping timeout), it ends at once with its
   polling connection and is not switched. The websocket connection is closed with it before the
   answer to the probe. After it, the connection stays open until the client sends `UPGRADE` or
   leaves, or the upgrade timer expires: a client that pauses polling and reads the close of the

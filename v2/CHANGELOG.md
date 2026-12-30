@@ -640,6 +640,11 @@ are recorded in Git commits and PRs; see the [contribution policy](../CONTRIBUTI
 
 ### Fixed
 
+- A client that sent `UPGRADE` while the body of a POST was not complete held the upgrade, its
+  websocket connection and `SessionClose` until the read deadline of the body, without a bound behind a
+  `ResponseWriter` that has none, also when the session was closed meanwhile. The upgrade does not wait
+  for such a body any more, and drops it; one that waits for the application or for a write ends when
+  the session closes.
 - A CONNECT or DISCONNECT whose namespace ends the packet without a comma, such as `0/random`, is
   read as by Node. Before, it closed the connection as malformed. The official Socket.IO v5 test
   suite sends such packets.

@@ -684,6 +684,9 @@ development mode, the transport of each session, and nothing else.
   returned nil waited for the callbacks, but not for the workers, and `Server.Close` waits
   for neither; the workers end by themselves right after. An application that has to know
   calls `Admin.Close` after them.
+- The worker of a client that has ended calls functions of the application for the socket or the event
+  at which it is and for no other one, and then ends. The place of the client in
+  `MaxDevelopmentClients` is free before that.
 - `Admin.Close` waits for a worker that may run `RedactData`, `RedactArguments` or a
   `MarshalJSON` of the application. It must not be called from one of them, nor from a hook or a
   log handler of the server, which can run on a goroutine that it waits for.

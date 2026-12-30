@@ -9,6 +9,7 @@ import (
 	"slices"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"testing/synctest"
 	"time"
@@ -680,6 +681,70 @@ func TestSynchronizationOverflow(t *testing.T) {
 		equal(t, log.take(), []string{"WARN admin: queue overflow sid dropped=7 delay=4s"})
 		took(t, 0, func() { _ = a.Close() })
 		noGoroutine(t)
+	})
+}
+
+// TestEndedClients has clients that leave while a function of the application is slow. Their workers
+// stop there, so that they do not add up above MaxDevelopmentClients.
+func TestEndedClients(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		const limit = 64 << 10
+		var calls atomic.Int32
+		srv, a, _ := start(t, socketio.Options{MaxEventBytes: limit}, Options{
+			DisableAuth: true, Mode: ModeDevelopment, MaxDevelopmentClients: 1, MaxPayloadBytes: 1000,
+			RedactData: func(_ string, data json.RawMessage) json.RawMessage {
+				calls.Add(1)
+				time.Sleep(time.Second)
+				return data
+			},
+		})
+		n := serve(t, srv)
+		connect := application(t, srv, n, "/")
+		root, err := srv.Namespace(bg, "/")
+		if err != nil {
+			t.Fatal(err)
+		}
+		large := false
+		if err := root.Use(func(_ context.Context, s *socketio.Socket, _ json.RawMessage) error {
+			socketio.SetData(s, map[string]int{"a": 1})
+			if large { // the UI does not get the socket, so nothing is sent for it
+				return s.Join(socketio.Room(strings.Repeat("x", limit/2)))
+			}
+			return nil
+		}); err != nil {
+			t.Fatal(err)
+		}
+		for range 5 {
+			connect()
+		}
+		ended := func(want int32) {
+			t.Helper()
+			time.Sleep(time.Second)
+			synctest.Wait()
+			if got := calls.Swap(0); got != want || a.observed() || a.marks() != 0 {
+				t.Errorf("%d calls, want %d; the server is observed: %v, by %d clients", got, want, a.observed(), a.marks())
+			}
+		}
+		for range 10 { // while all_sockets is encoded
+			c := n.connect(t)
+			c.send("0/admin,")
+			c.close()
+			ended(1)
+		}
+
+		large = true
+		connect()
+		u := n.admin(t)
+		time.Sleep(time.Minute)
+		if u.update(); u.view != (adminView{stateTruncated, 6, 7, 0}) {
+			t.Fatalf("view %+v", u.view)
+		}
+		calls.Store(0)
+		for range 5 {
+			connect()
+		}
+		u.app.close() // while the first of five connections is encoded
+		ended(1)
 	})
 }
 

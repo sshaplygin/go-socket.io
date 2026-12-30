@@ -559,6 +559,10 @@ func (s *Socket) open() {
 	if !s.ended {
 		if s.ses.answer(s, append([]group{ack}, s.held...)) {
 			s.acked, s.since = true, time.Now()
+			s.appear() // before Flush can return
+			for i := range s.held {
+				s.sent(&s.held[i])
+			}
 			s.held = nil
 			for _, written := range s.flushes {
 				s.ses.out.flush(written)

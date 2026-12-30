@@ -43,6 +43,10 @@ type Namespace struct {
 	handlers map[string]handler // of the descriptors, by event name
 	raw      RawHandler
 	sockets  map[SocketID]*Socket // that the middleware has accepted and that have not ended
+
+	// connected are those whose CONNECT ack is queued, in no order (Socket.place). Unlike a map
+	// it gives its first sockets in a time that does not depend on how many it has or had.
+	connected []*Socket
 }
 
 func newNamespace(srv *Server, name string) *Namespace {

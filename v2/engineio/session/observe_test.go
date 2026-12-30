@@ -579,3 +579,88 @@ func TestReaderFloodBehindUpgrade(t *testing.T) {
 		})
 	}
 }
+
+// TestFlowWriterWaitsForForeignCall: a writer whose message another goroutine has given to the hook
+// returns when that call has returned, not before.
+func TestFlowWriterWaitsForForeignCall(t *testing.T) {
+	var log callLog
+	entered, release := make(chan struct{}), make(chan struct{})
+	f := flowOf(func(n int) {
+		if n == 2 {
+			close(entered)
+			<-release
+		}
+		log.add(n)
+	})
+	f.put(packet.MESSAGE, 1, 2) // of two writers; the first one delivers both
+	first := make(chan struct{})
+	go func() { defer close(first); f.deliver(true) }()
+	<-entered
+	second := make(chan struct{})
+	go func() {
+		defer close(second)
+		f.deliver(true)
+		assert.Equal(t, []int{1, 2}, log.sizes(), "the writer returns while the hook has its message")
+	}()
+	f.waiters(t, 1)
+	close(release)
+	returns(t, "the writers", func() { <-first; <-second })
+}
+
+// heldWriters opens a session on conn whose PacketWrite holds the first MESSAGE until release is
+// closed, and returns it when one writer is in the hook and another one waits for its turn.
+func heldWriters(t *testing.T, conn transport.Conn) (s *Session, release chan struct{}) {
+	t.Helper()
+	entered, release := make(chan struct{}), make(chan struct{})
+	var once sync.Once
+	hooks := unobserved()
+	hooks.WritesPackets = true
+	hooks.PacketWrite = func(_ context.Context, _ internal.SessionInfo, p internal.PacketInfo) {
+		if p.Type == packet.MESSAGE {
+			once.Do(func() {
+				close(entered)
+				<-release
+			})
+		}
+	}
+	s = openObserved(t, conn, "polling", time.Hour, time.Hour, hooks)
+	write := func() {
+		w, err := s.NextWriter(frame.String)
+		if assert.NoError(t, err) {
+			assert.NoError(t, w.Close())
+		}
+	}
+	go write()
+	<-entered
+	go write()
+	s.out.Load().waiters(t, 1)
+	return s, release
+}
+
+// TestHeartbeatBehindHeldWriters: while PacketWrite holds a writer and another one waits, the
+// goroutine of the heartbeat sends its PING and returns: it waits for no call of the hook.
+func TestHeartbeatBehindHeldWriters(t *testing.T) {
+	conn := newPeerConn()
+	var pings atomic.Int32
+	s, release := heldWriters(t, conn)
+	defer close(release)
+	s.hooks.PingSent = func(context.Context, internal.SessionInfo) { pings.Add(1) }
+	returns(t, "the heartbeat", s.ping)
+	require.Equal(t, int32(1), pings.Load())
+}
+
+// TestUpgradeNoopsBehindHeldWriters: while PacketWrite holds a writer and another one waits, the
+// goroutine that answers the polls of an upgrade with NOOP goes on to the next one.
+func TestUpgradeNoopsBehindHeldWriters(t *testing.T) {
+	old := pausablePeer{newPeerConn()}
+	s, release := heldWriters(t, old)
+	defer close(release)
+	next := newPeerConn()
+	s.Upgrade("websocket", next)
+	next.in <- scriptedPacket{ft: frame.String, pt: packet.PING, data: "probe"}
+	for noops := 0; noops < 2; {
+		if old.receive(t).pt == packet.NOOP {
+			noops++
+		}
+	}
+}

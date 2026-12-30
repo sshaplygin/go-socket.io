@@ -150,6 +150,7 @@ func openSession(t *testing.T, conn *peerConn, interval, timeout time.Duration, 
 		PingTimeout:  timeout,
 	}, slog.New(rec))
 	require.NoError(t, err)
+	logged(s, rec)
 	t.Cleanup(func() { _ = s.Close() })
 
 	opened := make(chan error, 1)

@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"github.com/sshaplygin/go-socket.io/v2/engineio/frame"
+	"github.com/sshaplygin/go-socket.io/v2/engineio/internal"
 	"github.com/sshaplygin/go-socket.io/v2/engineio/packet"
 )
 
@@ -41,6 +42,12 @@ type Payload struct {
 	queue         queue
 	waiting       atomic.Int32 // NextWriter calls waiting for a FlushOut
 	upgrading     atomic.Int32 // SetUpgrading(true) calls not yet undone
+
+	sink internal.PacketSink // gets the packets of the bodies flushed out; nil without an observer
+}
+
+func init() {
+	internal.SetPayloadSink = func(p io.Closer, sink internal.PacketSink) { p.(*Payload).sink = sink }
 }
 
 // New returns a new payload. readLimit bounds one body fed in and writeLimit one

@@ -57,7 +57,8 @@ func TestLifetimeContext(t *testing.T) {
 				require.NoError(t, err)
 				upgradeTo(t, ws, conn)
 				require.Error(t, (<-served).Err())
-				require.True(t, ctx == conn.(engineio.Lifecycle).LifetimeContext(), "another context after the upgrade")
+				require.Equal(t, "first", ctx.Value(requestKey{}))
+				ctx = conn.(engineio.Lifecycle).LifetimeContext()
 			}
 
 			require.Equal(t, "first", ctx.Value(requestKey{}))

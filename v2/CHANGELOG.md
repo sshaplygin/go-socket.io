@@ -57,6 +57,15 @@ are recorded in Git commits and PRs; see the [contribution policy](../CONTRIBUTI
   with the reason of the transport (`docs/V2_PROTOCOL.md`).
 - `Server.Shutdown` sends what is queued until its deadline, closes the sessions without a
   DISCONNECT and answers new handshakes with 503; `Server.Close` discards the queues.
+- The Engine.IO hooks (roadmap 2.4E). `engineio.Server` calls every field of
+  `Options.Hooks`: one start and one terminal call for each handshake, session and upgrade, and
+  a call for each rejected request, packet, `PING` and `PONG`. `ChainHooks` and `LoggingHooks`
+  have their behaviour, and the server installs `LoggingHooks` for its logger, which adds the
+  records `engineio: upgrade start` and `upgrade end` (DEBUG), and `handshake start`,
+  `handshake end`, `packet`, `ping` and `pong` (TRACE). `Options.PayloadRedactor` with the types
+  `PayloadRedactor`, `PacketPayload` and `Direction` fills `PacketInfo.Preview`. New constants
+  name the upgrade results (`UpgradeResult`) and the reasons of a rejected request (`Reject...`).
+  `docs/OBSERVABILITY.md` states the contract.
 - `NewServer`, `Server.Namespace`, `Server.Shutdown` and `Server.Close` have a body for
   namespaces and their adapters (roadmap 2.3, stage S0N). `Server.Namespace` creates a
   namespace once with the `Options.Adapter` factory, waits for a creation in progress until
@@ -250,6 +259,23 @@ are recorded in Git commits and PRs; see the [contribution policy](../CONTRIBUTI
 
 ### Changed
 
+- A `PONG` counts only as the answer to a `PING` that was written (roadmap 2.4E). A polling
+  client that sends `PONG`s and never polls loses its session with `ping timeout`; before, it
+  kept the session and each `pingInterval` added a goroutine that waited to send a `PING`.
+- A polling handshake whose request ends before the `OPEN` packet is in its answer fails, and a
+  session whose `ConnInitor` panics is closed, also on websocket; both leave the server. Before, such
+  a polling session waited for ever for a poll that could not come.
+- Every `engineio: request rejected` record of a request with a `sid` has it. A refused polling
+  POST has such a record, at DEBUG, with the reason `content type`, `too large` or `post`, and a poll
+  after the one with the reason `flush` has `flush again`.
+- The records of an `engineio.Server` have the context of the request, session or upgrade, with
+  the values that the hooks added, so that a log handler finds the trace; before, they had
+  `context.Background()`.
+- A session whose `OPEN` packet is larger than `MaxPayload` on websocket ends with `transport
+  error`; before, with `forced close`.
+- A client leaves all detail about a redirect to a URL that does not parse out of its records,
+  redacts errors inside groups and `slog.LogValuer` values, searches at most 8 KiB of an error text
+  for credentials, and logs no failure to read a response that it has cancelled itself.
 - The polling connections of an `engineio.Server` log to `Options.Logger` (roadmap 2D). Before,
   their records went to `logger.Log`, that is to `slog.Default()`, whatever logger the server
   had. The options and the transports of the caller are not changed. `packet.Encoder` logs

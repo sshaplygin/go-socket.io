@@ -135,14 +135,19 @@ Additions only; nothing existing changed.
 
 | File | Declaration | Signature |
 | --- | --- | --- |
-| `engineio/hooks.go` | `Hooks` | 11 fields, signatures below |
+| `engineio/hooks.go` | `Hooks` | 11 fields, signatures below; behaviour in [OBSERVABILITY.md](OBSERVABILITY.md) (2.4E) |
 | `engineio/hooks.go` | `SessionInfo`, `PacketInfo`, `HandshakeResult` | `{SID, Transport, RemoteAddr string}`; `{Type packet.Type; Frame frame.Type; Bytes int; Preview []byte}`; `{Result string; Err error; Duration time.Duration}` |
 | `engineio/hooks.go` | `CloseReason` | `type CloseReason string` with `CloseTransportClose`, `CloseTransportError`, `ClosePingTimeout`, `CloseForced`, `CloseServerShuttingDown`, `CloseParseError`; handshake results `HandshakeResultOK`, `HandshakeResultBadTransport`, `HandshakeResultChecker`, `HandshakeResultAccept`, `HandshakeResultNoHijacker`, `HandshakeResultInit`, `HandshakeResultTimeout`, `HandshakeResultClosed` |
-| `engineio/hooks.go` | `ChainHooks`, `LoggingHooks` | `ChainHooks(...*Hooks) *Hooks`; `LoggingHooks(*slog.Logger) *Hooks`; the skeleton returns nil |
+| `engineio/hooks.go` | `ChainHooks`, `LoggingHooks` | `ChainHooks(...*Hooks) *Hooks`; `LoggingHooks(*slog.Logger) *Hooks`; `ChainHooks` returns nil when no hook is set (2.4E) |
+| `engineio/hooks.go` | `Direction` | `type Direction int` with `DirectionIn`, `DirectionOut` and `String() string` (2.4E) |
+| `engineio/hooks.go` | `PacketPayload` | `{SID string; Direction Direction; Type packet.Type; Frame frame.Type; Payload []byte}`, borrowed for the call (2.4E) |
+| `engineio/hooks.go` | `PayloadRedactor` | `type PayloadRedactor func(PacketPayload) []byte` (2.4E) |
+| `engineio/hooks.go` | `UpgradeResult` | `UpgradeResult(error) string`, one of the constants `UpgradeResultOK`, `UpgradeResultTimeout`, `UpgradeResultRejected`, `UpgradeResultClosed`, `UpgradeResultError` (2.4E) |
+| `engineio/hooks.go` | reasons of `RequestRejected` | the constants `RejectBadEIO`, `RejectBadTransport`, `RejectChecker`, `RejectUnknownSID`, `RejectBadHandshakeMethod`, `RejectAccept`, `RejectNoHijacker`, `RejectInit`, `RejectBadUpgrade`, `RejectBadMethod`, `RejectFlush`, `RejectFlushAgain`, `RejectContentType`, `RejectTooLarge`, `RejectPost` (2.4E) |
 | `engineio/conn.go` | `BatchWriter` | optional interface of a `Conn`: `WriteBatch(take func() []payload.Packet) (n int, err error)` (2.1; one polling response for all the messages `take` returns, `errors.ErrUnsupported` on websocket) |
 | `engineio/conn.go` | `Lifecycle` | optional interface of a `Conn`, which the connections of `Server` implement: `LifetimeContext() context.Context`; `CloseReason() string`; `CloseWithReason(reason string) error`; `HandshakeRequest() HandshakeRequest` (2.3) |
 | `engineio/session/lifecycle.go` | `HandshakeRequest` | `{URL url.URL; Header http.Header; Host, RemoteAddr string; TLS *tls.ConnectionState}` (2.3), with the alias `engineio.HandshakeRequest` in `engineio/conn.go`; `Session` has the methods of `engineio.Lifecycle` |
-| `engineio/options.go` | `Options` fields | `Hooks *Hooks`; `PayloadPreviewBytes int` (0 to 256); `UpgradeTimeout time.Duration` (2.1; zero means 10 s, a negative value is rejected by `Normalize` and treated as zero by `NewServer`); `MaxPayload int` (2.1; a positive value replaces the transport limits on the server, zero keeps them, a negative value is rejected by `Normalize` and treated as zero by `NewServer`); `WriteTimeout time.Duration` (2.1; the same rule over the transports' `WriteTimeout`); `DisableCORS bool` (2.1; sets `DisableCORS` on the server's polling transport). An empty `Transports` means `polling.Default` and a copy of `websocket.Default` with a `ReadBufferSize` of 4 KiB when that has none |
+| `engineio/options.go` | `Options` fields | `Hooks *Hooks`; `PayloadPreviewBytes int` (0 to 256); `PayloadRedactor PayloadRedactor` (2.4E; previews need both); `UpgradeTimeout time.Duration` (2.1; zero means 10 s, a negative value is rejected by `Normalize` and treated as zero by `NewServer`); `MaxPayload int` (2.1; a positive value replaces the transport limits on the server, zero keeps them, a negative value is rejected by `Normalize` and treated as zero by `NewServer`); `WriteTimeout time.Duration` (2.1; the same rule over the transports' `WriteTimeout`); `DisableCORS bool` (2.1; sets `DisableCORS` on the server's polling transport). An empty `Transports` means `polling.Default` and a copy of `websocket.Default` with a `ReadBufferSize` of 4 KiB when that has none |
 | `engineio/options.go` | `Options.Normalize` | `(Options) Normalize() (Options, error)`; rejects a preview limit outside 0..256 and a negative `UpgradeTimeout`, `MaxPayload` or `WriteTimeout` |
 | `engineio/transport/polling/transport.go` | `Transport` fields | `WriteTimeout time.Duration` (2.1; bounds a server response body write, zero means 10 s, a negative value means no bound); `DisableCORS bool` (2.1; no `Access-Control-*` header on any polling response) |
 | `engineio/transport/websocket/transport.go` | `Transport` fields | `WriteTimeout time.Duration` (2.1; bounds each message write on both sides, the pong or close frame that answers the peer's and the 101 response, zero means 10 s, a negative value means no bound) |
@@ -247,15 +252,15 @@ defined by the stage named; all are additions to the frozen declarations.
 
 | Item | Defined by |
 | --- | --- |
-| Payload preview redaction: the `engineio` redactor type and its `Options` field | 2.4E, with the Socket.IO supplier and `socketio.Options.PreviewExclude` in 2.4S |
+| The Socket.IO supplier of `engineio.PayloadRedactor` and `socketio.Options.PreviewExclude` | 2.4S |
 | Binding a codec to an event descriptor; constructors without handler reflection | 2.3S |
 | Lifecycle context of `Namespace` | 2.3S |
 | `AckError`, the typed form of the acknowledgement error envelope ([ROADMAP 2.3](ROADMAP.md#23-socketio-v5-and-the-generic-api), *Typed ack errors*), and `ConnectError`, a rejection with `data` (*Identity and connect order*) | 2.3S (S2) |
 | The v1 continuity declarations of the root ([ROADMAP 2.3](ROADMAP.md#23-socketio-v5-and-the-generic-api), *v1 continuity*): `Namespace.OnError`, `Namespace.RoomLen`, `Namespace.Sockets`; `Socket.Close`, `Socket.Handshake`, `Socket.RemoteHeader`, `Socket.RemoteAddr`, `Socket.LocalAddr`, `Socket.URL`, `Socket.To`, `Socket.Rooms`, `Socket.LeaveAll`; the type `Handshake`; `SetData` and `Data`; `Server.Count`; `Event.PlainAck` and `AckEvent.PlainAck` | 2.3S |
 | Delivery of a received `ServerSideEmit` to application handlers, and acknowledgements of server-side emits | 4b, additively, with 2.3S for the namespace side |
 | Further broadcast flags: volatile, compress, timeout | a later stage, additive |
-| Upgrade results, request-rejection reasons, disconnect reasons (values in ROADMAP 2.3, *Disconnect reasons*) and adapter results as constants | 2.4 (`docs/OBSERVABILITY.md`) |
-| Behaviour of `ChainHooks` and `LoggingHooks`, and every hook fire point | 2.4E and 2.4S |
+| Disconnect reasons (values in ROADMAP 2.3, *Disconnect reasons*) and adapter results as constants | 2.4S ([OBSERVABILITY.md](OBSERVABILITY.md)) |
+| Behaviour of the root `ChainHooks` and `LoggingHooks`, and every hook fire point of the root | 2.4S |
 | The in-memory adapter and the runtime behind every declaration | 2.2, 2.1 to 2.4 |
 | `client/`, with the v1 names of ROADMAP 2.3 *v1 continuity*: `New`, the v1 `With*` options except `WithPerMessageDeflate`, with `WithAuth` and the reconnection options, `Client.Connect`, `Client.Close`, `Client.OnConnect`, `Client.OnDisconnect`, `Client.OnError` and the reconnect callbacks; `*Client` implements `ClientRegistration` | 2.3C |
 | The root additions of the Admin UI: `Server.Observe`, `Server.Snapshot`, `Server.Namespaces`, `Socket.Snapshot`, `Socket.Flush`, `BroadcastOperator.SendPacket`, `Namespace.Commands`, `SocketCommander`, `LocalCommander` and their types, and `MemoryAdapter`; `docs/ADMIN_UI.md`, written by 5L-A, owns their contract | 5L-B (B1, B2; `MemoryAdapter` B3) |

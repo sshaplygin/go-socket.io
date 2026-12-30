@@ -219,6 +219,7 @@ Each fact has one owner; other documents link to it.
 | `CLAUDE.md` | Development commands and repository conventions |
 | `v2/README.md`, `docs/V2_PROTOCOL.md` | V2 status and protocol behavior |
 | `docs/API.md` | V2 API inventory and compile fixtures |
+| `docs/OBSERVABILITY.md` | V2 hooks: contract, results and reasons, record keys, payload previews |
 | `docs/ADMIN_UI.md` | V2 contract with the Socket.IO Admin UI: events, features, modes, security, buffering, API of stage 5L-B |
 | `docs/ROADMAP.md` | Future v2 work and its acceptance criteria |
 | `v2/CHANGELOG.md` | V2 changes |

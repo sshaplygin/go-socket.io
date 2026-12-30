@@ -18,10 +18,10 @@ type HandshakeRequest struct {
 	TLS        *tls.ConnectionState // nil without TLS
 }
 
-// setHandshake keeps what the session needs of r, the request that opens it. The server
-// calls it before any other goroutine sees the session.
-func (s *Session) setHandshake(r *http.Request) {
-	s.lifetime = context.WithoutCancel(r.Context())
+// setHandshake keeps what the session needs of r, the request that opens it, and the values of
+// ctx, the context of its handshake.
+func (s *Session) setHandshake(ctx context.Context, r *http.Request) {
+	s.lifetime = context.WithoutCancel(ctx)
 	s.handshake = HandshakeRequest{
 		URL: *r.URL, Header: r.Header.Clone(), Host: r.Host, RemoteAddr: r.RemoteAddr, TLS: r.TLS,
 	}
@@ -29,6 +29,9 @@ func (s *Session) setHandshake(r *http.Request) {
 
 // LifetimeContext implements engineio.Lifecycle.
 func (s *Session) LifetimeContext() context.Context {
+	if s.isOpen.Load() {
+		return s.inside
+	}
 	if s.lifetime == nil { // no server created the session
 		return context.Background()
 	}

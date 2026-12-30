@@ -32,6 +32,10 @@ described in [PROTOCOL.md](PROTOCOL.md#engineio-protocol-v3).
   private copies of its polling and websocket transports, so later changes to those structs
   or to `polling.Default.CheckOrigin` do not reach the server. On websocket the limit also
   caps the messages the server writes (see WebSocket framing below).
+  A polling session is open once `OPEN` is in the answer to the request that opens it, because no
+  other request can name the session before. When that request ends first (its context is done, the
+  write fails or `ConnInitor` panics), the handshake fails and the session leaves the server;
+  no session waits for a first poll without a bound. After `OPEN` the ping timeout bounds it.
 - Heartbeat: the server sends `PING` (`2`)
   `pingInterval` after the handshake and `pingInterval` after each `PONG` (`3`), as the Node
   server does, and closes the session with reason `ping timeout` when no `PONG` arrives within
@@ -43,7 +47,10 @@ described in [PROTOCOL.md](PROTOCOL.md#engineio-protocol-v3).
   `pingInterval + pingTimeout` from then, so it expires no earlier than `pingInterval` after
   the ping timeout of the outstanding `PING`, however late that `PING` was sent. A read that
   fails after it closes the session with reason `ping timeout`; writes are bounded by the
-  write timeout below. A `PING` from the
+  write timeout below. A `PONG` counts only as the answer to a `PING` that has been written, and
+  once; any other one is ignored. A polling client that sends `PONG`s and never polls gets no
+  `PING`, so its session ends with `ping timeout`, where the Node server lets each `PONG`
+  extend it. A `PING` from the
   client is not answered: it closes the session with reason `transport error` and
   `invalid heartbeat direction`, as on the Node server. The Go client (`engineio/client`)
   sends no `PING`; its `NextReader` answers each `PING` with `PONG`, and when no `PING`
@@ -261,12 +268,9 @@ server->>server: close old conn
   the origin, and the answer `gobwas/ws` writes when it rejects the upgrade request, with its
   own status (for example 400 for a missing or malformed upgrade header, 405 for a method
   other than GET).
-  The server logs each of its rejections, the 501 and 502 included, as
-  `engineio: request rejected` with a `reason`. The polling transport logs the same record
-  to the logger of the server: `reason="flush"` for an overlapping poll, at WARN, and for a poll whose
-  write deadline has passed, at WARN, or at DEBUG when the connection was closed or an earlier
-  poll already reported that deadline; `reason="unknown sid"`, at DEBUG, for a poll or POST to a
-  connection that has ended; `reason="bad method"` for an invalid method.
+  The server reports each of its rejections, the 501, the 502 and those of the polling
+  transport included, to `Hooks.RequestRejected` and in the record `engineio: request rejected`;
+  [OBSERVABILITY.md](OBSERVABILITY.md#rejection-reasons) lists the reasons and their levels.
 
   The official Engine.IO v4 test suite runs against the server in CI; what the harness
   changes is in

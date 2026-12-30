@@ -66,7 +66,7 @@ type Options struct {
 	ConnInitor     ConnInitorFunc
 
 	// Logger receives the records of the server, its sessions and its polling
-	// connections. nil means logger.Log, which writes to the slog.Default() of the time
+	// connections, those of LoggingHooks included. nil means logger.Log, which writes to the slog.Default() of the time
 	// of the record. It chooses the sink only: logger.Level decides what is enabled
 	// while it is not logger.LevelUnset (set from SOCKETIO_LOG_LEVEL or by
 	// logger.Level.Set), the handler otherwise. The Transports are not changed, so
@@ -81,22 +81,30 @@ type Options struct {
 	// runtime; socketio.Options.OutboundQueueGroups replaces it. Temporary v1 placement.
 	WriteBufferSize int
 
-	// Hooks are the observer callbacks. nil means none. They are declared but not
-	// fired yet (roadmap 2.4E).
+	// Hooks are the observer callbacks. nil means none. NewServer copies the fields. The
+	// server chains LoggingHooks of its Logger behind them, so that adding it here would write
+	// its records twice.
 	Hooks *Hooks
 
 	// PayloadPreviewBytes is the opt-in size of PacketInfo.Preview: 0 disables
-	// capture and the accepted range is 0 to 256. Nothing is captured until stage
-	// 2.4E, which also adds the redaction boundary a preview needs.
+	// previews and the accepted range is 0 to 256; NewServer moves another value to the
+	// nearest end of it. Previews also need PayloadRedactor, and a consumer when the session
+	// opens: a PacketRead or PacketWrite hook for that direction, or logger.LevelTrace enabled
+	// in Logger. LevelTrace alone never puts a payload in a record.
 	PayloadPreviewBytes int
+
+	// PayloadRedactor returns what a preview can show of a packet. nil disables previews.
+	PayloadRedactor PayloadRedactor
 }
+
+const maxPreviewBytes = 256
 
 // Normalize validates a copy of the options: the observer fields, and UpgradeTimeout,
 // MaxPayload and WriteTimeout, which must not be negative. It fills no default, does not invoke user
 // callbacks, resolve loggers or change the application default logger.
 func (c Options) Normalize() (Options, error) {
-	if c.PayloadPreviewBytes < 0 || c.PayloadPreviewBytes > 256 {
-		return Options{}, fmt.Errorf("engineio: PayloadPreviewBytes %d outside 0..256", c.PayloadPreviewBytes)
+	if c.PayloadPreviewBytes < 0 || c.PayloadPreviewBytes > maxPreviewBytes {
+		return Options{}, fmt.Errorf("engineio: PayloadPreviewBytes %d outside 0..%d", c.PayloadPreviewBytes, maxPreviewBytes)
 	}
 	if c.UpgradeTimeout < 0 {
 		return Options{}, fmt.Errorf("engineio: negative UpgradeTimeout %v", c.UpgradeTimeout)
@@ -113,7 +121,8 @@ func (c Options) Normalize() (Options, error) {
 // CheckerFunc is function to check request.
 type CheckerFunc func(*http.Request) (http.Header, error)
 
-// ConnInitorFunc is function to do after create connection.
+// ConnInitorFunc is called on the goroutine of the request with the connection of a new session.
+// A session whose ConnInitor panics is closed; the panic goes on to the HTTP server.
 type ConnInitorFunc func(*http.Request, Conn)
 
 func (c *Options) getLogger() *slog.Logger {

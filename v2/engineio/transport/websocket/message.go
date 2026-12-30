@@ -143,6 +143,12 @@ func (c *messageConn) readMessage() (ws.OpCode, []byte, error) {
 // writing anything; wsutil.Writer applies the endpoint's masking. The caller must
 // not mutate data until writeMessage returns.
 func (c *messageConn) writeMessage(op ws.OpCode, data []byte) error {
+	return c.write(op, data, nil)
+}
+
+// write is writeMessage for the message of the packet of from, which it tells to the sink of
+// the connection in the order of the writes; nil means that there is no packet.
+func (c *messageConn) write(op ws.OpCode, data []byte, from *packetWriter) error {
 	if op != ws.OpText && op != ws.OpBinary {
 		return ErrMessageType
 	}
@@ -156,6 +162,9 @@ func (c *messageConn) writeMessage(op ws.OpCode, data []byte) error {
 	defer c.writeMu.Unlock()
 	if c.closed.Load() || c.closing.Load() {
 		return net.ErrClosed
+	}
+	if from != nil && from.c.sink != nil {
+		from.c.sink.Wrote(from.ft, from.pt, from.buf.Bytes(), false)
 	}
 	if c.writeTimeout > 0 {
 		c.arm(time.Now().Add(c.writeTimeout))

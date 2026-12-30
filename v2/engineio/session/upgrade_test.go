@@ -95,6 +95,7 @@ func TestSessionPingTimeoutDuringUpgrade(t *testing.T) {
 		PingInterval: 5 * time.Millisecond, PingTimeout: 10 * time.Millisecond,
 	}, slog.New(rec))
 	require.NoError(t, err)
+	logged(s, rec)
 	t.Cleanup(func() { _ = s.Close() })
 	next := newPeerConn()
 	done := make(chan struct{})

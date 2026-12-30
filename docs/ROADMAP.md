@@ -137,7 +137,7 @@ SN and S5 are the server part of 2.5T.
 | --- | --- | --- | --- | --- | --- |
 | 2D-E | S0E | instance loggers in Engine.IO: server, sessions, transports, packet codec, `client.Dialer` | `engineio/`, `logger/logger.go` (godoc, the bound of values) | none | 543/1816 |
 | 2D-R | S2, S3, S4, 2D-E | root precedence, `Namespace.Logger`, the logger gate of 2.4 on two servers and two Engine.IO clients, without its OTel wrapper part | `server.go` and `namespace.go` (logger only), new `logger_instance_test.go` | the precedence of `NewServer` | 40/350 |
-| 2.4E | 2D-E | the 11 Engine.IO hooks, `ChainHooks`, `LoggingHooks`, the redactor type, which gets the session and the direction of each packet and can leave a preview empty, `PacketInfo.Preview` and `Bytes` | `engineio/`, new `engineio/observe.go`, new `docs/OBSERVABILITY.md` (Engine.IO part) | `engineio/observe.go`, `observe_test.go`, the `Observer` of `session/observer.go`, the upgrade errors of `session.go` | 550/900 |
+| 2.4E | 2D-E | the 11 Engine.IO hooks, `ChainHooks`, `LoggingHooks`, the redactor type, which gets the session and the direction of each packet and can leave a preview empty, `PacketInfo.Preview` and `Bytes` | `engineio/`, new `engineio/observe.go`, new `docs/OBSERVABILITY.md` (Engine.IO part) | `engineio/observe.go`, `observe_test.go`, the `Observer` of `session/observer.go`, the upgrade errors of `session.go` | 1795/4107 |
 | 2.4S | 2D-R, S5, 2.4E | the 16 Socket.IO hooks, `ChainHooks`, `LoggingHooks`, the Socket.IO redactor, `Options.PreviewExclude`, disconnect-reason constants, removal of the inline boundary records, the hooks and the record of a handshake refused with 503 after `Shutdown` began | `options.go`, new `hooks.go`, the fire points in every root file, `bench_test.go`, `docs/OBSERVABILITY.md` | the hook calls of `session.go`, `socket.go`, `dispatch.go`, `namespace.go` and `Hooks.withDefaults` | 500/1100 |
 | 2.4O-A | 2.4E | module, CI job and classifier entry, traces, metrics, `NewSlogHandler`; tests call the hooks directly | `contrib/otel/`, `Makefile`, `.github/` | `contrib/otel/`, `make contrib`, the `contrib-v2` job and its classifier entry | 450/900 |
 | 2.4O-B | 2.4S, 2.4O-A | the bridge on a live server, the OTel wrapper part of the logger gate, overhead benchmarks, `_examples/observability` with collector and `/metrics` | `_examples/observability/`, `contrib/otel/*_test.go`, `docs/OBSERVABILITY.md` | `_examples/observability/` | 200/300 |
@@ -1790,7 +1790,16 @@ Hook lifecycle contract (result/reason values are documented closed enums):
 metrics: `HandshakeEnd` is their sole counter/duration source. `SessionOpen` fires
 only after a successful handshake, and each open has one close. Hooks receive
 borrowed metadata only for the duration of the call; observers retaining it must
-copy. `PacketRead` and `PacketWrite` fire for every packet, and `PacketInfo.Bytes` is the
+copy. `PacketRead`, `PacketWrite`, `PingSent`, `PongReceived` and the redactor must return soon and
+must not write to a session; they may close the session or the server. The same holds for a
+log handler while it has one of their records (`engineio: packet`, `engineio: ping`,
+`engineio: pong`), and always for its `Enabled`. The other hooks, and a log handler with
+any other record, may write to the session and close it. A slow packet hook slows the writers
+and the reader of its session: what waits for it is never more than the writes in progress, one
+packet that the reader has read, the two that each upgrade reads, and the control packets that the
+session itself writes. The goroutines of the heartbeat and of an upgrade wait for nobody and make
+at most two calls of a packet hook each time they have a packet.
+`PacketRead` and `PacketWrite` fire for every packet, and `PacketInfo.Bytes` is the
 size of its payload without the packet type and before base64. `PacketInfo.Preview` is capped
 at 256 bytes, excludes auth-bearing CONNECT
 payloads and is empty by default. Add `engineio.Options.PayloadPreviewBytes` as an
@@ -1859,6 +1868,7 @@ records not emitted by v1, with these keys:
 
 | Layer | Message | Level | Keys |
 | --- | --- | --- | --- |
+| engineio | `engineio: handshake start`, `engineio: handshake end` | TRACE | `sid`, `transport`, `remote_addr`, `result`, `duration`, `err` |
 | engineio | `engineio: upgrade start`, `engineio: upgrade end` | DEBUG | `sid`, `from`, `to`, `err` |
 | engineio | `engineio: packet` | TRACE | `sid`, `dir` (`in`, `out`), `pkt_type`, `frame`, `bytes`, `payload` |
 | engineio | `engineio: ping`, `engineio: pong` | TRACE | `sid` |
@@ -1960,12 +1970,12 @@ event names to `_unknown` and dynamic namespaces to their registered pattern
 before creating metric attributes; raw names may remain in logs/spans. Session
 duration uses final transport; it does not represent duration per transport.
 
-**Documentation.** `docs/OBSERVABILITY.md` owns `SOCKETIO_LOG_LEVEL`, the levels, the
-log keys, the full `request rejected` reason list, the hook contract (goroutine, non-blocking, no `Emit`, no panic recovery),
-the cardinality rule and the span and instrument catalogue. `CLAUDE.md` gets the
-ownership row and the `contrib/otel/` layout row; `README.md` gets one line linking
-to it. `TestObservabilityDocLists` (root) reflects over both `Hooks` structs and
-fails if a field name is missing from the doc.
+**Documentation.** `docs/OBSERVABILITY.md` owns the levels and keys of the records, the full
+`request rejected` reason list, the hook contract (goroutine, which hooks may write, no panic
+recovery), the cardinality rule and the span and instrument catalogue; the documentation of
+package `logger` owns `SOCKETIO_LOG_LEVEL`. `CLAUDE.md` gets the ownership row and the
+`contrib/otel/` layout row; `README.md` gets one line linking to it. `TestObservabilityDocLists`
+(root) reflects over both `Hooks` structs and fails if a field name is missing from the doc.
 
 DoD for 2.4: `TestHooksCoverEveryHookPoint`, `TestChainHooksOrder`, `TestNilHooks`,
 `TestEmitWithAckEndsOnDisconnect`, `TestEmitWithAckTimeout`,

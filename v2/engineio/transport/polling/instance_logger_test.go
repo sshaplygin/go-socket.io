@@ -132,12 +132,12 @@ func TestInstanceLoggerClientFailure(t *testing.T) {
 	}
 }
 
-// TestInstanceLoggerPollOverlap: the session has ended when a handler has the record of a poll
-// that came while another one waited.
+// TestInstanceLoggerPollOverlap: the session has ended when the server is told of a poll that came
+// while another one waited.
 func TestInstanceLoggerPollOverlap(t *testing.T) {
 	c := handshakeConn()
-	h := blockingHandler{"engineio: request rejected", make(chan struct{}, 1), make(chan struct{})}
-	internal.SetLogger(c, slog.New(h))
+	entered, release := make(chan struct{}, 1), make(chan struct{})
+	internal.SetRejected(c, func(*http.Request, string, error) { entered <- struct{}{}; <-release })
 	served := make(chan struct{}, 2)
 	for range 2 { // no data: one poll waits, and the other one overlaps it
 		go func() {
@@ -145,7 +145,7 @@ func TestInstanceLoggerPollOverlap(t *testing.T) {
 			served <- struct{}{}
 		}()
 	}
-	for _, ch := range []chan struct{}{h.entered, served} { // the poll that waits is answered
+	for _, ch := range []chan struct{}{entered, served} { // the poll that waits is answered
 		select {
 		case <-ch:
 		case <-time.After(5 * time.Second):
@@ -153,7 +153,7 @@ func TestInstanceLoggerPollOverlap(t *testing.T) {
 		}
 	}
 	require.True(t, c.Payload.Closed())
-	close(h.release)
+	close(release)
 	<-served
 }
 
@@ -260,4 +260,68 @@ func TestInstanceLoggerCloseFailure(t *testing.T) {
 			rec.Wait(t, "engineio: get response unusable")
 		})
 	}
+}
+
+// TestInstanceLoggerOwnCancel: the client cancels its requests, because it refuses a poll
+// response or is closed, which fails the read of the rest of a response. That failure has no
+// record; the refusal has its own.
+func TestInstanceLoggerOwnCancel(t *testing.T) {
+	const open = `0{"sid":"x","upgrades":[],"pingInterval":25000,"pingTimeout":20000}`
+	for _, refused := range []string{http.MethodGet, http.MethodPost} {
+		t.Run(refused, func(t *testing.T) {
+			body, reading := &closeNotifyBody{closed: make(chan struct{})}, make(chan struct{}, 1)
+			client := &http.Client{Transport: dialOpenRoundTripper(func(r *http.Request) (*http.Response, error) {
+				switch {
+				case r.URL.Query().Get("sid") == "":
+					return answer(io.NopCloser(strings.NewReader(open))), nil
+				case r.Method != refused:
+					<-r.Context().Done()
+					return nil, r.Context().Err()
+				}
+				body.Reader = canceledReader{r.Context(), reading}
+				resp := answer(body)
+				resp.StatusCode = http.StatusInternalServerError
+				return resp, nil
+			})}
+			conn, err := (&Transport{Client: client}).Dial(&url.URL{Scheme: "http", Host: "host"}, nil)
+			require.NoError(t, err)
+			c := conn.(*clientConn)
+			rec := logtest.NewRecorder()
+			internal.SetLogger(c, slog.New(rec))
+			defer func() { _ = c.Close() }()
+			_, err = c.Open()
+			require.NoError(t, err)
+			if refused == http.MethodPost {
+				w, err := c.NextWriter(frame.String, packet.MESSAGE)
+				require.NoError(t, err)
+				require.NoError(t, w.Close())
+				<-reading
+				require.NoError(t, c.Close())
+			}
+			select {
+			case <-body.closed:
+			case <-time.After(5 * time.Second):
+				t.Fatal("the body is not released")
+			}
+			logtest.Quiesce(t) // the record would follow the release
+			var msgs []string
+			for _, m := range rec.Find("") {
+				msgs = append(msgs, m["msg"])
+			}
+			require.Equal(t, map[string][]string{http.MethodGet: {"engineio: get request failed"}}[refused], msgs)
+		})
+	}
+}
+
+// canceledReader fails as the body of a response does once its request is canceled, after the
+// cancel.
+type canceledReader struct {
+	ctx     context.Context
+	reading chan<- struct{}
+}
+
+func (r canceledReader) Read([]byte) (int, error) {
+	r.reading <- struct{}{}
+	<-r.ctx.Done()
+	return 0, r.ctx.Err()
 }

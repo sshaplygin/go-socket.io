@@ -94,6 +94,7 @@ func TestStalledPeerReleasesQueuedWriters(t *testing.T) {
 				params := transport.ConnParameters{PingInterval: time.Hour, PingTimeout: time.Hour}
 				s, err := New(conn, "sid1", name, params, slog.New(rec))
 				require.NoError(t, err)
+				logged(s, rec)
 				t.Cleanup(func() { _ = s.Close() })
 				s.opened = time.Now() // as InitSession, without an OPEN ahead of the stalled write
 				read := readUntilError(s)

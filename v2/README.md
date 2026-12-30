@@ -31,6 +31,9 @@ This is a maintained fork of the archived `googollee/go-socket.io`. The plan for
 
 Details and deviations: [docs/V2_PROTOCOL.md](../docs/V2_PROTOCOL.md).
 
+Hooks for metrics and traces, log records and payload previews:
+[docs/OBSERVABILITY.md](../docs/OBSERVABILITY.md).
+
 ## Install
 
 No v2 release is tagged yet; follow `master`:

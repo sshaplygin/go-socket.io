@@ -860,7 +860,7 @@ nsp.OnRaw(func(ctx context.Context, s *socketio.Socket, e socketio.RawEvent) err
   closed 0 of 20 sessions each on websocket, on polling and with the upgrade, and bursts of
   2000 closed 5, 13 and 8 of 20 (Linux, 2 CPUs). The reader cannot wait for room instead,
   because it runs the heartbeat. The byte budget is the memory bound here too. What it does
-  not count is about 130 bytes per event and up to 2.4 KB for one with 64 attachments: 1024
+  not count is about 130 bytes per event and up to 3 KB for one with 64 attachments: 1024
   events of 7 bytes hold 0.14 MB, 1024 that fill the 8 MiB hold 8.5 MB, and 1024 with 64
   attachments of one byte hold 2.5 MB for 0.07 MB counted.
   One polling response carries whole groups up to an encoded body, type bytes, base64 and

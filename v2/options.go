@@ -44,8 +44,8 @@ import (
 // when it connects again, because they can arrive faster than handlers run.
 //
 // HandlerQueueBytes is the memory bound. It counts the payloads and attachments and not what
-// the server keeps for each event: about 130 bytes, and up to 2.4 KB for one with 64
-// attachments, thus at most about 2.5 MB more for a socket with the default limits.
+// the server keeps for each event: about 130 bytes, and up to 3 KB for one with 64
+// attachments, thus at most about 3 MB more for a socket with the default limits.
 //
 // A handler or OnDisconnect that runs on after its socket has ended is bounded too: when a 65th
 // such socket of one client connection ends, the connection closes with the same reason.

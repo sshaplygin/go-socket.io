@@ -435,7 +435,9 @@ DEBUG when `Namespace.OnError` gets the error, `socketio: packet dropped` and
 ## OpenTelemetry
 
 The module `github.com/sshaplygin/go-socket.io/v2/contrib/otel/v2`, package `otelsocketio`, has the
-hooks for traces and metrics; its [README](../v2/contrib/otel/README.md) shows how to install them.
+hooks for traces and metrics; its [README](../v2/contrib/otel/README.md) shows how to install them,
+and [_examples/observability](../v2/_examples/observability/README.md) runs them with a collector,
+Jaeger and Prometheus metrics.
 The v2 module itself does not depend on OpenTelemetry.
 
 `NewHooks` returns the hooks of both layers for one server. The options select the providers and
@@ -463,9 +465,9 @@ starts with it begins a trace too. The context of an event handler has the span 
 | `socketio.adapter.receive {nsp}` | consumer | none: a message of a broker carries no trace | `nsp`, `kind`, `bytes` |
 
 A span whose operation failed has the status `Error` and its text in the attribute `error`; an event
-with another result than `ok` and no error has that result there. Names and texts are cut at 1024
-bytes, an unknown request method is `_OTHER`. The attributes are set after the start, except
-`http.request.method`, so a sampler sees only the name of a span.
+or a handshake with another result than `ok` and no error has that result there. Names and texts are
+cut at 1024 bytes, an unknown request method is `_OTHER`. The attributes are set after the start,
+except `http.request.method`, so a sampler sees only the name of a span.
 
 A span has the names and the error texts that a client chose. A client also chooses the trace
 headers of its handshake: a sampler that follows the parent samples what the client wants
@@ -519,4 +521,6 @@ others are `_unknown`.
 span of its context, outside the groups of the logger. A record of a session without a current span,
 such as `engineio: packet` or `engineio: session close`, gets those of the handshake. The records of the
 start and the end of an operation have the IDs of its span, because the server chains its records
-behind `Options.Hooks`.
+behind `Options.Hooks`. A record of a request for an open session, such as `engineio: request rejected`
+with the reason `post`, has the context of that request, and so IDs only when a middleware put a span
+there; its `sid` leads to the records of the session.

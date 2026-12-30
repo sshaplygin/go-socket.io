@@ -87,8 +87,9 @@ func (h hijackable) Hijack() (net.Conn, *bufio.ReadWriter, error) {
 // samples every span and exports none, and a reader that collects nothing; sdk-traces and
 // sdk-metrics have one of the two.
 //
-// noop-calls has no server: it is the time of the calls that noop adds to no-hooks. The scheduling
-// of the goroutines that an event passes hides them in the difference of the two.
+// noop-calls has no server: it is the time of the calls that noop adds to no-hooks. On a busy machine
+// the scheduling of the goroutines that an event passes hides them in the difference of the two;
+// -cpu 1 gives the times that vary least.
 func BenchmarkEventDispatchOtel(b *testing.B) {
 	none := func() (*engineio.Hooks, *socketio.Hooks) { return nil, nil }
 	hooks := func(opts ...otelsocketio.Option) func() (*engineio.Hooks, *socketio.Hooks) {

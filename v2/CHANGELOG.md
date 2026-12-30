@@ -10,6 +10,19 @@ are recorded in Git commits and PRs; see the [contribution policy](../CONTRIBUTI
 
 ### Added
 
+- `_examples/observability` (roadmap 2.4, stage 2.4O-B): a chat with traces in Jaeger through an
+  OpenTelemetry collector, metrics at `/metrics` and trace IDs in the log records, for one or more
+  servers in one process. `make examples` lints and tests it. The tests of `contrib/otel` run the
+  bridge on a live server. A span of a handshake that is refused without an error, for a wrong `EIO`
+  for example, has the status `Error`, and the record of socket data that cannot be encoded has the
+  IDs of the handshake of its session.
+- `BenchmarkEventDispatchOtel`: one event with an acknowledgement over a websocket connection in
+  memory. With the no-op providers of OpenTelemetry the bridge adds 3 allocations and 104 bytes to
+  124 allocations and 14810 bytes. The time shows no difference: 13.54 µs ± 2 % without hooks and
+  13.39 µs ± 2 % with them (`-cpu 1 -count 10 -benchtime 0.5s`). The calls of the bridge alone take
+  0.52 µs. The spans and metrics of the SDK, without an exporter, add 44 allocations and 5.1 KiB.
+  Apple M1 Max, macOS 26.7.3 (Darwin 25.6.0), Go 1.26.0 darwin/arm64. The machine was busy: the load
+  average was between 84 and 190.
 - The hooks of the Socket.IO layer (roadmap 2.4, stage 2.4S). The server calls `Options.Hooks` for
   CONNECTs, events, emits, acknowledgements, broadcasts, overflows and the end of a socket, with
   one End for each Start, under none of its locks and off the goroutine that reads the connection.

@@ -18,14 +18,18 @@ make conformance-deps conformance
 | `../../events_test.go` | cases: events, acknowledgements in both directions, binary data, rooms and broadcasts |
 | `../../errors_test.go` | cases: failures, both conventions of an acknowledgement, `OnError` and the data of a rejection |
 | `../../end_test.go` | cases: `Socket.Close`, and a restart of the server after `Shutdown` |
+| `../../handshake_test.go` | the handshake of a socket on both servers; no case and no client of Node |
 
 A case is a `nodeCase`: `setup` for the Go server, `script` for the client, the expected
 events of both sides by namespace and, where Node does the same, `reference` for its server.
 A stage adds a file `<name>_test.go` with the build tag `conformance` and one test that calls
 `runNodeCases`.
 
-In a case with `restart` the script calls the step `restart`: a second Go server with the same
-`setup` takes over the address, and `Shutdown` ends the first one.
+A case with `restart` has a second Go server with the same `setup`. With the step `restart` it
+takes over the address, and then `Shutdown` ends the first one, so the client finds a server at
+once. With the step `stop` `Shutdown` ends the first one, which then refuses every client with
+503 until the step `start` brings the second one. The other steps are those of the server that
+has the address.
 
 A script is the body of an async function. It ends when it has awaited what the case is about.
 A failed assertion or a `throw` fails the case with its message; that is how a script checks a

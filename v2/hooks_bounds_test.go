@@ -130,6 +130,30 @@ func TestLeaveBurst(t *testing.T) {
 	}
 }
 
+// TestSlowDisconnectHooks: an application with hooks and without OnDisconnect has the same bound of
+// ended sockets as one with OnDisconnect.
+func TestSlowDisconnectHooks(t *testing.T) {
+	h := newHold(t)
+	f := start(t, Options{Hooks: &Hooks{Disconnect: func(ctx context.Context, _ SocketInfo, _ string, _ time.Duration) { _ = h.run(ctx, nil) }}})
+	f.namespace("/")
+	p := f.dial(nil)
+	ses := f.opened(p)
+	leave := func() {
+		f.connect(p, "/")
+		p.send("1")
+		h.next()
+	}
+	for range maxOutlived {
+		leave()
+	}
+	p.alive()
+	leave()
+	receive(t, ses.done)
+	require.Equal(t, reasonHandlerQueueFull, ses.endReason())
+	h.open()
+	f.idle()
+}
+
 // TestDiscardedEventMemory: a discarded event that waits for its hooks holds a bounded part of its
 // name, not the name that the client sent.
 func TestDiscardedEventMemory(t *testing.T) {

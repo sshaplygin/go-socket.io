@@ -503,20 +503,25 @@ func TestHeldBroadcasts(t *testing.T) {
 		require.Zero(t, events.Load())
 	})
 
-	// A request in OnConnect lasts until the deadline, which rejects the client.
+	// A request in OnConnect lasts until the deadline, which rejects the client. On a slow
+	// machine the deadline can come before OnConnect starts; the next attempt has more time.
 	t.Run("RequestAck in OnConnect", func(t *testing.T) {
-		f := start(t, Options{ConnectTimeout: 50 * time.Millisecond})
-		n := f.namespace("/")
-		ended := make(chan error, 1)
-		f.onConnect(n, func(ctx context.Context, s *Socket) error {
-			_, err := ask.EmitWithAck(ctx, s, "x")
-			ended <- err
-			return err
-		})
-		p := f.dial(nil)
-		p.send("0")
-		require.Equal(t, `4{"message":"context deadline exceeded"}`, p.next())
-		err := receive(t, ended)
+		var ended chan error
+		for timeout := 20 * time.Millisecond; len(ended) == 0; timeout *= 2 {
+			require.Less(t, timeout, 2*waitFor, "OnConnect never started")
+			f := start(t, Options{ConnectTimeout: timeout})
+			ended = make(chan error, 1)
+			f.onConnect(f.namespace("/"), func(ctx context.Context, s *Socket) error {
+				_, err := ask.EmitWithAck(ctx, s, "x")
+				ended <- err
+				return err
+			})
+			p := f.dial(nil)
+			p.send("0")
+			require.Equal(t, "4"+deadlineError, p.next(), "the request ended before the deadline")
+			f.idle()
+		}
+		err := <-ended
 		require.True(t, errors.Is(err, context.DeadlineExceeded) || errors.Is(err, ErrSocketClosed), err)
 	})
 

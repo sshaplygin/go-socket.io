@@ -5,10 +5,12 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"log/slog"
 	"net/http"
 	"os"
 	"os/exec"
 	"runtime"
+	"slices"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -318,6 +320,7 @@ func TestEventsAndAcks(t *testing.T) {
 				{`24["fail"]`, `34` + internalReply},
 				{`25["answered and failed"]`, `35[1]`},
 				{`26["corrected"]`, `36["third"]`},
+				{`28["typed",1]`, `38` + invalidReply}, // it has a descriptor, so OnRaw does not get it
 				{`27["later"]`, `37["later"]`},
 			} {
 				p.send(tt[0])
@@ -329,15 +332,18 @@ func TestEventsAndAcks(t *testing.T) {
 			p.send(`29["silent"]`) // OnRaw returned nil and did not answer
 			p.alive()
 			f.idle()
+			lines := f.logged(5)
+			require.Contains(t, lines[3], `the payload of the event "typed"`)
 			require.Equal(t, []string{
 				"WARN socketio: handler error nsp=/ event=twice err=" + errAnswered.Error(),
 				"WARN socketio: handler error nsp=/ event=fail err=private",
 				"WARN socketio: handler error nsp=/ event=answered and failed err=private",
 				"WARN socketio: unhandled error nsp=/none err=Invalid namespace",
-			}, f.logged(4))
+			}, slices.Delete(lines, 3, 4))
 
 			// The handler has returned; the end of the socket is the end of the answer.
 			for e = range events {
+				require.NotEqual(t, "typed", e.Name)
 				if e.Name == "silent" {
 					break
 				}
@@ -421,6 +427,39 @@ func TestEventsAndAcks(t *testing.T) {
 		require.Equal(t, `31[]`, p.next())
 	})
 
+	// A record names the session, and the name of an event, which the client chooses, is cut.
+	t.Run("records", func(t *testing.T) {
+		log := &attributes{}
+		srv, err := NewServer(Options{Logger: slog.New(log)})
+		require.NoError(t, err)
+		defer func() { require.NoError(t, srv.Close()) }()
+		n, err := srv.Namespace(bg, "/")
+		require.NoError(t, err)
+		long, cut := strings.Repeat("é", 1000), strings.Repeat("é", loggedName/2)
+		require.NoError(t, NewEvent[int](long+"typed").Handle(n, func(context.Context, *Socket, int) error { return errors.New("private") }))
+		require.NoError(t, NewAckEvent[struct{}, unencodable](long+"result").Handle(n, func(context.Context, *Socket, struct{}) (unencodable, error) {
+			return unencodable{}, nil
+		}))
+		s := quietSockets(t, srv, 1)[0]
+		id := uint64(1)
+		for _, tt := range []struct{ args, event, err string }{
+			{long + `typed",1`, cut, "private"},
+			{long + `typed"`, "", `socketio: the payload of the event "` + cut + `": parser: `},
+			{long + `result"`, "", `socketio: the result of the event "` + cut + `": `},
+			{long + `unknown"`, "", `socketio: no handler for the event "` + cut + `"`},
+		} {
+			p := event(`["` + tt.args + `]`)
+			p.ID = &id
+			s.receive(p)
+			<-srv.userCode.returned()
+			require.Equal(t, s.ses.conn.ID(), log.last["sid"])
+			require.Equal(t, "/", log.last["nsp"])
+			require.Equal(t, tt.event, log.last["event"])
+			require.True(t, strings.HasPrefix(log.last["err"], tt.err), log.last["err"])
+			require.Less(t, len(log.last["err"]), 2*loggedName)
+		}
+	})
+
 	// Decoding, encoding and the text of an error are code of the application: they can use
 	// the socket, and the reader goes on.
 	t.Run("application code under no lock", func(t *testing.T) {
@@ -465,6 +504,20 @@ func TestEventsAndAcks(t *testing.T) {
 		p.send(`2["disconnect"]`)
 		require.Equal(t, "closed", p.next())
 	})
+}
+
+// attributes keeps the attributes of the last record.
+type attributes struct {
+	slog.Handler
+	last map[string]string
+}
+
+func (*attributes) Enabled(context.Context, slog.Level) bool { return true }
+
+func (a *attributes) Handle(_ context.Context, rec slog.Record) error {
+	a.last = map[string]string{}
+	rec.Attrs(func(attr slog.Attr) bool { a.last[attr.Key] = attr.Value.String(); return true })
+	return nil
 }
 
 // userHook is what the encoding and the decoding of user call.
@@ -572,7 +625,11 @@ func TestOrdering(t *testing.T) {
 				overTransports(t, func(t *testing.T, tr transport.Transport) {
 					f := start(t, Options{})
 					n := f.namespace("/")
-					h := f.blocker(n)
+					h := newHold(t)
+					// Its answer comes after the end too, and is not sent.
+					require.NoError(t, NewAckEvent[struct{}, struct{}]("x").Handle(n, func(ctx context.Context, s *Socket, _ struct{}) (struct{}, error) {
+						return struct{}{}, h.run(ctx, s)
+					}))
 					left := f.onDisconnect(n)
 					p := f.dial(tr)
 					s := f.connect(p, "/")
@@ -700,17 +757,70 @@ func TestHandlerQueue(t *testing.T) {
 	t.Run("event larger than the queue", func(t *testing.T) {
 		f := start(t, Options{HandlerQueueBytes: 16})
 		n := f.namespace("/")
-		var calls atomic.Int32
-		f.raw(n, func(context.Context, *Socket, RawEvent) error { calls.Add(1); return nil })
+		started := make(chan struct{}, 2)
+		f.raw(n, func(context.Context, *Socket, RawEvent) error { started <- struct{}{}; return nil })
 		p := f.dial(nil)
 		s := f.connect(p, "/")
-		p.send(`2["` + strings.Repeat("x", 12) + `"]`)
-		p.alive() // 16 bytes fit
+		p.send(`2["` + strings.Repeat("x", 12) + `"]`) // 16 bytes fit
+		receive(t, started)
 		p.send(`2["` + strings.Repeat("x", 13) + `"]`)
 		require.Equal(t, "closed", p.next())
 		f.endedFor(s, "handler queue full")
 		f.idle()
-		require.EqualValues(t, 1, calls.Load())
+		require.Empty(t, started)
+	})
+
+	// The sockets of a session do not share a queue: each can fill its own.
+	for name, opts := range map[string]Options{
+		"events of each socket": {HandlerQueueEvents: 3},
+		"bytes of each socket":  {HandlerQueueBytes: 15},
+	} {
+		t.Run(name, func(t *testing.T) {
+			f := start(t, opts)
+			p := f.dial(nil)
+			for _, name := range []string{"/", "/b", "/c"} {
+				h := f.blocker(f.namespace(name))
+				s := f.connect(p, name)
+				prefix := "2"
+				if name != "/" {
+					prefix += name + ","
+				}
+				p.send(prefix + `["runs"]`)
+				h.next()
+				for range 3 {
+					p.send(prefix + `["w"]`)
+				}
+				f.waitingEvents(s, 3)
+			}
+			p.alive()
+		})
+	}
+
+	// The overflow closes the session and does not drain it: what the server has queued for
+	// the client is discarded.
+	t.Run("messages for the client", func(t *testing.T) {
+		f := start(t, Options{HandlerQueueEvents: 1})
+		h := f.blocker(f.namespace("/"))
+		p, s := f.connectPoller()
+		require.NoError(t, s.SendPacket(bg, event(`["never read"]`)))
+		require.Equal(t, http.StatusOK, p.post(`42["runs"]`))
+		h.next()
+		p.post(`42["waits"]`, `42["over"]`)
+		f.endedFor(s, "handler queue full")
+		require.Eventually(t, func() bool { return f.srv.engine.Count() == 0 }, waitFor, time.Millisecond)
+		status, _ := p.get()
+		require.Equal(t, http.StatusBadRequest, status)
+	})
+
+	// While a typed handler runs, the server holds neither the packet nor its split arguments,
+	// which take many times its bytes.
+	t.Run("running event", func(t *testing.T) {
+		srv, n := quietServer(t, Options{})
+		started := make(chan struct{})
+		event := runningEvents[0]
+		require.NoError(t, event.register(n, started))
+		s := quietSockets(t, srv, 1)[0]
+		require.Less(t, startEvent(t, s, event.data, started), int64(len(event.data)/4))
 	})
 
 	// A client that sends as many events as the queue holds does not depend on when the
@@ -922,6 +1032,21 @@ func TestEndedWorkers(t *testing.T) {
 			})
 		})
 	}
+
+	// Each session has its own count: a client does not close the session of another.
+	t.Run("sessions", func(t *testing.T) {
+		f := start(t, Options{})
+		h := f.blocker(f.namespace("/"))
+		peers := []*peer{f.dial(nil), f.dial(nil)}
+		for range bound {
+			for _, p := range peers {
+				clientLeaves(f, p, h)
+			}
+		}
+		for _, p := range peers {
+			p.alive() // the reader has handled the last DISCONNECT, which would close the session
+		}
+	})
 
 	// The end of more connected sockets than that does not cut a drain short.
 	t.Run("drain", func(t *testing.T) {

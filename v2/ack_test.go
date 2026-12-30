@@ -195,7 +195,11 @@ func TestEmitWithAck(t *testing.T) {
 		s := f.connect(p, "/")
 		require.ErrorIs(t, receive(t, request(bg, s, "a")).err, ErrAckTimeout)
 		require.Contains(t, p.next(), `"a"`)
-		ctx, cancel := context.WithDeadline(bg, time.Now())
+		ctx, cancel := context.WithTimeout(bg, time.Hour)
+		defer cancel()
+		require.ErrorIs(t, receive(t, request(ctx, s, "later bound")).err, ErrAckTimeout, "the earlier bound wins")
+		require.Contains(t, p.next(), `"later bound"`)
+		ctx, cancel = context.WithDeadline(bg, time.Now())
 		defer cancel()
 		require.ErrorIs(t, receive(t, request(ctx, s, "b")).err, context.DeadlineExceeded)
 		p.alive() // b was not sent

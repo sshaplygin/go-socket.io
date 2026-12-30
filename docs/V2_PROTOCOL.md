@@ -317,7 +317,7 @@ Deliberate differences from the Node.js parser:
   written canonically.
 - A placeholder index must be an integer name of an attachment; a fractional index
   is rejected where Node yields an undefined attachment value.
-- Envelopes must be valid UTF-8 and valid JSON of bounded depth. The attachment
+- Envelopes must be valid UTF-8 and valid JSON of at most `MaxDepth` levels, 64 by default. The attachment
   count, byte and depth limits are checked here; Node's decoder waits for missing
   attachments instead of failing, so the `Assembler` adds a deadline.
 - Unreferenced attachments and repeated placeholder indices are accepted, as by
@@ -509,6 +509,10 @@ Differences from the Node server:
   again, and the server sees `transport close`, as with a Node server. This server refuses such an
   event only above its own `MaxAttachments`. In the other direction it accepts from a client what
   a Node server answers with the end of the session.
+- The JSON of a message nests at most 64 levels of arrays and objects, the array of the event or
+  acknowledgement and the placeholder of an attachment included. No option changes that. The
+  session of a client that sends more ends with `parse error`, and an event to send with more is
+  refused with `parser.ErrDepth`, after which the session goes on. Node has no limit.
 - `Engine.MaxPayload` applies before these limits: over websocket to each message, the type
   byte included, and over polling to the body of a request, with attachments in base64. With
   the default options an envelope of 1 MiB therefore never reaches `MaxEventBytes`, and
@@ -521,7 +525,7 @@ Differences from the Node server:
   | an envelope of 1 MiB or more over websocket | `transport error` | `transport close` |
   | an attachment of 1 MiB over websocket, which passes the transport and exceeds `MaxEventBytes` together with its envelope | `parse error` | `transport close` |
   | an envelope of 1 MiB or more, or an attachment of 800,000 bytes, over polling | `transport close`: the request gets HTTP 413, and the client closes | `transport error` |
-- A malformed packet, one over `MaxEventBytes` or `MaxAttachments`, attachments that are late
+- A malformed packet, one over `MaxEventBytes`, `MaxAttachments` or the depth of the JSON, attachments that are late
   and a packet that the state of its namespace does not admit, a CONNECT_ERROR included, end
   the sockets with the reason `parse error`. What the server has queued is discarded; Node
   sends it first, so its client still reads, for example, a CONNECT_ERROR that the violation

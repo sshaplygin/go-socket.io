@@ -844,7 +844,9 @@ nsp.OnRaw(func(ctx context.Context, s *socketio.Socket, e socketio.RawEvent) err
 - **Resource limits.** `socketio.Options` implements separate count and byte budgets:
   outbound queue 1024 complete message groups / 8 MiB, handler queue 1024 events / 8 MiB,
   128 pending acks per socket, at most 64 binary attachments and 1 MiB reconstructed
-  event size, with 10 s attachment assembly timeout. All are configurable; queued
+  event size, with 10 s attachment assembly timeout. All are configurable. The nesting of the
+  JSON is limited to 64 levels, the array of the event or acknowledgement included; this limit is
+  fixed (`parser.DefaultMaxDepth`) and has no option. Queued
   attachments count toward byte budgets. The handler queue grows on demand, so an idle
   socket holds no memory for its limit.
   Pending-ack saturation rejects the new
@@ -903,7 +905,8 @@ nsp.OnRaw(func(ctx context.Context, s *socketio.Socket, e socketio.RawEvent) err
   `websocket.Transport` that the engine uses applies, 1 MiB by default: the last one in
   `Engine.Transports`, or `websocket.Default` when the list is empty. Both defaults stay;
   a raised `maxHttpBufferSize` of Node becomes `Engine.MaxPayload` and `MaxEventBytes`
-  together. Document every limit's option name, unit, default and zero-value
+  together, and above 8 MiB `HandlerQueueBytes` and `OutboundQueueBytes` too, because a message
+  larger than an empty queue overflows it. Document every limit's option name, unit, default and zero-value
   semantics in the 2.0 API fixture; zero selects the bounded default, not unlimited. The
   option names are `OutboundQueueGroups`, `OutboundQueueBytes`, `HandlerQueueEvents`,
   `HandlerQueueBytes`, `MaxPendingAcks`, `MaxAttachments`, `MaxEventBytes`,
@@ -1047,7 +1050,7 @@ nsp.OnRaw(func(ctx context.Context, s *socketio.Socket, e socketio.RawEvent) err
 
   | Stage | Difference |
   | --- | --- |
-  | S1a | an EVENT or ACK for a free namespace after a CONNECT, which is dropped; a CONNECT for a connected namespace, which Node usually accepts over websocket; no `connectTimeout`; the outbound limits; the reasons for a message over `Engine.MaxPayload` over polling; a queue that a violation discards; the reason `parse error` where Node reports `forced close`, `forced server close`, `transport error` or none |
+  | S1a | an EVENT or ACK for a free namespace after a CONNECT, which is dropped; a CONNECT for a connected namespace, which Node usually accepts over websocket; no `connectTimeout`; the outbound limits; the depth of the JSON; the reasons for a message over `Engine.MaxPayload` over polling; a queue that a violation discards; the reason `parse error` where Node reports `forced close`, `forced server close`, `transport error` or none |
   | SC | `OnConnect` runs before the CONNECT ack and can reject, so the client's `connect` waits for it, an `EmitWithAck` awaited in it gets no answer and `OnDisconnect` can follow it without an ack; what a middleware sends, which the client gets after `connect` and not at all after a rejection, where Node's client emits it before `connect` in both cases; `Disconnect`, `Close` and `Join` in a middleware; at most 4 running and 64 waiting CONNECTs, and the session closed after a wait of `ConnectTimeout`; a pending CONNECT ended by a CONNECT or a DISCONNECT; `disconnect()` and `connect()` in a row on a connected namespace, for which Node often closes the session; `ConnectTimeout`, where Node closes a session that has joined no namespace; the length of a CONNECT_ERROR message |
   | S1b | the limit of the handler queue, which a burst of more than 1024 events can reach also with fast handlers, and of the ended sockets whose worker still runs; one handler of a socket at a time; the events that a client sends right before it leaves, which an idle server can lose; the acknowledgements that the server sends without a call of the handler |
   | S2 | what `emitWithAck()` and `timeout()` callers get in both acknowledgement conventions; the size of `data` in a CONNECT_ERROR |

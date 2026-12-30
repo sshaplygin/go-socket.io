@@ -93,9 +93,18 @@ import (
 // in OnConnect, the client reconnects without end. Send at most 10 values of type Binary in one
 // message to a Node client, or one Binary that holds them all.
 //
+// The JSON of a message nests at most 64 levels of arrays and objects in both directions. The
+// array of the event or acknowledgement is one of them, and so is the object that stands for a
+// Binary. This limit has no option, and Node has none. A client that sends more levels ends its
+// session with "parse error"; an event to send that has more is refused with parser.ErrDepth, and
+// the session goes on.
+//
 // Engine.MaxPayload limits a message besides MaxEventBytes, and a larger MaxEventBytes alone
 // admits no larger envelope or attachment: a raised maxHttpBufferSize of a Node server
-// becomes both of them. When it is zero, the MaxPayload of the websocket.Transport that the
+// becomes both of them. Above 8 MiB raise HandlerQueueBytes and OutboundQueueBytes too: a
+// message that is larger than the queue closes the connection, also when the queue is empty. Each
+// of them has to be MaxEventBytes at least, and more for a client whose messages wait. When
+// Engine.MaxPayload is zero, the MaxPayload of the websocket.Transport that the
 // server uses applies, 1 MiB by default: the last one in Engine.Transports, or
 // websocket.Default when that is empty.
 //

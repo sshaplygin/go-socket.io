@@ -838,6 +838,51 @@ func TestInboundLimits(t *testing.T) {
 		require.False(t, sockets[0].Connected(), "the timer of an incomplete message")
 	})
 
+	// 64 levels with the array of the event. The limit has no option.
+	t.Run("depth", func(t *testing.T) {
+		nested := func(name string, levels int) string {
+			return `["` + name + `",` + strings.Repeat("[", levels-1) + strings.Repeat("]", levels)
+		}
+		overTransports(t, func(t *testing.T, tr transport.Transport) {
+			f := start(t, Options{})
+			n := f.namespace("/")
+			names := make(chan string, 1)
+			f.raw(n, func(_ context.Context, _ *Socket, e RawEvent) error { names <- e.Name; return nil })
+			p := f.dial(tr)
+			s := f.connect(p, "/")
+			p.send("2" + nested("within", 64))
+			require.Equal(t, "within", receive(t, names))
+			require.ErrorIs(t, s.SendPacket(bg, event(nested("over", 65))), parser.ErrDepth)
+			require.NoError(t, s.SendPacket(bg, event(nested("within", 64))), "the session goes on")
+			require.Equal(t, "2"+nested("within", 64), p.next())
+			p.send("2" + nested("over", 65))
+			require.Equal(t, "closed", p.next())
+			f.endedFor(s, "parse error")
+			require.Equal(t, []string{"WARN socketio: unhandled error err=" + parser.ErrDepth.Error()}, f.logged(1))
+		})
+	})
+
+	// The queues have the size of the largest event, which an idle session takes and sends.
+	t.Run("largest event of the queues", func(t *testing.T) {
+		overTransports(t, func(t *testing.T, tr transport.Transport) {
+			const size = 16 << 10 // the CONNECT reserves 8 KiB for its answer
+			f := start(t, Options{MaxEventBytes: size, HandlerQueueBytes: size, OutboundQueueBytes: size})
+			n := f.namespace("/")
+			names := make(chan string, 1)
+			f.raw(n, func(_ context.Context, _ *Socket, e RawEvent) error { names <- e.Name; return nil })
+			p := f.dial(tr)
+			s := f.connect(p, "/")
+			f.queued(s.ses, 0)
+			largest := `["` + x(size-len(`2[""]`)) + `"]`
+			p.send("2" + largest)
+			require.Len(t, receive(t, names), size-len(`2[""]`))
+			require.NoError(t, s.SendPacket(bg, event(largest)))
+			require.Equal(t, "2"+largest, p.next())
+			require.ErrorIs(t, s.SendPacket(bg, event(largest[:2]+"x"+largest[2:])), ErrMessageTooLarge)
+			require.True(t, s.Connected())
+		})
+	})
+
 	t.Run("largest MaxEventBytes", func(t *testing.T) {
 		overTransports(t, func(t *testing.T, tr transport.Transport) {
 			f := start(t, Options{MaxEventBytes: math.MaxInt, MaxAttachments: math.MaxInt, AttachmentTimeout: math.MaxInt64,

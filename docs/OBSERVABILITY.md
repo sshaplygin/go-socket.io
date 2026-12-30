@@ -289,7 +289,9 @@ adapter gets the context that `BroadcastStart` returned, with its deadline.
 
 **Metadata.** What a hook gets is borrowed for the call: copy what you keep, the room lists above
 all. A client chooses the names of the events that it sends and of the namespace of a CONNECT, and
-such a name can be as long as `Options.MaxEventBytes` permits.
+such a name can be as long as `Options.MaxEventBytes` permits. A CONNECT without the comma behind the
+name, such as `0/admin{"token":"T"}`, asks for a namespace that does not exist and whose name has the
+payload in it: the hooks and the records have such a name up to the first brace, here `/admin{...`.
 An error can quote the payload of a client: that of a payload that does not decode, whose value the
 records leave out, and the `AckError` with which a client answered `EmitWithAck`. Its code and message are
 text of the client, and the records have them.
@@ -383,7 +385,7 @@ events included, except:
   rest is its credentials;
 - in both directions, every packet of a namespace in `Options.PreviewExclude`;
 - an envelope whose namespace cannot be told because its header is malformed or has no comma
-  behind the name;
+  behind the name, or whose name has a brace, as in the answer to a CONNECT without that comma;
 - an attachment whose envelope is not shown. It is a packet of its own without a namespace and goes
   with the last envelope of its session and direction.
 

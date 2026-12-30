@@ -79,7 +79,8 @@ func (p *previews) shows(m engineio.PacketPayload) bool {
 // excluded, nor when it is the CONNECT of a client and has more than the namespace. It reads the
 // header as the parser does, without a check of the rest, and hides an envelope whose namespace
 // cannot be told, also the CONNECT 0/name without a comma, which the parser takes: what follows
-// a forgotten comma can be credentials.
+// a forgotten comma can be credentials. The answer to such a CONNECT repeats it as the name, so a
+// name with a brace is hidden too.
 func (p *previews) showsEnvelope(text []byte, dir engineio.Direction) bool {
 	if len(text) == 0 || text[0] < '0' || text[0] > '6' {
 		return false
@@ -102,6 +103,9 @@ func (p *previews) showsEnvelope(text []byte, dir engineio.Direction) bool {
 			return false
 		}
 		name, rest = rest[:end], rest[end+1:]
+		if bytes.IndexByte(name, '{') >= 0 {
+			return false
+		}
 	}
 	if kind == '0' && dir == engineio.DirectionIn && len(rest) > 0 {
 		return false // credentials

@@ -17,6 +17,7 @@ import (
 
 	"github.com/sshaplygin/go-socket.io/v2/engineio"
 	"github.com/sshaplygin/go-socket.io/v2/engineio/transport/websocket"
+	"github.com/sshaplygin/go-socket.io/v2/logger"
 )
 
 // oneProcessor lets a goroutine that the reader starts run only when the reader waits.
@@ -70,6 +71,27 @@ func TestRefusedBurst(t *testing.T) {
 			require.Equal(t, 1, f.srv.Count())
 			h.open()
 		})
+	}
+}
+
+// TestForgottenComma: the payload of a CONNECT without the comma behind the namespace is a part of the
+// name for the parser. The client reads it back, but no hook, record or preview has it.
+func TestForgottenComma(t *testing.T) {
+	o, log := &observer{}, newSink(logger.LevelTrace)
+	opts := Options{Logger: slog.New(log), Engine: engineio.Options{PayloadPreviewBytes: 256}}
+	o.watch(&opts)
+	f := start(t, opts)
+	f.namespace("/admin")
+	p := f.dial(nil)
+	p.send(`0/admin{"token":"SECRET"}`)
+	require.Equal(t, `4/admin{"token":"SECRET"},{"message":"Invalid namespace"}`, p.next())
+	require.NoError(t, f.srv.Shutdown(bg))
+	quiesce(t)
+	require.Equal(t, "/admin{...", of[SocketInfo](o.find("ConnectStart")[0]).Namespace)
+	require.NotContains(t, fmt.Sprint(log.records()), "SECRET")
+	require.Len(t, log.find("socketio: unhandled error", "nsp", "/admin{...", "err", "Invalid namespace"), 1)
+	for _, c := range o.all() {
+		require.NotContains(t, fmt.Sprintf("%s", c.args), "SECRET", c.hook)
 	}
 }
 

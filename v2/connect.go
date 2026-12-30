@@ -234,6 +234,10 @@ func (ses *session) overdue(w *waitingConnect) {
 // application run on a goroutine of their own, not on the reader.
 func (ses *session) refuse(nsp string, cause error) {
 	srv, info := ses.srv, SocketInfo{SID: ses.conn.ID(), Namespace: nsp}
+	unknown := errors.Is(cause, ErrUnknownNamespace)
+	if unknown {
+		info.Namespace = withoutPayload(nsp)
+	}
 	ses.mu.Lock()
 	if ses.state != sessionOpen {
 		ses.mu.Unlock()
@@ -246,7 +250,7 @@ func (ses *session) refuse(nsp string, cause error) {
 	if err := ses.out.push(answer); err != nil {
 		defer srv.userCode.leave()
 		if !errors.Is(err, ErrSocketClosed) { // else the session drains or has ended
-			if errors.Is(cause, ErrUnknownNamespace) {
+			if unknown {
 				info.Namespace = "" // the client has chosen it, and metrics have it
 			}
 			ses.overflow(info)
@@ -258,7 +262,18 @@ func (ses *session) refuse(nsp string, cause error) {
 	} else {
 		defer ses.reportRefused(info, cause) // also when the log handler ends the goroutine
 	}
-	srv.log.WarnContext(ses.ctx, "socketio: unhandled error", "sid", info.SID, "nsp", clip(nsp, loggedName), "err", cause)
+	srv.log.WarnContext(ses.ctx, "socketio: unhandled error", "sid", info.SID, "nsp", clip(info.Namespace, loggedName), "err", cause)
+}
+
+// withoutPayload returns the name of an unknown namespace as the hooks and records have it. The
+// parser takes a CONNECT without the comma behind the name, and its payload is then a part of the
+// name: what begins with a brace can be credentials.
+func withoutPayload(name string) string {
+	before, _, found := strings.Cut(name, "{")
+	if !found {
+		return name
+	}
+	return before + "{..."
 }
 
 // reportRefused calls the hooks of a CONNECT that was refused for cause, and ends the session when

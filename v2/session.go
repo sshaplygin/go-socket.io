@@ -117,20 +117,30 @@ func newSession(srv *Server, conn engineConn) *session {
 	return ses
 }
 
-// end closes the session for reason and discards its queue. It is the only function that
-// closes a session. The first cause wins: the reason of a drain, then the one Engine.IO has
-// recorded, then reason. When end returns, every socket of the session has ended, those
-// that another goroutine was ending included.
+// end closes the session for reason and discards its queue. The first cause wins: the reason of
+// a drain, then the one Engine.IO has recorded, then reason. When end returns, every socket of
+// the session has ended, those that another goroutine was ending included.
 //
 // It reports whether this call ended the session for reason, so that one caller logs it. A
 // parse error does not end a draining session. The caller holds no lock.
 func (ses *session) end(reason string) bool {
+	first, own := ses.stop(reason)
+	if first {
+		ses.hangUp(reason)
+	}
+	return own
+}
+
+// stop is the part of end that runs no code of the application: Server.Shutdown and Server.Close
+// end the sockets of every session with it, whatever a hook or a log handler does. The caller
+// that gets first then calls hangUp. own is the result of end.
+func (ses *session) stop(reason string) (first, own bool) {
 	ses.mu.Lock()
 	if ses.state == sessionDraining && reason == reasonParseError {
 		ses.mu.Unlock()
-		return false
+		return false, false
 	}
-	first, own := ses.state != sessionClosed, ses.settle(reason)
+	first, own = ses.state != sessionClosed, ses.settle(reason)
 	ses.state = sessionClosed
 	if ses.limit != nil {
 		ses.limit.Stop()
@@ -140,9 +150,15 @@ func (ses *session) end(reason string) bool {
 	ses.out.close()
 	ses.endSockets()
 	if !first {
-		return false
+		return false, false
 	}
 	ses.cancel()
+	return true, own
+}
+
+// hangUp closes the connection of the session that stop has closed for reason, once. It calls the
+// SessionClose hook of Engine.IO and log handlers, which can block.
+func (ses *session) hangUp(reason string) {
 	// Shutdown waits for these two. A log handler that ends its goroutine with runtime.Goexit
 	// in the record of the close does not hinder them.
 	defer close(ses.done)
@@ -150,7 +166,6 @@ func (ses *session) end(reason string) bool {
 	if err := ses.conn.CloseWithReason(engineReason(reason)); err != nil {
 		ses.srv.log.DebugContext(ses.conn.LifetimeContext(), "socketio: session close failed", "sid", ses.conn.ID(), "err", err)
 	}
-	return own
 }
 
 // engineReason returns the reason that Engine.IO gets for a session that ends for reason.
@@ -175,6 +190,14 @@ func engineReason(reason string) string {
 // It returns when the sockets have ended. On a session that no longer is open it does only
 // that. The caller holds no lock.
 func (ses *session) drain(reason string) {
+	if ses.startDrain(reason) {
+		ses.end(reason)
+	}
+}
+
+// startDrain is drain without the close of a session that has nothing queued: it reports that the
+// caller has to end the session. It runs no code of the application.
+func (ses *session) startDrain(reason string) (empty bool) {
 	ses.mu.Lock()
 	began := ses.state == sessionOpen
 	if began {
@@ -191,9 +214,7 @@ func (ses *session) drain(reason string) {
 	ses.mu.Unlock()
 
 	ses.endSockets()
-	if began && ses.out.finish() {
-		ses.end(reason)
-	}
+	return began && ses.out.finish()
 }
 
 // settle records the reason of the end unless there is one, and reports whether it is

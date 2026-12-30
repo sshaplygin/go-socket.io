@@ -257,7 +257,9 @@ A slow hook holds what a slow callback in its place would: `ConnectStart` and `C
 `Options.MaxConcurrentConnects`, `EventStart` and `EventEnd` the handler queue of the socket. When the
 hooks of more than 64 refused CONNECTs of a session run, or those of more than 64 ended sockets, the
 session ends with `handler queue full`. `Server.Shutdown` waits for the hooks as for handlers, until
-its `ctx` ends; `Server.Close` does not.
+its `ctx` ends; `Server.Close` does not. Both close the connections at the same time, so a slow
+`SessionClose` hook of Engine.IO delays neither the end of the sockets nor the other connections;
+`Close` waits for that hook, because it has no time bound.
 
 **What a hook may do.** It can call the server and its sockets, for example `Socket.Rooms`,
 `Socket.Disconnect` or `Event.Emit`, which calls the hooks again. `Event.Emit` only queues, so it is

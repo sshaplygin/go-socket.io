@@ -273,7 +273,8 @@ Lifecycle contract, implemented in 2.1/2.3 and instrumented in 2.4:
   pending acks, drains already queued outbound messages until the deadline, then
   closes transports and owned adapter workers. It is idempotent; `Close()` aborts
   immediately. `Shutdown` waits for the running middleware, handlers and callbacks, and it
-  returns at its deadline also when one of them or an `Adapter.Close` does not return: that
+  returns at its deadline also when one of them, an Engine.IO `SessionClose` hook, a log
+  handler or an `Adapter.Close` does not return, with every socket ended: that
   `Adapter.Close` goes on in the background and the caller of `Shutdown` does not get its
   result; a later `Shutdown` or `Close` waits for it and does. Each `Adapter.Close` has a
   goroutine of its own, so the adapters of different namespaces are closed at the same time.

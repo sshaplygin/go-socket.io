@@ -5,8 +5,10 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"log/slog"
 	"net"
 	"net/http"
+	"net/http/httptest"
 	"runtime"
 	"strings"
 	"sync"
@@ -405,6 +407,134 @@ func TestShutdown(t *testing.T) {
 		require.Empty(t, done, "it returned while OnDisconnect runs")
 		left.open()
 		require.NoError(t, receive(t, done))
+	})
+
+	// The SessionClose hook of Engine.IO, or the handler of its record, takes its time or blocks:
+	// the sockets of every session end at once, and Shutdown returns at its deadline.
+	for _, code := range []string{"SessionClose hook", "log handler"} {
+		inClose := func(name string, test func(t *testing.T, srv *Server, sockets []*Socket, running *atomic.Int32, closing *func())) {
+			t.Run(code+" "+name, func(t *testing.T) {
+				synctest.Test(t, func(t *testing.T) {
+					var running atomic.Int32
+					closing := func() {}
+					call := func() { running.Add(1); defer running.Add(-1); closing() }
+					opts, log := Options{}, &records{}
+					opts.Logger = slog.New(log)
+					if code == "log handler" {
+						log.watch("engineio: session close", call)
+					} else {
+						opts.Engine.Hooks = &engineio.Hooks{SessionClose: func(context.Context, engineio.SessionInfo, engineio.CloseReason, error, time.Duration) { call() }}
+					}
+					srv, err := NewServer(opts)
+					require.NoError(t, err)
+					n, err := srv.Namespace(bg, "/")
+					require.NoError(t, err)
+					var sockets []*Socket
+					require.NoError(t, n.OnConnect(func(_ context.Context, s *Socket) error { sockets = append(sockets, s); return nil }))
+					for range 100 {
+						OpenWire(t, srv).Join("")
+					}
+					synctest.Wait()
+					test(t, srv, sockets, &running, &closing)
+					require.NoError(t, srv.Close())
+					synctest.Wait()
+					require.Zero(t, running.Load())
+					require.Zero(t, srv.Count())
+				})
+			})
+		}
+		ended := func(t *testing.T, sockets []*Socket) {
+			t.Helper()
+			require.Len(t, sockets, 100)
+			for _, s := range sockets {
+				require.False(t, s.Connected())
+			}
+		}
+		inClose("is slow", func(t *testing.T, srv *Server, sockets []*Socket, _ *atomic.Int32, closing *func()) {
+			*closing = func() { time.Sleep(20 * time.Millisecond) }
+			ctx, cancel := context.WithTimeout(bg, 200*time.Millisecond)
+			defer cancel()
+			began := time.Now()
+			require.NoError(t, srv.Shutdown(ctx))
+			require.Equal(t, 20*time.Millisecond, time.Since(began), "one session after another")
+			ended(t, sockets)
+			require.Zero(t, srv.Count())
+		})
+		for _, timeout := range []time.Duration{200 * time.Millisecond, 0} {
+			inClose(fmt.Sprintf("blocks, %v", timeout), func(t *testing.T, srv *Server, sockets []*Socket, running *atomic.Int32, closing *func()) {
+				blocked := make(chan struct{})
+				*closing = func() { <-blocked }
+				for i := range 50 { // these close at the deadline
+					require.NoError(t, sockets[i].SendPacket(bg, event(`["never read"]`)))
+				}
+				ctx, cancel := context.WithTimeout(bg, timeout)
+				defer cancel()
+				began := time.Now()
+				require.ErrorIs(t, srv.Shutdown(ctx), context.DeadlineExceeded)
+				require.Equal(t, timeout, time.Since(began))
+				ended(t, sockets)
+				synctest.Wait()
+				require.EqualValues(t, 100, running.Load(), "sessions whose close is reported")
+				close(blocked)
+			})
+		}
+		inClose("blocks with nothing queued", func(t *testing.T, srv *Server, sockets []*Socket, _ *atomic.Int32, closing *func()) {
+			blocked := make(chan struct{})
+			*closing = func() { <-blocked }
+			ctx, cancel := context.WithTimeout(bg, time.Second)
+			defer cancel()
+			require.ErrorIs(t, srv.Shutdown(ctx), context.DeadlineExceeded, "it waits for the hook as for a handler")
+			ended(t, sockets)
+			close(blocked)
+		})
+		inClose("blocks Close", func(t *testing.T, srv *Server, sockets []*Socket, running *atomic.Int32, closing *func()) {
+			blocked := make(chan struct{})
+			*closing = func() { <-blocked }
+			done := make(chan error, 1)
+			go func() { done <- srv.Close() }()
+			synctest.Wait()
+			ended(t, sockets)
+			require.EqualValues(t, 100, running.Load())
+			require.Empty(t, done, "it has no time bound")
+			close(blocked)
+			require.NoError(t, <-done)
+			require.Zero(t, srv.Count())
+		})
+	}
+
+	// Two sessions that Engine.IO has accepted late: accept has the first one, whose hook blocks,
+	// and Shutdown finds the other one not accepted.
+	t.Run("SessionClose hook of a late session blocks", func(t *testing.T) {
+		synctest.Test(t, func(t *testing.T) {
+			var running atomic.Int32
+			blocked := make(chan struct{})
+			srv, err := NewServer(Options{Engine: engineio.Options{Hooks: &engineio.Hooks{
+				SessionClose: func(context.Context, engineio.SessionInfo, engineio.CloseReason, error, time.Duration) {
+					running.Add(1)
+					<-blocked
+				},
+			}}})
+			require.NoError(t, err)
+			srv.mu.Lock()
+			srv.closing = true
+			close(srv.idle)
+			srv.mu.Unlock()
+			for range 2 { // past the 503 of Server.ServeHTTP
+				rec := httptest.NewRecorder()
+				srv.engine.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/socket.io/?EIO=4&transport=polling", nil))
+				require.Equal(t, http.StatusOK, rec.Code)
+				synctest.Wait()
+			}
+			require.EqualValues(t, 1, running.Load())
+			ctx, cancel := context.WithTimeout(bg, time.Second)
+			defer cancel()
+			began := time.Now()
+			require.ErrorIs(t, srv.Shutdown(ctx), context.DeadlineExceeded)
+			require.Equal(t, time.Second, time.Since(began))
+			require.EqualValues(t, 2, running.Load())
+			close(blocked)
+			require.NoError(t, srv.Close())
+		})
 	})
 
 	// The drain of Socket.Close goes on, and its client still gets the DISCONNECT.

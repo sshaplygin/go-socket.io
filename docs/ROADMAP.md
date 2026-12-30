@@ -1764,9 +1764,13 @@ only after a successful handshake, and each open has one close. Hooks receive
 borrowed metadata only for the duration of the call; observers retaining it must
 copy. `PacketRead`, `PacketWrite`, `PingSent`, `PongReceived` and the redactor must return soon and
 must not write to a session; they may close the session or the server. The same holds for a
-log handler while it has a record of these hooks (TRACE). The other hooks, and a log handler on
-every other record, may write to the session and close it. A slow packet hook slows the writers
-and the reader of its session: what waits for it is never more than the writes in progress.
+log handler while it has one of their records (`engineio: packet`, `engineio: ping`,
+`engineio: pong`), and always for its `Enabled`. The other hooks, and a log handler with
+any other record, may write to the session and close it. A slow packet hook slows the writers
+and the reader of its session: what waits for it is never more than the writes in progress, one
+packet that the reader has read, the two that each upgrade reads, and the control packets that the
+session itself writes. The goroutines of the heartbeat and of an upgrade wait for nobody and make
+at most two calls of a packet hook each time they have a packet.
 `PacketRead` and `PacketWrite` fire for every packet, and `PacketInfo.Bytes` is the
 size of its payload without the packet type and before base64. `PacketInfo.Preview` is capped
 at 256 bytes, excludes auth-bearing CONNECT

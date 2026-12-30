@@ -37,9 +37,10 @@
 // A log handler is code of the application. The engineio packages call it on the
 // goroutine that has the record, without a lock, so it can close the server,
 // session or client whose record it handles, and write to a session, where a write
-// on polling waits for the next poll of the client. It must not write to a session
-// while it has a record at LevelTrace, nor in Enabled: a writer can wait for the
-// record of a packet, a ping or a pong. It must not write to a client:
+// on polling waits for the next poll of the client. While it has the record of a
+// packet, a ping or a pong ("engineio: packet", "engineio: ping", "engineio: pong"),
+// and always in Enabled, it must return soon and must not write to a session: a
+// writer or the reader can wait for it. It must not write to a client:
 // a polling client can have the record on the goroutine that sends its writes, and
 // such a write ends only with the client. A handler that blocks holds its goroutine
 // and what waits for it, never another session:

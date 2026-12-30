@@ -151,10 +151,12 @@ const (
 //     nil. The values of the contexts of HandshakeStart and SessionOpen reach
 //     Lifecycle.LifetimeContext and the hooks of the session, without cancellation.
 //   - The hooks run on the goroutines of the requests, readers, writers and timers of the
-//     session, under no lock, so they can close the session and the server. They must return
-//     soon, and must not panic: the server recovers no panic.
-//   - PacketRead, PacketWrite, PingSent, PongReceived and the PayloadRedactor must not write to
-//     a session, nor wait for a goroutine that does. The others can write to theirs.
+//     session, under no lock, so they can close the session and the server. They must not
+//     panic: the server recovers no panic.
+//   - PacketRead, PacketWrite, PingSent, PongReceived and the PayloadRedactor must return soon
+//     and must not write to a session, nor wait for a goroutine that does: a writer and the
+//     reader of the session wait for them. The same holds for a log handler while it has one
+//     of their records, and always for its Enabled. The others can write to their session.
 //   - What they get is borrowed for the call; a hook that keeps it must copy it. A string or an
 //     error text is at most 1024 bytes long. The *http.Request is the original one, with its
 //     credentials.

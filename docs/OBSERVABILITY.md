@@ -75,24 +75,37 @@ session, or one that the library starts. Hooks of different sessions run at the 
 **What a hook may do.** Each hook may close its session and the server, and ask for `Count`.
 
 - `PacketRead`, `PacketWrite`, `PingSent`, `PongReceived` and the redactor must return soon, must not
-  write to a session and must not wait for a goroutine that does: a writer can wait for them. The
-  same holds for a log handler while it has a record of these hooks, all at TRACE, and always for its
-  `Enabled`.
-- The other hooks may write to the session too. On polling such a write waits for the next poll.
+  write to a session and must not wait for a goroutine that does: a writer and the reader can wait
+  for them. The same holds for a log handler while it has one of their records, `engineio: packet`,
+  `engineio: ping` or `engineio: pong`, and always for its `Enabled`.
+- The other hooks, and a log handler with any other record, may write to the session too. On
+  polling such a write waits for the next poll.
 
-**A slow packet hook** slows the session and does not make the library hold more. A writer of
-messages, `WriteBatch` included, returns when the hook has had its messages, and `NextReader` when
-it has had the message; only what the writes in progress carry waits, with its payload if there is
-a redactor. A writer calls the hook for the messages before its own, and then hands over. The
-goroutines of the heartbeat and of an upgrade call packet hooks for control packets only and
-wait for no other goroutine's calls; the goroutine of a message before such a packet can report it.
-Once the session is closed nobody waits, and one goroutine reports the packets that are left.
+**A slow packet hook** slows the session and does not make the library hold more for what a client
+sends or the application writes. A writer of messages, `WriteBatch` included, returns when
+`PacketWrite` has had its messages, and the reader inside `NextReader` goes on to the next packet
+when `PacketRead` has had the one that it read, control packets included. So a slow `PacketRead`
+slows the client, whose POST is answered when its body has been read, and these packets wait for
+a hook, with their payloads if there is a redactor: those of the writes in progress, one that the
+reader has read, and the two that an upgrade reads from its connection, for each upgrade that the
+client starts meanwhile. A writer or the reader calls the hook for the packets before its own, and
+then hands over.
+
+The goroutines of the heartbeat and of an upgrade wait for no other goroutine's calls. Each time
+one of them has a packet it makes at most two calls of a packet hook, its own included, and none
+for a packet that a writer or the reader waits for. The control packets that the session itself
+writes have no goroutine that waits for them: `OPEN`, a `PING` for each ping interval, the `PONG`
+and the `NOOP`s of an upgrade, and the `NOOP` or `CLOSE` that answers a poll of a paused or closed
+connection. They wait behind a slow `PacketWrite`, one for each of these events, and a goroutine
+that the library starts reports those that are left when the others have made their calls. Once
+the session is closed nobody waits, and the packets that are left are reported in the same way.
 While a hook holds the heartbeat goroutine (`PingSent`, `PacketWrite` of a `PING`), the session
 sends no other `PING`.
 
 **Panics.** The server recovers no panic of a hook or of the redactor. On a request goroutine
 net/http does; on another one the panic ends the process. The operation whose start hook panics has
-no end hook. A handshake or an upgrade in which other application code panics, such as the
+no end hook. A packet whose redactor or hook panics is not reported again; the packets that waited
+behind it are reported with the next packet of that session and direction. A handshake or an upgrade in which other application code panics, such as the
 `RequestChecker`, `ConnInitor` or the transport, ends with the error `panic in application code`.
 
 **Metadata.** What a hook gets is borrowed for the call: copy what you keep, `Preview` above all.

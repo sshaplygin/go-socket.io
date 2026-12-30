@@ -36,6 +36,20 @@ import (
 // fit the namespaces that a client opens at once and the time of their middleware: a client
 // for which that takes longer reconnects without end.
 //
+// HandlerQueueEvents and HandlerQueueBytes bound the events of one socket that have arrived and
+// not started, because the handler of an earlier event runs. The queue takes memory only while
+// events wait. One event more closes the connection of the client, with all its sockets and the
+// reason "handler queue full"; a Node client connects again. The events have to fit that a
+// client sends while its slowest handler runs, and those that it sends in one go, for example
+// when it connects again, because they arrive faster than handlers run.
+//
+// A handler or OnDisconnect that runs on after its socket has ended is bounded too: when a 65th
+// such socket of one client connection ends, the connection closes with the same reason.
+//
+// AckTimeout bounds the wait of Socket.RequestAck and AckEvent.EmitWithAck, from their call. A
+// socket has at most MaxPendingAcks of them at a time, and one more returns
+// ErrTooManyPendingAcks.
+//
 // ConnectTimeout bounds the middleware and OnConnect of one CONNECT together. When it expires,
 // the client gets a CONNECT_ERROR; a Node client then does not try again by itself.
 //

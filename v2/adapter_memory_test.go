@@ -591,7 +591,7 @@ func TestCreationAfterShutdownBegan(t *testing.T) {
 	calls := 0
 	srv, err := NewServer(Options{Adapter: func(context.Context, *Namespace) (Adapter, error) {
 		calls++
-		return newMemoryAdapter(noSockets{}), nil
+		return newMemoryAdapter(newFakeLocal()), nil
 	}})
 	if err != nil {
 		t.Fatal(err)

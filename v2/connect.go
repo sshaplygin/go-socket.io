@@ -312,14 +312,16 @@ func (s *Socket) callback(ctx context.Context) {
 }
 
 // advance reports whether the next callback may start. With join it then puts the socket,
-// which every middleware has accepted, into the room of its ID; S1b adds the rooms that a
-// middleware joined.
+// which every middleware has accepted, into the room of its ID and the rooms that a middleware
+// has joined.
 func (s *Socket) advance(join bool) bool {
 	s.mu.Lock()
 	ended, leaves := s.ended, s.leaving != stay
 	if join && !ended && !leaves {
 		s.joined = true
-		s.nsp.adapter.AddAll(s.id, []Room{s.id})
+		s.nsp.enter(s)
+		s.changeRooms(append([]Room{s.id}, s.early...), nil)
+		s.early = nil
 	}
 	s.mu.Unlock()
 	if ended {
@@ -360,13 +362,14 @@ func (s *Socket) reject(reason string, cause error) {
 // ended, or ends here because its session no longer is open.
 func (s *Socket) open() bool {
 	ack := encodeControl(parser.Connect, s.nsp.name, []byte(`{"sid":"`+string(s.id)+`"}`))
+	crowded := false
 	s.mu.Lock()
 	if !s.ended {
 		if s.ses.answer(s, append([]group{ack}, s.held...)) {
 			s.acked = true
 			s.held = nil
 			if s.leaving != stay {
-				s.finish(reasonServerDisconnect, s.farewell())
+				crowded = s.finish(reasonServerDisconnect, s.farewell())
 			}
 		} else {
 			s.finish("", nil) // for the reason of the session
@@ -374,6 +377,9 @@ func (s *Socket) open() bool {
 	}
 	acked := s.acked
 	s.mu.Unlock()
+	if crowded {
+		s.ses.fail(reasonHandlerQueueFull, s.nsp.name, errEndedSockets)
+	}
 	s.drainRecorded()
 	return acked
 }

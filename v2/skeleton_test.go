@@ -1,7 +1,6 @@
 package socketio_test
 
 import (
-	"context"
 	"errors"
 	"fmt"
 	"log/slog"
@@ -11,40 +10,17 @@ import (
 
 	sio "github.com/sshaplygin/go-socket.io/v2"
 	"github.com/sshaplygin/go-socket.io/v2/engineio"
-	"github.com/sshaplygin/go-socket.io/v2/parser"
 )
 
 // TestSkeletonRuntimeIsExplicitlyUnavailable pins that nothing in the skeleton
-// pretends to work: every operation that needs the runtime reports ErrNotImplemented,
-// also on a namespace that a server created.
+// pretends to work: every operation that needs a client reports ErrNotImplemented.
 func TestSkeletonRuntimeIsExplicitlyUnavailable(t *testing.T) {
-	ctx := context.Background()
-	srv, err := sio.NewServer(sio.Options{})
-	if err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(func() { _ = srv.Close() })
-	n, err := srv.Namespace(ctx, "/")
-	if err != nil {
-		t.Fatal(err)
-	}
-	s := &sio.Socket{}
 	e, a := sio.NewEvent[string]("event"), sio.NewAckEvent[string, int]("ack")
 	if e.Name() != "event" || a.Name() != "ack" {
 		t.Fatal("descriptor name lost")
 	}
-
-	_, ackErr := a.EmitWithAck(ctx, s, "")
-	_, broadcastErr := e.EmitTo(ctx, n.To("room").Except(s.ID()), "")
-	_, socketAckErr := s.RequestAck(ctx, parser.Packet{})
-
 	checks := map[string]error{
-		"EmitWithAck": ackErr, "EmitTo": broadcastErr,
-		"RequestAck": socketAckErr, "Emit": e.Emit(ctx, s, ""),
-		"Event.Handle": e.Handle(n, nil), "Event.HandleClient": e.HandleClient(nil, nil),
-		"AckEvent.Handle": a.Handle(n, nil), "AckEvent.HandleClient": a.HandleClient(nil, nil),
-		"OnRaw": n.OnRaw(nil),
-		"Join":  s.Join("room"), "Leave": s.Leave("room"),
+		"Event.HandleClient": e.HandleClient(nil, nil), "AckEvent.HandleClient": a.HandleClient(nil, nil),
 	}
 	for name, err := range checks {
 		if !errors.Is(err, sio.ErrNotImplemented) {

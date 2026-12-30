@@ -1,0 +1,114 @@
+package socketio
+
+import (
+	"context"
+	"errors"
+
+	"github.com/sshaplygin/go-socket.io/v2/parser"
+)
+
+// localSockets is the LocalSockets of a namespace.
+type localSockets struct{ n *Namespace }
+
+// groupSender is what the memory adapter uses in place of Deliver, so that a broadcast is
+// encoded once and its recipients share the bytes, which nobody writes to.
+type groupSender interface {
+	encodeEvent(parser.Packet) (group, error)
+	deliver(SocketID, group) error
+}
+
+var (
+	_ LocalSockets = localSockets{}
+	_ groupSender  = localSockets{}
+)
+
+func (l localSockets) Deliver(ctx context.Context, sid SocketID, pkt parser.Packet) error {
+	return l.n.socket(sid).SendPacket(ctx, pkt)
+}
+
+func (l localSockets) encodeEvent(pkt parser.Packet) (group, error) { return l.n.encodeEvent(pkt) }
+
+func (l localSockets) deliver(sid SocketID, g group) error {
+	s := l.n.socket(sid)
+	if s == nil {
+		return ErrSocketClosed
+	}
+	return s.send(g)
+}
+
+// Snapshot has the ID and the rooms; S3 adds the handshake and the data.
+func (l localSockets) Snapshot(sid SocketID) (RemoteSocket, bool) {
+	s := l.n.socket(sid)
+	if s == nil {
+		return RemoteSocket{}, false
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.ended {
+		return RemoteSocket{}, false
+	}
+	return RemoteSocket{ID: s.id, Rooms: l.n.adapter.SocketRooms(s.id)}, true
+}
+
+// socket returns the socket called sid that the middleware has accepted and that has not
+// ended, or nil.
+func (n *Namespace) socket(sid SocketID) *Socket {
+	n.mu.RLock()
+	defer n.mu.RUnlock()
+	return n.sockets[sid]
+}
+
+// enter makes s known to LocalSockets. The lock of s is held, so nobody sees it before it is
+// in the adapter.
+func (n *Namespace) enter(s *Socket) {
+	n.mu.Lock()
+	defer n.mu.Unlock()
+	n.sockets[s.id] = s
+}
+
+// leave is the inverse of enter.
+func (n *Namespace) leave(s *Socket) {
+	n.mu.Lock()
+	defer n.mu.Unlock()
+	delete(n.sockets, s.id)
+}
+
+// encodeEvent encodes an EVENT without an acknowledgement ID for this namespace.
+func (n *Namespace) encodeEvent(p parser.Packet) (group, error) {
+	if p.Type != parser.Event || p.ID != nil {
+		return group{}, parser.ErrInvalid
+	}
+	p.Namespace = n.name
+	return n.srv.encode(p)
+}
+
+// encodeRequest is encodeEvent for a request with the acknowledgement ID id.
+func (n *Namespace) encodeRequest(p parser.Packet, id uint64) (group, error) {
+	if p.Type != parser.Event || p.ID != nil {
+		return group{}, parser.ErrInvalid
+	}
+	p.Namespace, p.ID = n.name, &id
+	return n.srv.encode(p)
+}
+
+var errNotRegistered = errors.New("socketio: broadcast on a namespace that is not registered")
+
+// ready reports why the namespace cannot broadcast. It has no adapter until its factory has
+// returned, and never gets one when the factory fails.
+func (n *Namespace) ready() error {
+	switch {
+	case n == nil || n.srv == nil:
+		return ErrNamespaceClosed
+	case !n.registered.Load():
+		return errNotRegistered
+	}
+	return nil
+}
+
+// broadcast sends p through the adapter. The namespace is ready.
+func (b BroadcastOperator) broadcast(ctx context.Context, p parser.Packet) (BroadcastResult, error) {
+	p.Namespace = b.nsp.name
+	return b.nsp.adapter.Broadcast(ctx, p, BroadcastOptions{
+		Rooms: b.rooms, Except: b.except, Flags: BroadcastFlags{Local: b.local},
+	})
+}

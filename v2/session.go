@@ -93,7 +93,16 @@ type session struct {
 	waiting   []*waitingConnect    // in the order of arrival, at most maxWaiting
 	tasks     map[*Socket]struct{} // at most Options.MaxConcurrentConnects
 	authBytes int                  // of waiting and of the pending sockets, at most Options.HandlerQueueBytes
+
+	nextAck  uint64 // the acknowledgement ID of the next request of any socket; an ID is used once
+	outlived int    // sockets that have ended and whose worker has not
 }
+
+// maxOutlived bounds session.outlived while the session is open. Without it a client could
+// add one running handler with each CONNECT, event and DISCONNECT.
+const maxOutlived = 64
+
+var errEndedSockets = errors.New("socketio: the handlers of too many ended sockets still run")
 
 func newSession(srv *Server, conn engineConn) *session {
 	ses := &session{
@@ -212,20 +221,47 @@ func (ses *session) fail(reason, nsp string, err error) {
 // queues farewell, if any, in one step: a CONNECT that the client sends on reading the
 // farewell finds the namespace free, and no packet of the next socket precedes the farewell
 // of s.
-func (ses *session) release(s *Socket, farewell *group) {
+//
+// It counts s in outlived when its worker runs, and reports whether that is one too many for
+// an open session, which the caller then ends. The bound does not cut a drain short.
+func (ses *session) release(s *Socket, farewell *group) (crowded bool) {
 	ses.mu.Lock()
 	defer ses.mu.Unlock()
 	delete(ses.sockets, s.nsp.name)
+	if s.working {
+		ses.outlived++
+		crowded = ses.state == sessionOpen && ses.outlived > maxOutlived
+	}
 	var groups []group
 	if farewell != nil {
 		groups = append(groups, *farewell)
 	}
 	if s.acked {
 		ses.out.settle(0, 0, groups...)
-		return
+		return crowded
 	}
 	ses.authBytes -= len(s.auth)
 	ses.out.settle(s.kept, s.keptBytes, groups...)
+	return crowded
+}
+
+// workerReturned takes a socket that release has counted out of outlived.
+func (ses *session) workerReturned() {
+	ses.mu.Lock()
+	defer ses.mu.Unlock()
+	ses.outlived--
+}
+
+// ackID returns the ID of a new request. None is used twice in the session, so a late answer
+// completes no other request, also after a namespace has connected again.
+func (ses *session) ackID() (uint64, error) {
+	ses.mu.Lock()
+	defer ses.mu.Unlock()
+	if ses.nextAck > parser.MaxID {
+		return 0, ErrAckIDExhausted
+	}
+	ses.nextAck++
+	return ses.nextAck - 1, nil
 }
 
 // read is the only reader of the connection. It runs until the connection ends, also while

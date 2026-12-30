@@ -21,7 +21,7 @@ import (
 // Engine.Logger is not used beside Logger. A logger chooses the sink only: package logger owns the
 // level and says what a record can hold.
 //
-// A nil Adapter selects the in-memory adapter, which reaches the sockets of this server
+// A nil Adapter selects MemoryAdapter, whose adapter reaches the sockets of this server
 // only. Server.Namespace calls the factory for each namespace it creates, and the server
 // closes the adapter that the factory returned without an error (AdapterFactory).
 //
@@ -96,7 +96,7 @@ type Options struct {
 	Logger                *slog.Logger
 	Engine                engineio.Options
 	Hooks                 *Hooks
-	Adapter               AdapterFactory // default the in-memory adapter.
+	Adapter               AdapterFactory // default MemoryAdapter.
 	AckTimeout            time.Duration  // default 30 s; an earlier caller deadline wins.
 	OutboundQueueGroups   int            // default 1024 complete message groups, across all namespaces of a session.
 	OutboundQueueBytes    int            // default 8 MiB including attachments, across a session.

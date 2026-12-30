@@ -10,6 +10,20 @@ are recorded in Git commits and PRs; see the [contribution policy](../CONTRIBUTI
 
 ### Added
 
+- Events, acknowledgements, rooms and broadcasts of the server (roadmap 2.3, stage S1b).
+  `Event.Handle`, `AckEvent.Handle` and `Namespace.OnRaw` handle the events of the clients:
+  those of one socket one after another in the order of arrival, on a goroutine that exists
+  only while there is an event. A client that asks for an acknowledgement gets `[null, ...]`
+  or an error with the code `internal_error`, `invalid_payload` or `unknown_event`.
+  `Event.Emit`, `AckEvent.EmitWithAck` and `Socket.RequestAck` send to one socket, with one
+  end for each request: the answer, `Options.AckTimeout`, its `ctx` or the end of the socket.
+- `Socket.Join`, `Socket.Leave` and `Event.EmitTo`. A broadcast is encoded once and its
+  recipients share the bytes. `Namespace.LocalSockets` reaches the sockets that every
+  middleware has accepted. A room joined in a middleware takes effect when all have passed,
+  and what a broadcast sends before the CONNECT ack waits behind it.
+- `Options.HandlerQueueEvents` (64) and `HandlerQueueBytes` (8 MiB) bound the events of a
+  socket that wait for its handler. One more closes the connection with `handler queue full`;
+  so does the 65th socket of a connection that has ended and whose handler still runs.
 - `Namespace.Use` and `Auth` authenticate a client, `Namespace.OnConnect` accepts or rejects
   it before it gets its CONNECT ack, and `Namespace.OnDisconnect` runs once for each socket
   whose `OnConnect` returned nil (roadmap 2.3, stage SC). An error rejects the client with a
@@ -25,7 +39,7 @@ are recorded in Git commits and PRs; see the [contribution policy](../CONTRIBUTI
 - The server accepts clients (roadmap 2.3, stage S1a). `Server.ServeHTTP` is the Engine.IO
   endpoint. A CONNECT to a namespace that `Server.Namespace` has created is answered with a
   new socket ID, one to any other name with a CONNECT_ERROR `Invalid namespace` and a WARN
-  record. Events and acknowledgements that arrive are dropped with a DEBUG record.
+  record.
 - `Socket.Context`, with the values of the context of the handshake request and cancelled
   when the socket ends; `Socket.Connected`; `Socket.Disconnect`, which sends a DISCONNECT
   behind the packets already sent, also past a full queue, and leaves the session open;
@@ -49,9 +63,7 @@ are recorded in Git commits and PRs; see the [contribution policy](../CONTRIBUTI
   error is closed exactly once, also when the factory returns after `Shutdown` or `Close`
   began; one returned together with an error stays with the factory. A nil
   `Options.Adapter` selects the in-memory adapter. `Namespace.LocalSockets` is not nil for a
-  namespace of a server; it does not reach the sockets yet, so `Deliver` returns
-  `ErrSocketClosed` and `Snapshot` false. The operations that register a handler, emit,
-  broadcast or change rooms return `ErrNotImplemented`.
+  namespace of a server.
 - The godoc of `Adapter` and `LocalSockets` states the lock rule for adapters: `AddAll`,
   `Del`, `DelAll` and `SocketRooms` neither block nor call `LocalSockets`, and an adapter
   holds no lock that they need while it calls `LocalSockets`. Methods called after `Close`

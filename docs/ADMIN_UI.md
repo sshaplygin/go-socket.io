@@ -526,8 +526,8 @@ The state is shown in the `data` of the admin's own socket, on the page of that 
 
 - `state` is `complete` when every connected socket is in the view, `truncated` when some
   were left out, and `stale` from an overflow to the next `all_sockets`. `shown` is the
-  number of sockets in the view, and in a stale view, which has none, that of the sockets the UI still
-  lists; `connected` the number of connected sockets of the server
+  number of sockets in the view, and in a stale view, which has none, the number that was sent
+  last, which is not that of the sockets the UI still lists; `connected` the number of connected sockets of the server
   and `dropped` the number of records dropped since the connection.
 - The member is always sent, `complete` included: the UI displays a later change only of a
   member that the socket already had when it was listed.

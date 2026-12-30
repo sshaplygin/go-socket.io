@@ -344,8 +344,8 @@ func (w *worker) sendStats(counts []aggregated) error {
 	return w.send("server_stats", parser.Arguments{Values: []json.RawMessage{text}})
 }
 
-// sendState sends adminView when something of it has changed. A stale view keeps the number of
-// sockets that the UI still shows. The caller is not in a synchronization.
+// sendState sends adminView when something of it has changed. A stale view keeps the number
+// that was sent last, which the sockets that the UI still lists can differ from. The caller is not in a synchronization.
 func (w *worker) sendState() error {
 	status := w.view.status()
 	now := adminView{

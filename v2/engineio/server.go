@@ -131,10 +131,11 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	if sid == "" && r.Method != http.MethodOptions {
 		var started handshake
 		hs = &started
+		closed := isClosed(s.closed) // before the hook, whose Close comes to a handshake that has begun
 		s.startHandshake(hs, r, reqTransport)
 		defer func() { hs.end(hs.stage, errPanicked) }() // no effect unless something panics
 
-		if isClosed(s.closed) {
+		if closed {
 			http.Error(w, "server shutting down", http.StatusServiceUnavailable)
 			s.refuse(hs, r, RejectServerClosed, nil)
 			return

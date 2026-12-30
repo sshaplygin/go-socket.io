@@ -437,10 +437,12 @@ func TestHandshakeEndsExactlyOnce(t *testing.T) {
 		}
 	})
 
-	t.Run("server closed", func(t *testing.T) {
+	t.Run("server closed during the handshake", func(t *testing.T) {
 		var log hookLog
-		f := newGuardFixture(t, &engineio.Options{Hooks: log.hooks()})
-		require.NoError(t, f.srv.Close())
+		var f *guardFixture
+		f = newGuardFixture(t, &engineio.Options{Hooks: log.hooks(), RequestChecker: func(*http.Request) (http.Header, error) {
+			return nil, f.srv.Close()
+		}})
 		request(t, http.MethodGet, f.url+"/?EIO=4&transport=polling", "", nil)
 		require.Equal(t, "server shutting down", log.wait(t, "SessionClose", 1)[0].result)
 		require.Equal(t, "ok", log.find("HandshakeEnd")[0].result)

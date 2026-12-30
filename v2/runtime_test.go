@@ -110,7 +110,9 @@ func serve(t testing.TB, opts Options, g *gate, wrap ...func(http.Handler) http.
 	t.Helper()
 	before := moduleGoroutines()
 	f := &fixture{t: t, log: &records{}}
-	opts.Logger = slog.New(f.log)
+	if opts.Logger == nil {
+		opts.Logger = slog.New(f.log)
+	}
 	srv, err := NewServer(opts)
 	require.NoError(t, err)
 	f.srv = srv

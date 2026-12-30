@@ -183,7 +183,8 @@ func (s *Socket) finish(reason string, farewell *group) (crowded bool) {
 	s.cancel()
 	// session.endSockets takes the absence of s for its end, and Shutdown then waits for the
 	// callbacks that are counted, so the worker is counted before the release.
-	// While ConnectEnd runs, the CONNECT task is, and starts the worker (startWorker).
+	// Until ConnectEnd has returned the CONNECT task is counted, and it starts the worker then
+	// (startWorker).
 	if s.acked {
 		s.lived = time.Since(s.since)
 		s.wake(s.watched())

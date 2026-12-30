@@ -175,6 +175,8 @@ func TestHandshake(t *testing.T) {
 
 		// The caller owns every result.
 		want := s.Handshake()
+		want.Headers = want.Headers.Clone() // else a change of a shared one changes both
+		want.Query = url.Values(http.Header(want.Query).Clone())
 		changed, header, u := s.Handshake(), s.RemoteHeader(), s.URL()
 		changed.Headers.Set("X-Test", "changed")
 		changed.Headers["X-Test"][0] = "changed"

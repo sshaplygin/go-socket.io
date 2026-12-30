@@ -2,11 +2,16 @@ package engineio_test
 
 import (
 	"bufio"
+	"context"
 	"fmt"
+	"io"
 	"net"
 	"net/http"
 	"net/url"
+	"runtime"
+	"runtime/debug"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -14,6 +19,7 @@ import (
 
 	"github.com/sshaplygin/go-socket.io/v2/engineio"
 	"github.com/sshaplygin/go-socket.io/v2/engineio/packet"
+	"github.com/sshaplygin/go-socket.io/v2/engineio/transport"
 )
 
 // noDeadlines hides the deadlines of a ResponseWriter, as the wrapper of a middleware without
@@ -134,4 +140,99 @@ func TestFailedUpgradesLeaveOneNoop(t *testing.T) {
 	writePacket(t, ws, packet.UPGRADE, "")
 	require.Equal(t, "ok", log.wait(t, "UpgradeEnd", 6)[5].result)
 	require.Eventually(t, func() bool { return noops() == 0 }, 5*time.Second, time.Millisecond)
+}
+
+// TestNoopsOfTheNextUpgrade: after a failed upgrade the server answers every poll of the next one with
+// NOOP, so that the client can pause polling: when the goroutine of the NOOPs has ended with the
+// failed upgrade, and when a hook has ended it with runtime.Goexit, whenever it does so.
+func TestNoopsOfTheNextUpgrade(t *testing.T) {
+	const (
+		never     = "no Goexit"
+		during    = "Goexit during the failed upgrade"
+		between   = "Goexit after it"
+		duringTwo = "Goexit during the next one"
+	)
+	for _, exit := range []string{never, during, between, duringTwo} {
+		t.Run(exit, func(t *testing.T) {
+			var log hookLog
+			var once sync.Once
+			entered, release, exited := make(chan string, 1), make(chan struct{}), make(chan struct{})
+			h := log.hooks()
+			h.PacketWrite = func(_ context.Context, _ engineio.SessionInfo, p engineio.PacketInfo) {
+				if p.Type != packet.NOOP || exit == never {
+					return
+				}
+				once.Do(func() {
+					defer close(exited)
+					entered <- string(debug.Stack())
+					<-release
+					runtime.Goexit()
+				})
+			}
+			f := newGuardFixture(t, &engineio.Options{Hooks: h, PingInterval: time.Hour, UpgradeTimeout: time.Hour})
+			conn := f.openPolling(t)
+			poll := func() {
+				t.Helper()
+				ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
+				defer cancel()
+				r, err := http.NewRequestWithContext(ctx, http.MethodGet, f.url+"/?EIO=4&transport=polling&sid="+conn.ID(), nil)
+				require.NoError(t, err)
+				r.Close = true
+				resp, err := http.DefaultClient.Do(r)
+				require.NoError(t, err, "no NOOP answers the poll")
+				defer func() { _ = resp.Body.Close() }()
+				body, err := io.ReadAll(resp.Body)
+				require.NoError(t, err)
+				require.Equal(t, "6", string(body))
+			}
+			start := func() transport.Conn {
+				t.Helper()
+				ws, err := f.dial(t, conn.ID(), nil)
+				require.NoError(t, err)
+				sendProbe(t, ws)
+				waitGoroutine(t, "the upgrade waits for UPGRADE", func(s string) bool { return strings.Contains(s, "session.(*Session).awaitUpgrade(") })
+				return ws
+			}
+			endNoops := func() {
+				t.Helper()
+				require.Contains(t, receive(t, entered, "PacketWrite of the NOOP"), "session.(*Session).sendNoops(")
+				close(release)
+				receive(t, exited, "the end of the hook")
+			}
+
+			ws := start()
+			if exit == during {
+				poll()
+				endNoops()
+			}
+			writePacket(t, ws, packet.NOOP, "") // instead of UPGRADE
+			require.Equal(t, "error", log.wait(t, "UpgradeEnd", 1)[0].result)
+			if exit != during {
+				poll() // gets the NOOP that waits
+			}
+			switch exit {
+			case never:
+				require.Eventually(t, func() bool {
+					for _, s := range engineGoroutines(nil) {
+						if strings.Contains(s, "session.(*Session).sendNoops(") {
+							return false
+						}
+					}
+					return true
+				}, 5*time.Second, time.Millisecond, "the NOOPs go on after the failed upgrade")
+			case between:
+				endNoops()
+			}
+
+			ws = start()
+			if exit == duringTwo {
+				endNoops()
+			}
+			for range 3 {
+				poll()
+			}
+			writePacket(t, ws, packet.UPGRADE, "")
+			require.Equal(t, "ok", log.wait(t, "UpgradeEnd", 2)[1].result)
+		})
+	}
 }

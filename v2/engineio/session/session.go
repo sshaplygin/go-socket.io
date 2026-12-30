@@ -1003,6 +1003,22 @@ func (s *Session) noopsStopped(stop chan struct{}) bool {
 // next poll, unless UPGRADE paused old or the session closed it, which fail it; that
 // failure is expected.
 func (s *Session) sendNoops(old transport.Conn, name string) {
+	ended := false
+	defer func() {
+		if ended {
+			return
+		}
+		// A hook or a log handler has ended this goroutine. The upgrade that runs now, if any, can
+		// be a later one than that of the NOOP.
+		s.upgradeLocker.Lock()
+		defer s.upgradeLocker.Unlock()
+		select {
+		case <-s.noopStop:
+			s.noopsSent = false
+		default:
+			time.AfterFunc(noopInterval, func() { s.sendNoops(old, name) })
+		}
+	}()
 	for {
 		w, err := s.writer(old, name, frame.String, packet.NOOP)
 		if err == nil {
@@ -1013,6 +1029,7 @@ func (s *Session) sendNoops(old transport.Conn, name string) {
 			s.upgradeLocker.Lock()
 			s.noopsSent = false
 			s.upgradeLocker.Unlock()
+			ended = true
 			s.logger().DebugContext(s.LifetimeContext(), "engineio: upgrade noop failed", "err", err)
 			return
 		}
@@ -1024,6 +1041,7 @@ func (s *Session) sendNoops(old transport.Conn, name string) {
 			select {
 			case <-stop:
 				if s.noopsStopped(stop) {
+					ended = true
 					pace.Stop()
 					return
 				}

@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"crypto/tls"
 	"errors"
+	"fmt"
 	"io"
 	"math"
 	"net"
@@ -201,30 +202,41 @@ func TestCloseWithFullBuffer(t *testing.T) {
 	})
 }
 
-// TestCloseOverTLS: the peer of a TLS connection reads the close frame and then EOF.
+// TestCloseOverTLS: the peer of a TLS connection reads the close frame and then EOF. The socket stays
+// open to drain what the peer still sends, until the peer has closed its end or closeTimeout has passed.
 func TestCloseOverTLS(t *testing.T) {
-	s, p := tcpPair(t)
-	conn := newStalledConn(s, math.MaxInt)
-	peer := tls.Client(p, &tls.Config{InsecureSkipVerify: true})
-	raw := tlsServerFor(t, conn, peer)
-	c, err := newMessageConn(raw, nil, false, 1<<20, 0)
-	if err != nil {
-		t.Fatal(err)
+	for _, peerCloses := range []bool{true, false} {
+		t.Run(fmt.Sprintf("the peer closes: %v", peerCloses), func(t *testing.T) {
+			s, p := tcpPair(t)
+			conn := newStalledConn(s, math.MaxInt)
+			peer := tls.Client(p, &tls.Config{InsecureSkipVerify: true})
+			raw := tlsServerFor(t, conn, peer)
+			c, err := newMessageConn(raw, nil, false, 1<<20, 0)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if err := peer.SetDeadline(time.Now().Add(20 * time.Second)); err != nil {
+				t.Fatal(err)
+			}
+			start := time.Now()
+			if err := c.Close(); err != nil {
+				t.Fatal(err)
+			}
+			if f, err := readFrame(peer); err != nil || f.Header.OpCode != ws.OpClose {
+				t.Fatalf("frame %+v, %v; want a close frame", f, err)
+			}
+			if _, err := readFrame(peer); !errors.Is(err, io.EOF) {
+				t.Errorf("after the close frame: %v; want EOF", err)
+			}
+			if peerCloses {
+				_ = p.Close()
+			}
+			within(t, conn.closed, 20*time.Second, "the close of the socket")
+			if d := time.Since(start); !peerCloses && d < closeTimeout/2 {
+				t.Errorf("socket closed after %v, while the peer could still send; want about %v", d, closeTimeout)
+			}
+		})
 	}
-	if err := peer.SetDeadline(time.Now().Add(20 * time.Second)); err != nil {
-		t.Fatal(err)
-	}
-	if err := c.Close(); err != nil {
-		t.Fatal(err)
-	}
-	if f, err := readFrame(peer); err != nil || f.Header.OpCode != ws.OpClose {
-		t.Fatalf("frame %+v, %v; want a close frame", f, err)
-	}
-	if _, err := readFrame(peer); !errors.Is(err, io.EOF) {
-		t.Errorf("after the close frame: %v; want EOF", err)
-	}
-	_ = p.Close()
-	within(t, conn.closed, 20*time.Second, "the close of the socket")
 }
 
 // tlsServer returns the server end of a TLS connection between conn and p.

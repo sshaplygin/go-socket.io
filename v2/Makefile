@@ -26,8 +26,8 @@ lint: vet
 	gofmt -s -l . | tee /dev/stderr | test -z "$$(cat)"
 	golangci-lint run ./...
 
-# The official Engine.IO v4 test suite against the Go server
-# (internal/conformance/testdata/engine.io/README.md). Needs Node and conformance-deps.
+# The official Engine.IO v4 test suite and the cases of socket.io-client against the Go server
+# (internal/conformance/testdata/*/README.md). Needs Node and conformance-deps.
 .PHONY: conformance
 conformance:
 	go test -race -count=1 -v -tags conformance ./internal/conformance
@@ -35,6 +35,7 @@ conformance:
 .PHONY: conformance-deps
 conformance-deps:
 	npm ci --ignore-scripts --no-audit --no-fund --prefix internal/conformance/testdata/engine.io
+	npm ci --ignore-scripts --no-audit --no-fund --prefix internal/conformance/testdata/socket.io
 
 # go vet under each GOOS of the test matrix, so that a change of comments alone, which
 # runs only the lint job, cannot fail a test job: a file excluded on linux, the GOOS of

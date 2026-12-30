@@ -1,0 +1,34 @@
+// The reference server of one case: node server.mjs <script>. It prints its port, {port},
+// and one JSON line for each event of a socket, {nsp, event}, in the words of the Go server
+// of node_test.go. It ends with its stdin.
+import { createServer } from "node:http";
+import { Server } from "socket.io";
+
+const print = (line) => process.stdout.write(JSON.stringify(line) + "\n");
+const http = createServer();
+const io = new Server(http);
+
+// use registers a middleware, which rejects with the message it returns. Node gives {} to the
+// middleware of a client that sent no credentials, where Go gives nil.
+function use(name, middleware) {
+  io.of(name).use(async (socket, next) => {
+    const { auth } = socket.handshake;
+    print({ nsp: name, event: ["middleware", ...(Object.keys(auth).length ? [JSON.stringify(auth)] : [])].join(" ") });
+    const message = await middleware(auth);
+    next(message ? new Error(message) : undefined);
+  });
+}
+
+// track registers the callbacks that record the sockets of the namespaces.
+function track(...names) {
+  for (const name of names) {
+    io.of(name).on("connection", (socket) => {
+      print({ nsp: name, event: "connect" });
+      socket.on("disconnect", (reason) => print({ nsp: name, event: `disconnect ${reason}` }));
+    });
+  }
+}
+
+new Function("io", "use", "track", process.argv[2])(io, use, track);
+http.listen(0, "127.0.0.1", () => print({ port: http.address().port }));
+process.stdin.on("end", () => io.close()).resume();

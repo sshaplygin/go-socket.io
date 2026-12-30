@@ -138,7 +138,8 @@ are recorded in Git commits and PRs; see the [contribution policy](../CONTRIBUTI
   closes the connection, after `Options.Engine.PingTimeout` at the latest (roadmap 2.3, stage
   S4). The client gets a DISCONNECT in each namespace and does not connect again by itself.
   `Server.Count` returns the number of open connections.
-- `Server.Shutdown` returns when its context ends also while an `Adapter.Close` blocks; a later
+- `Server.Shutdown` returns when its context ends also while an `Adapter.Close`, a `SessionClose`
+  hook of Engine.IO or a log handler blocks, with every socket ended; a later
   `Shutdown` or `Close` waits for that one and returns its error. The adapters of different
   namespaces are closed at the same time.
 - `engineio.Lifecycle.SetCloseReason` records the reason of an end that the owner of the
@@ -311,7 +312,7 @@ are recorded in Git commits and PRs; see the [contribution policy](../CONTRIBUTI
   `ErrUnexpectedFrame`, `ErrAttachmentTimeout`. The codec comes from the
   `_experiments/sio5-codec` module, which this change deletes together with its tests,
   fuzz targets and Node oracle (now `parser/testdata/oracle`, pinned to
-  `socket.io-parser` 4.2.7). Nothing in the root package calls it yet.
+  `socket.io-parser` 4.2.7). The sessions of `Server` use it.
 - `make conformance` also runs `socket.io-client` 4.8.4 against `Server` (roadmap 2.3, stage
   SN), over polling, over websocket and with the upgrade: how a client connects, authenticates,
   is rejected and leaves, and when it connects again.
@@ -434,8 +435,7 @@ are recorded in Git commits and PRs; see the [contribution policy](../CONTRIBUTI
   and the fragment of a URL, and `engineio: parse url failed` has no detail; the errors
   returned to the caller are unchanged.
 - The default of `Options.OutboundQueueGroups` is 1024 (was 64): everything emitted within
-  one poll round trip has to fit into the queue. The queue itself does not exist yet: the
-  server has no sessions.
+  one poll round trip has to fit into the queue.
 - A server without `engineio.Options.Transports` reads each websocket connection through a
   buffer of 4 KiB (stage 2.3); before, it read unbuffered, which `websocket.Default` and a
   zero `ReadBufferSize` of a transport in `Transports` still do. `BenchmarkWebsocketRead`

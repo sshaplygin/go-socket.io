@@ -40,6 +40,13 @@ func (f *guardFixture) beginPost(t *testing.T, sid string, n int, begin string) 
 	return c
 }
 
+// feedWaits tells the stack of a FeedIn that has received its body and waits for the application to
+// read it.
+func feedWaits(stack string) bool {
+	lines := strings.SplitN(stack, "\n", 3)
+	return len(lines) == 3 && strings.Contains(lines[0], "[select") && strings.Contains(lines[1], "payload.(*Payload).FeedIn(")
+}
+
 // TestUpgradeDuringPost: a client that sends UPGRADE while it has a POST in progress cannot hold
 // the upgrade with it. A body that has not arrived is dropped, as the Node server aborts the
 // request, whether or not the ResponseWriter has a read deadline to end it. An upgrade that
@@ -78,6 +85,7 @@ func TestUpgradeDuringPost(t *testing.T) {
 					require.NoError(t, conn.Close())
 				} else {
 					f.beginPost(t, conn.ID(), 2, "4a")
+					waitGoroutine(t, "the body has been received", feedWaits)
 					writePacket(t, ws, packet.UPGRADE, "")
 					waitGoroutine(t, "the upgrade waits", func(s string) bool { return strings.Contains(s, "payload.(*pauser).Pause(") })
 					require.NoError(t, conn.Close())

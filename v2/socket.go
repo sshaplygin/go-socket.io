@@ -157,10 +157,10 @@ func (s *Socket) tryEnd(reason string, farewell *group) (ended, crowded bool) {
 // socket from the adapter, cancels its context, discards what waits behind a pending CONNECT
 // and the events that have not started, ends the requests for an acknowledgement, frees the
 // namespace on the session and queues farewell, if any, behind the packets that the socket
-// has sent. An acked socket then reports the discarded events and its end to the hooks and runs its
-// OnDisconnect on its worker, after the handler that runs; for a pending one, whose end no hook
-// but ConnectEnd reports, the CONNECT task calls it (connectTask.leave). mu is held and the
-// socket has not ended.
+// has sent. An acked socket then reports the discarded events and its end to the hooks and runs
+// its OnDisconnect on its worker, after the handler that runs. For a pending one ConnectEnd is
+// the only hook, and the CONNECT task calls OnDisconnect (connectTask.leave). mu is held and
+// the socket has not ended.
 //
 // It reports whether the session has to end, because too many ended sockets still run code of
 // the application. The caller does that with session.fail once it has released mu. A pending
@@ -182,9 +182,8 @@ func (s *Socket) finish(reason string, farewell *group) (crowded bool) {
 	s.acks, s.flushes = nil, nil
 	s.cancel()
 	// session.endSockets takes the absence of s for its end, and Shutdown then waits for the
-	// callbacks that are counted, so the worker is counted before the release.
-	// Until ConnectEnd has returned the CONNECT task is counted, and it starts the worker then
-	// (startWorker).
+	// callbacks that are counted, so the worker is counted before the release. Until ConnectEnd
+	// has returned, the CONNECT task is counted, and it starts the worker (startWorker).
 	if s.acked {
 		s.lived = time.Since(s.since)
 		s.wake(s.watched())
@@ -353,9 +352,10 @@ func (s *Socket) submit(g group, id uint64, reply chan parser.Packet) error {
 // Options.MaxPendingAcks requests of the socket wait already, and ErrAckIDExhausted when the
 // namespace has used every ID; nothing is sent then. The namespace counts the requests of all
 // its sockets, and one that is refused with an error of SendPacket or with
-// ErrTooManyPendingAcks can use up an ID, so the IDs that a client sees have gaps. The wait ends with an error that matches
-// ErrAckTimeout after Options.AckTimeout, ErrSocketClosed when the socket ends, or the error
-// of ctx when ctx ends first. An answer that arrives later is dropped, also when the client
+// ErrTooManyPendingAcks can use up an ID, so the IDs that a client sees have gaps.
+//
+// The wait ends with an error that matches ErrAckTimeout after Options.AckTimeout,
+// ErrSocketClosed when the socket ends, or the error of ctx when ctx ends first. An answer that arrives later is dropped, also when the client
 // has connected again and sends it over the new connection. Only a server that was started
 // anew counts from 0 again and can take such an answer for that to a request of its own.
 //

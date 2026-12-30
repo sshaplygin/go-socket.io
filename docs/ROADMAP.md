@@ -138,7 +138,7 @@ SN and S5 are the server part of 2.5T.
 | 2D-E | S0E | instance loggers in Engine.IO: server, sessions, transports, packet codec, `client.Dialer` | `engineio/`, `logger/logger.go` (godoc, the bound of values) | none | 543/1816 |
 | 2D-R | S2, S3, S4, 2D-E | root precedence, `Namespace.Logger`, the logger gate of 2.4 on two servers and two Engine.IO clients, without its OTel wrapper part | `server.go` and `namespace.go` (logger only), godoc of `options.go` and `logger/logger.go`, new `logger_instance_test.go` | the precedence of `NewServer` | 26/496 |
 | 2.4E | 2D-E | the 11 Engine.IO hooks, `ChainHooks`, `LoggingHooks`, the redactor type, which gets the session and the direction of each packet and can leave a preview empty, `PacketInfo.Preview` and `Bytes` | `engineio/`, new `engineio/observe.go`, new `docs/OBSERVABILITY.md` (Engine.IO part) | `engineio/observe.go`, `observe_test.go`, the `Observer` of `session/observer.go`, the upgrade errors of `session.go` | 1795/4107 |
-| 2.4S | 2D-R, S5, 2.4E | the 16 Socket.IO hooks, `ChainHooks`, `LoggingHooks`, the Socket.IO redactor, `Options.PreviewExclude`, disconnect-reason constants, removal of the inline boundary records, the hooks and the record of a handshake refused with 503 after `Shutdown` began | `options.go`, new `hooks.go` and `preview.go`, the fire points in every root file, `bench_test.go`, `docs/OBSERVABILITY.md` | the hook calls of `session.go`, `socket.go`, `dispatch.go`, `namespace.go` and `Hooks.withDefaults` | 500/1100 |
+| 2.4S | 2D-R, S5, 2.4E | the 16 Socket.IO hooks, `ChainHooks`, `LoggingHooks`, the Socket.IO redactor, `Options.PreviewExclude`, disconnect-reason constants, removal of the inline boundary records, the hooks and the record of a handshake refused with 503 after `Shutdown` began | `options.go`, new `hooks.go` and `preview.go`, the fire points in every root file, `bench_test.go`, new `hooks_test.go`, `hooks_live_test.go`, `observer_test.go` and `preview_test.go`, `docs/OBSERVABILITY.md`; in `engineio/` only the refusal of a handshake by a closed server | the hook calls of `session.go`, `socket.go`, `dispatch.go`, `namespace.go` and `Hooks.withDefaults` | 1099/1884 |
 | 2.4O-A | 2.4E | module, CI job and classifier entry, traces, metrics, `NewSlogHandler`; tests call the hooks directly | `contrib/otel/`, `Makefile`, `.github/`, the OpenTelemetry section of `docs/OBSERVABILITY.md` | `contrib/otel/`, `make contrib`, the `contrib-v2` job and its classifier entry | 858/993 |
 | 2.4O-B | 2.4S, 2.4O-A | the bridge on a live server, the OTel wrapper part of the logger gate, overhead benchmarks, `_examples/observability` with collector and `/metrics` | `_examples/observability/`, `contrib/otel/*_test.go`, `docs/OBSERVABILITY.md` | `_examples/observability/` | 200/300 |
 
@@ -1717,7 +1717,8 @@ records described by the [v1 logger contract](../logger/logger.go).
 gate are Engine.IO dialers. 2.3C adds the cases of the Go client to the same tests: its
 logger, its dial failures and its `OnError` levels.
 A handshake that the root refuses with 503 after `Shutdown` began has the hooks and the
-record of every other rejected handshake.
+record of every other rejected handshake: the root closes its Engine.IO server, which refuses the
+handshake with the reason `server closed`. A standalone Engine.IO server does so after `Close`.
 
 Every hook must have an exercised fire point and a corresponding log
 record; the coverage test verifies both. The Engine.IO hook types are defined in
@@ -1893,7 +1894,6 @@ records not emitted by v1, with these keys:
 | engineio | `engineio: upgrade start`, `engineio: upgrade end` | DEBUG | `sid`, `from`, `to`, `err` |
 | engineio | `engineio: packet` | TRACE | `sid`, `dir` (`in`, `out`), `pkt_type`, `frame`, `bytes`, `payload` |
 | engineio | `engineio: ping`, `engineio: pong` | TRACE | `sid` |
-| socketio | `socketio: connection accepted` | DEBUG | `sid`, `remote_addr` |
 | socketio | `socketio: event` | TRACE | `sid`, `nsp`, `event`, `ack_id`, `handler_found`, `duration`, `err` |
 | socketio | `socketio: ack` | TRACE | `sid`, `nsp`, `ack_id`, `dir` |
 | socketio | `socketio: emit` | TRACE | `sid`, `nsp`, `event`, `ack_id` |
@@ -1927,7 +1927,8 @@ event, `event`, `rtt` and `err` on ack, and
 hooks that the table leaves out have `socketio: namespace connect start`, `socketio: event start`,
 `socketio: broadcast start` and `socketio: message queued` at `TRACE`, the boundary records
 `socketio: namespace connect` and `socketio: disconnect` at DEBUG, and for `WriteBufferFull` the
-`socketio: unhandled error` of the overflow. [OBSERVABILITY.md](OBSERVABILITY.md#records) has all
+`socketio: unhandled error` of the overflow. A new connection has no record of its own in this
+layer: `engineio: session open` has the session ID and the address. [OBSERVABILITY.md](OBSERVABILITY.md#records) has all
 keys.
 Broadcast `recipients` means successful local enqueues; also log `published`.
 `TestHooksCoverEveryHookPoint` (root) reflects over both structs, runs one scenario

@@ -70,6 +70,13 @@
 //     connection or to send the CLOSE packet
 //   - the caller of Dial: a failed dial
 //
+// The handler of a Socket.IO server has the records of that layer too, also without a
+// lock and on the goroutine that has the record: that of a CONNECT, the one that runs
+// the handlers of a socket, the caller of an emit or a broadcast, the one on which an
+// adapter delivers, and the reader for a refused CONNECT, a dropped packet and a failure
+// that ends the session. On the reader it must return soon, or the client gets no answer
+// to its PONG in time and the session ends with a ping timeout.
+//
 // WithAttrs and WithGroup of a handler are called without a lock too, for a new
 // session and, before it leaves its old transport, for an upgraded one. One that
 // blocks there until the time for the upgrade is over fails the upgrade.

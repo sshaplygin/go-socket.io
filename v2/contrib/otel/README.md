@@ -4,9 +4,9 @@ Traces, metrics and trace IDs in the log records of a go-socket.io v2 server. Th
 its own, `github.com/sshaplygin/go-socket.io/v2/contrib/otel/v2`, so that the v2 module does not depend
 on OpenTelemetry.
 
-**Status.** In development, without a release. The server calls the hooks of the Engine.IO layer. The
-spans and instruments whose names start with `socketio.` stay empty until it calls those of the
-Socket.IO layer, and `socketio.ChainHooks` returns no hooks until then.
+**Status.** In development, without a release. The server calls the hooks of both layers. The tests
+of this module call the hooks themselves; a test on a live server is stage 2.4O-B of the
+[roadmap](../../../docs/ROADMAP.md).
 
 ```go
 import (

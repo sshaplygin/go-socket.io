@@ -124,7 +124,7 @@ func (n *Namespace) Name() string {
 //
 // An error rejects the client with a CONNECT_ERROR whose message is the text of the error,
 // cut to 1 KiB, and with the data of a ConnectError. A Node client does not connect again by
-// itself after that. Neither OnError nor the log gets the error.
+// itself after that. OnError does not get the error, Hooks.ConnectEnd and its DEBUG record do.
 //
 // The context has the values of Socket.Context and ends with it, at the latest
 // Options.ConnectTimeout after the first middleware started. The client is then rejected with

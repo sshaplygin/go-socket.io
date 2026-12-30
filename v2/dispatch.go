@@ -156,14 +156,14 @@ func (s *Socket) next() (task, inbound) {
 
 // work is the worker of a socket whose CONNECT ack was queued: the one goroutine that runs
 // code of the application for it. It handles the events one after another in the order of
-// arrival, then, when the socket has ended, reports the discarded events and the end to the hooks
-// and runs OnDisconnect, after which nothing of the application runs for the socket. It ends when nothing is left to do, so an idle socket has
-// no goroutine and no queue.
+// arrival. When the socket has ended, it reports the discarded events and the end to the hooks
+// and runs OnDisconnect, after which nothing of the application runs for the socket. It ends
+// when nothing is left to do, so an idle socket has no goroutine and no queue.
 //
 // Code of the application can end the goroutine with runtime.Goexit wherever it runs: in a
 // handler, in OnDisconnect, in a hook, and in OnError, the Error method or the log handler that
-// conclude calls. Another goroutine then goes on, first with what is left to do for current, the event
-// that was handled.
+// conclude calls. Another goroutine then goes on, first with what is left to do for current,
+// the event that was handled.
 func (s *Socket) work(current *call) {
 	rested := false
 	defer func() {
@@ -357,8 +357,9 @@ func (s *Socket) dispatch(c *call, args parser.Arguments) outcome {
 }
 
 // conclude does what follows the handler of c: it answers, calls the EventEnd hook, and gives a
-// failure to OnError and to the log. A step has started before code of the application runs in it, so when that ends
-// the goroutine, the next call of conclude goes on behind it: no step is repeated or left out.
+// failure to OnError and to the log. A step has started before code of the application runs in
+// it, so when that ends the goroutine, the next call of conclude goes on behind it: no step is
+// repeated or left out.
 func (s *Socket) conclude(c *call) {
 	for c.step < logging {
 		c.step++

@@ -10,10 +10,22 @@ are recorded in Git commits and PRs; see the [contribution policy](../CONTRIBUTI
 
 ### Added
 
-- The observer side of the Socket.IO layer (roadmap 2.4, first part of stage 2.4S). `ChainHooks`
-  combines hooks, `LoggingHooks` writes the records of `docs/OBSERVABILITY.md`, and
-  `Namespace.Hooks` returns the hooks of the server with every field set, for the adapters of other
-  modules. The server itself does not call the hooks yet.
+- The hooks of the Socket.IO layer (roadmap 2.4, stage 2.4S). The server calls `Options.Hooks` for
+  CONNECTs, events, emits, acknowledgements, broadcasts, overflows and the end of a socket, with
+  one End for each Start, under none of its locks and off the goroutine that reads the connection.
+  The middleware and handlers get the values of the context that the Start hook returned.
+  `ChainHooks` combines hooks, `LoggingHooks` writes the records of `docs/OBSERVABILITY.md`, which
+  every server has, and `Namespace.Hooks` returns the hooks of the server with every field set, for
+  the adapters of other modules. `Server.Shutdown` waits for the hooks as for handlers.
+- `engineio.RejectServerClosed`: a handshake that comes after `engineio.Server.Close`, or after
+  `Shutdown` or `Close` of a Socket.IO server began, is answered 503 before its `RequestChecker`,
+  and has the hooks and the record of a rejected handshake, with the result `closed`.
+- `BenchmarkEventDispatch` has the sub-benchmarks `logging-hooks-at-error` and `recording-hooks`.
+  Against the server without hooks (`9ab5b8c1`), 20 samples of each side in turns: `no-hooks`
+  7570 to 7513 ns/op, 12543 to 12719 B/op and 101 allocs/op on both sides. In a run of 10 samples,
+  `no-hooks` has 7488, `logging-hooks-at-error` 7547 and `recording-hooks` 7534 ns/op, with the same
+  bytes and allocations. Apple M1 Max (10 cores), macOS 26.7.3 (Darwin 25.6.0), Go 1.26.0
+  darwin/arm64, GOMAXPROCS 10, load average 4.2 before and 5.8 between the two runs.
 - Payload previews of a Socket.IO server need only `Options.Engine.PayloadPreviewBytes`. The
   credentials of a CONNECT are never shown, and `Options.PreviewExclude` names namespaces whose
   packets have no preview in either direction, attachments included.
@@ -82,8 +94,7 @@ are recorded in Git commits and PRs; see the [contribution policy](../CONTRIBUTI
 - The module `contrib/otel` (roadmap 2.4, stage 2.4O-A). `otelsocketio.NewHooks` returns the hooks
   of both layers, which report the spans and instruments of `docs/OBSERVABILITY.md` to
   OpenTelemetry, and `otelsocketio.NewSlogHandler` adds `trace_id` and `span_id` to the log
-  records. The server calls the Engine.IO hooks only, so the spans and instruments of Socket.IO
-  stay empty until stage 2.4S.
+  records.
 - Events, acknowledgements, rooms and broadcasts of the server (roadmap 2.3, stage S1b).
   `Event.Handle`, `AckEvent.Handle` and `Namespace.OnRaw` handle the events of the clients:
   those of one socket one after another in the order of arrival, on a goroutine that exists

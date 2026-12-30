@@ -220,7 +220,8 @@ type EventResult struct {
 	Duration  time.Duration
 }
 
-// EmitInfo describes an outbound emit. AckID is valid in EmitStart and EmitEnd only.
+// EmitInfo describes an outbound emit. AckID is that of a request for an acknowledgement, so it is
+// valid in EmitStart and EmitEnd only.
 type EmitInfo struct {
 	Socket SocketInfo
 	Event  string
@@ -254,8 +255,8 @@ type AdapterMessage struct {
 //   - A hook is no error handler: an error that EventEnd gets still goes to Namespace.OnError or
 //     to the log.
 //
-// The server calls none of them itself yet (roadmap 2.4S). Namespace.Hooks gives them to the
-// adapters of other modules, which call the four Adapter hooks.
+// The server calls all but the four Adapter hooks, which an adapter of another module calls
+// through Namespace.Hooks.
 type Hooks struct {
 	ConnectStart        func(ctx context.Context, s SocketInfo) context.Context
 	ConnectEnd          func(ctx context.Context, s SocketInfo, err error, d time.Duration)

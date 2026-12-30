@@ -9,8 +9,8 @@
 // and AckEvent handle the events of the clients, send events and wait for acknowledgements;
 // Namespace.OnRaw handles events without a schema and Namespace.OnError the failures.
 // Socket.Join puts a socket into a room, and Event.EmitTo sends to the rooms that Namespace.To
-// selects. The operations on a client return ErrNotImplemented, and no hook is called. The v1
-// server, with the reflection based API, is the repository-root module
+// selects. Options.Hooks observes all of that. The operations on a client return
+// ErrNotImplemented. The v1 server, with the reflection based API, is the repository-root module
 // github.com/sshaplygin/go-socket.io.
 package socketio
 
@@ -391,7 +391,7 @@ func (s *Server) begin() []*session {
 // the other sessions and the handlers do. It waits for the creations of namespaces in
 // progress, whose context it cancels, including the close of an adapter that was returned
 // late, for the middleware, the OnConnect calls and the event handlers whose context it
-// cancels, and for every OnDisconnect call. Then it closes the adapters of the registered
+// cancels, and for every OnDisconnect call and Hooks function that is due. Then it closes the adapters of the registered
 // namespaces and waits for that. A client that waits for its CONNECT ack gets no answer and
 // connects again as well.
 //

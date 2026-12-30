@@ -155,6 +155,7 @@ var (
 	errUpgradeLeft    = errors.New("session closed before UPGRADE") // internal: conn is still open
 	errUpgradePacket  = errors.New("unexpected packet during the upgrade")
 	errUpgradeSource  = errors.New("the transport cannot be upgraded from")
+	errUpgradeExited  = errors.New("a hook or log handler ended the goroutine of the upgrade")
 	errUpgradeExpired = expiredError{}
 )
 

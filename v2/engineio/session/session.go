@@ -792,7 +792,12 @@ func (s *Session) upgrading(t string, conn transport.Conn) {
 		}
 		return
 	}
-	s.endUpgrade(s.upgrade(t, conn))
+	// Deferred: a log handler or a hook of a packet that ends this goroutine must not leave the
+	// step open, after which the close of the session would never be reported. The timer of the
+	// upgrade window then closes conn, unless the session has moved to it.
+	err := error(&internal.FailedUpgrade{Result: internal.UpgradeError, Err: errUpgradeExited})
+	defer func() { s.endUpgrade(err) }()
+	err = s.upgrade(t, conn)
 }
 
 // upgrade moves the session to conn. Its error is an *internal.FailedUpgrade.

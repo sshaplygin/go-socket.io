@@ -9,6 +9,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"log/slog"
 	"regexp"
 	"slices"
 	"time"
@@ -26,7 +27,7 @@ import (
 //
 // An error is a failed login too. It is logged, so its text must not have the password.
 // An AuthFunc must not end its goroutine with runtime.Goexit: the client then gets another
-// answer than "invalid credentials", and the UI opens no login dialog for it.
+// answer than "invalid credentials", and the UI opens no login dialog for it when it connects again.
 type AuthFunc func(ctx context.Context, username, password string) (bool, error)
 
 // errInvalidCredentials is the answer to every failure but errTooManyClients. The UI opens its login dialog on a
@@ -70,7 +71,7 @@ func failed(err error) *failure {
 
 // authenticate is the middleware of the admin namespace. It marks the socket whose check
 // succeeds.
-func (a *Admin) authenticate(ctx context.Context, s *socketio.Socket, payload json.RawMessage) error {
+func (a *Admin) authenticate(ctx context.Context, log *slog.Logger, s *socketio.Socket, payload json.RawMessage) error {
 	c, f := a.login(ctx, payload)
 	if f == nil && ctx.Err() != nil { // the client is gone or was answered
 		f = failed(ctx.Err())
@@ -79,7 +80,6 @@ func (a *Admin) authenticate(ctx context.Context, s *socketio.Socket, payload js
 		f = a.mark(s, c)
 	}
 	args := []any{"sid", ctx.Value(sidKey{}), "remote_addr", fmt.Sprint(s.RemoteAddr())}
-	log := a.namespace().Logger()
 	if f == nil {
 		log.InfoContext(ctx, "admin: login", append(args, "by", c.by)...)
 		return nil
@@ -95,7 +95,8 @@ func (a *Admin) authenticate(ctx context.Context, s *socketio.Socket, payload js
 	return errInvalidCredentials
 }
 
-// namespace returns the admin namespace. It is not nil in a function that the namespace calls.
+// namespace returns the admin namespace. It is nil until Start has succeeded, thus not for a client
+// that was admitted.
 func (a *Admin) namespace() *socketio.Namespace {
 	a.mu.Lock()
 	defer a.mu.Unlock()

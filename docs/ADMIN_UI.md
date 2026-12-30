@@ -277,13 +277,16 @@ a command.
   check, whoever creates it. Until `Start` has succeeded the middleware rejects every client.
 - `Options.Namespace` is normalized as `Server.Namespace` does it (ROADMAP 2.2, *Names*):
   `admin` is `/admin`. The factory, the validation and `PreviewExclude` use that name.
-- The factory binds the instrumentation to the namespace it builds and refuses to build a
-  second one, which is how a second server built from the same options is found. When the
-  factory it wraps returns an error, it releases the binding and returns that error. The
-  registrations are gone with the namespace, and the next `Server.Namespace` or `Start`
-  builds it again (ROADMAP 2.2, *Creation*). A factory of the application around that of the
-  module can fail after the module has bound the namespace. The binding then stays with the server,
-  whose next creation of the namespace replaces it, and another server is still refused.
+- The factory binds the instrumentation to the namespace it builds and refuses a namespace
+  of another server, which is how a second server built from the same options is found. When
+  the factory it wraps returns an error, it releases the binding of that namespace and returns
+  that error. The registrations are gone with the namespace, and the next `Server.Namespace`
+  or `Start` builds it again (ROADMAP 2.2, *Creation*). A factory of the application around
+  that of the module can fail, or give up, after the module has bound the namespace. That binding
+  then stays with the server until `Start`: the next creation of the namespace by the server is
+  bound beside it, and another server is still refused. `Start` takes the namespace that the
+  server has. From then on the factory refuses every namespace, and a call of it that is still
+  running for an earlier creation changes nothing, whenever it returns.
 - After the factory it wraps has returned an adapter, the factory of the module does nothing
   that can fail, so it never returns an error while it holds an open adapter. An adapter
   that is returned into a shutdown is closed by the server (ROADMAP 2.2, *Shutdown*).
@@ -523,8 +526,8 @@ The state is shown in the `data` of the admin's own socket, on the page of that 
 
 - `state` is `complete` when every connected socket is in the view, `truncated` when some
   were left out, and `stale` from an overflow to the next `all_sockets`. `shown` is the
-  number of sockets in the view, and in a stale view, which has none, that of the sockets the UI still
-  lists; `connected` the number of connected sockets of the server
+  number of sockets in the view, and in a stale view, which has none, the number that was sent
+  last, which is not that of the sockets the UI still lists; `connected` the number of connected sockets of the server
   and `dropped` the number of records dropped since the connection.
 - The member is always sent, `complete` included: the UI displays a later change only of a
   member that the socket already had when it was listed.

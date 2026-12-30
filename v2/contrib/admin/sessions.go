@@ -12,7 +12,8 @@ import (
 //
 // The errors are logged, so their text must not have the session ID, as the error of a database can
 // that quotes its key. A method must not end its goroutine with runtime.Goexit: the client then gets
-// another answer than "invalid credentials", and the UI opens no login dialog for it.
+// another answer than "invalid credentials", and the UI opens no login dialog for it when it connects
+// again.
 type SessionStore interface {
 	SaveSession(ctx context.Context, id string, ttl time.Duration) error
 	SessionExists(ctx context.Context, id string) (bool, error)

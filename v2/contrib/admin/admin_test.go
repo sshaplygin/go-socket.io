@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"log/slog"
 	"math"
 	"os"
@@ -328,6 +329,102 @@ func TestFactoryRetry(t *testing.T) {
 					p.accepted(true)
 				})
 			})
+		}
+	})
+
+	// Another server of the same options can have the binding after the factory that the module wraps has failed.
+	t.Run("release", func(t *testing.T) {
+		synctest.Test(t, func(t *testing.T) {
+			calls := 0
+			opts, a := instrument(t, socketio.Options{Adapter: func(ctx context.Context, nsp *socketio.Namespace) (socketio.Adapter, error) {
+				if calls++; calls == 1 {
+					return nil, broken
+				}
+				return socketio.MemoryAdapter(ctx, nsp)
+			}}, Options{Authenticate: basic(t)})
+			if err := a.Start(bg, newServer(t, opts)); !errors.Is(err, broken) {
+				t.Fatalf("first Start: %v", err)
+			}
+			srv := newServer(t, opts)
+			if err := a.Start(bg, srv); err != nil {
+				t.Fatalf("another server after the failure: %v", err)
+			}
+			p := open(t, srv)
+			p.send(login)
+			p.accepted(true)
+		})
+	})
+
+	// A factory of the application around the returned one gives up and leaves the call of that one, which does
+	// its work after the server has created the namespace again.
+	t.Run("late", func(t *testing.T) {
+		for _, late := range []string{"failure", "call that fails", "call that succeeds"} {
+			for _, started := range []bool{false, true} {
+				t.Run(fmt.Sprint(late, ", started ", started), func(t *testing.T) {
+					synctest.Test(t, func(t *testing.T) {
+						var first *socketio.Namespace // of the creation that is given up
+						goOn, done := make(chan struct{}), make(chan struct{})
+						opts, a := instrument(t, socketio.Options{Adapter: func(ctx context.Context, nsp *socketio.Namespace) (socketio.Adapter, error) {
+							if nsp != first || late == "call that succeeds" {
+								return socketio.MemoryAdapter(ctx, nsp)
+							}
+							if late == "failure" {
+								<-goOn
+							}
+							return nil, broken
+						}}, Options{Authenticate: basic(t)})
+						inner := opts.Adapter
+						opts.Adapter = func(ctx context.Context, nsp *socketio.Namespace) (socketio.Adapter, error) {
+							if first != nil {
+								return inner(ctx, nsp)
+							}
+							first = nsp
+							go func() {
+								defer close(done)
+								if late != "failure" {
+									<-goOn
+								}
+								if adapter, err := inner(ctx, nsp); err == nil {
+									_ = adapter.Close()
+								}
+							}()
+							synctest.Wait() // the call is as far as it gets before goOn
+							return nil, broken
+						}
+						srv, twin := newServer(t, opts), newServer(t, opts)
+						if err := a.Start(bg, srv); !errors.Is(err, broken) {
+							t.Fatalf("first Start: %v", err)
+						}
+						var err error
+						if started {
+							err = a.Start(bg, srv)
+						} else {
+							_, err = srv.Namespace(bg, "/admin")
+						}
+						if err != nil {
+							t.Fatalf("the second creation: %v", err)
+						}
+						close(goOn)
+						<-done
+						if !started {
+							if err := a.Start(bg, srv); err != nil {
+								t.Fatalf("Start after the late %s: %v", late, err)
+							}
+						}
+						if a.namespace() == nil {
+							t.Fatal("a started Admin has no namespace")
+						}
+						if _, err := twin.Namespace(bg, "/admin"); !errors.Is(err, errBound) {
+							t.Errorf("a second server: %v", err)
+						}
+						p := open(t, srv)
+						p.send(`40/admin,{"username":"admin","password":"wrong"}`)
+						p.expect(`44/admin,{"message":"invalid credentials"}`)
+						p.send(login)
+						p.accepted(true)
+					})
+				})
+			}
 		}
 	})
 

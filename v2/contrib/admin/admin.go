@@ -19,6 +19,7 @@ package admin
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"os"
@@ -54,7 +55,10 @@ type Admin struct {
 	mu     sync.Mutex       // no function of the server or of the application is called under it
 	srv    *socketio.Server // from Start on
 	closed bool
-	nsp    *socketio.Namespace // the admin namespace, from the start of its factory on; the last one that was built
+	nsp    *socketio.Namespace // the admin namespace, from Start on
+	// bound has, until Start, the namespaces that have the functions of the module and whose call of
+	// the factory has not failed. They are of one server.
+	bound map[*socketio.Namespace]struct{}
 	// clients has the mark of each socket whose CONNECT passed the check and that has not
 	// ended. leaving counts its entries, the goroutine of sendStats, the workers and the running
 	// commands.
@@ -190,10 +194,14 @@ func (a *Admin) adapter(ctx context.Context, nsp *socketio.Namespace) (socketio.
 	built := false
 	defer func() { // also when the factory of the application ends the goroutine
 		if !built {
-			a.unbind()
+			a.unbind(nsp)
 		}
 	}()
-	if err := errors.Join(nsp.Use(a.authenticate), nsp.OnConnect(a.connect), nsp.OnRaw(a.event)); err != nil {
+	log := nsp.Logger()
+	authenticate := func(ctx context.Context, s *socketio.Socket, payload json.RawMessage) error {
+		return a.authenticate(ctx, log, s, payload)
+	}
+	if err := errors.Join(nsp.Use(authenticate), nsp.OnConnect(a.connect), nsp.OnRaw(a.event)); err != nil {
 		return nil, fmt.Errorf("admin: %w", err)
 	}
 	adapter, err := a.next(ctx, nsp)
@@ -202,23 +210,36 @@ func (a *Admin) adapter(ctx context.Context, nsp *socketio.Namespace) (socketio.
 	return adapter, err
 }
 
-// bind makes nsp the admin namespace, unless another server has one. A server creates a namespace
-// again only when the earlier creation has failed: in a factory of the application around that of the
-// module, which does not learn of it.
+// bind records that nsp gets the functions of the module. It refuses a namespace of another server
+// than that of the namespaces it has, a namespace it has already, and every namespace after Start.
+//
+// A server creates the namespace again only when the earlier creation has failed. When that was in a
+// factory of the application around that of the module, the module does not learn of it, and a call
+// for the earlier namespace can still run or begin. So each call answers for its own namespace only,
+// and Start takes the one that the server has.
 func (a *Admin) bind(nsp *socketio.Namespace) error {
 	a.mu.Lock()
 	defer a.mu.Unlock()
-	if a.nsp != nil && (a.nsp == nsp || a.nsp.Hooks() != nsp.Hooks()) { // each server has its own Hooks
+	if a.srv != nil { // its server has the namespace
 		return errBound
 	}
-	a.nsp = nsp
+	for other := range a.bound {
+		if other == nsp || other.Hooks() != nsp.Hooks() { // each server has its own Hooks
+			return errBound
+		}
+	}
+	if a.bound == nil {
+		a.bound = make(map[*socketio.Namespace]struct{})
+	}
+	a.bound[nsp] = struct{}{}
 	return nil
 }
 
-func (a *Admin) unbind() {
+// unbind forgets nsp, whose call of the factory has failed. After Start it does nothing.
+func (a *Admin) unbind(nsp *socketio.Namespace) {
 	a.mu.Lock()
 	defer a.mu.Unlock()
-	a.nsp = nil
+	delete(a.bound, nsp)
 }
 
 // Start creates the admin namespace of srv and admits clients. It fails when NewServer did
@@ -254,10 +275,10 @@ func (a *Admin) start(srv *socketio.Server, nsp *socketio.Namespace) error {
 	if err := a.startable(); err != nil {
 		return err
 	}
-	if a.nsp != nsp {
+	if _, ok := a.bound[nsp]; !ok {
 		return errForeign
 	}
-	a.srv = srv
+	a.srv, a.nsp, a.bound = srv, nsp, nil
 	return nil
 }
 

@@ -528,6 +528,18 @@ func (s *Session) InitSession() error { return s.open(internal.Handshake{}) }
 
 // open is InitSession for the handshake hs, which it ends.
 func (s *Session) open(hs internal.Handshake) error {
+	ended := false
+	endStep := func() { ended = true; s.endStep() }
+	defer func() {
+		if !ended { // a hook has panicked or ended this goroutine, so SessionOpen has no SessionClose
+			_ = s.Close()
+			s.upgradeLocker.Lock()
+			s.reported = true
+			s.upgradeLocker.Unlock()
+			s.endStep()
+		}
+	}()
+
 	closeWriter, err := s.writeOpen()
 	if err != nil {
 		s.lost(err) // also an error that failWrite takes for that of a message
@@ -538,7 +550,7 @@ func (s *Session) open(hs internal.Handshake) error {
 			err = c.err
 		}
 		s.hooks.InitFailed(hs, s.info(), c.reason, err)
-		s.endStep()
+		endStep()
 		// The handler of a record can block: the server has removed the session by now.
 		if closeWriter != nil {
 			s.logger().DebugContext(s.LifetimeContext(), "engineio: close writer failed", "err", closeWriter)
@@ -568,7 +580,7 @@ func (s *Session) open(hs internal.Handshake) error {
 		s.inside = s.hooks.SessionOpen(s.LifetimeContext(), s.info())
 		s.isOpen.Store(true)
 	}
-	s.endStep()
+	endStep()
 	return nil
 }
 

@@ -323,7 +323,15 @@ func (s *Server) newSession(hs *handshake, conn transport.Conn, reqTransport str
 
 	h := hs.Handshake
 	go func(newSession *session.Session) {
-		if err := internal.Open(newSession, h); err != nil {
+		returned := false
+		defer func() {
+			if !returned { // a hook of the application has ended this goroutine, and Open the session
+				s.forget(newSession.ID())
+			}
+		}()
+		err := internal.Open(newSession, h)
+		returned = true
+		if err != nil {
 			return // initFailed has removed it
 		}
 		select {

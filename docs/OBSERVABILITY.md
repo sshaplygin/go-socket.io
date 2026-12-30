@@ -111,6 +111,10 @@ no end hook. A packet whose redactor or hook panics is not reported again; the p
 behind it are reported with the next packet of that session and direction. A handshake or an upgrade in which other application code panics, such as the
 `RequestChecker`, `ConnInitor` or the transport, ends with the error `panic in application code`.
 
+A hook must not call `runtime.Goexit` either, as `t.FailNow` of a test does. It ends the goroutine with
+what that was doing: a `SessionOpen` that does so closes its session, which has no `SessionClose` and
+does not reach `Accept`.
+
 **Metadata.** What a hook gets is borrowed for the call: copy what you keep, `Preview` above all.
 Error texts, reasons and addresses are at most 1024 bytes long; a cut error still matches with
 `errors.Is` and `errors.As`, but does not unwrap to the whole one. `SessionInfo` and the errors

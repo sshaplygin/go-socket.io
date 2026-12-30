@@ -640,6 +640,8 @@ are recorded in Git commits and PRs; see the [contribution policy](../CONTRIBUTI
 
 ### Fixed
 
+- A `SessionOpen` hook that ends its goroutine, as `t.FailNow` does, closes the session. Before, the
+  session stayed in the server for ever, and an upgrade request for it was never answered.
 - However many upgrades of a polling session fail after their probe, one goroutine with one `NOOP`
   waits for the next poll. Before, each of them left one until that poll or the end of the session.
 - The `NOOP`s that answer the polls of a connection which an upgrade has paused, or whose request has

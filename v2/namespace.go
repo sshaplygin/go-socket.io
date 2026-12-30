@@ -350,8 +350,14 @@ func (n *Namespace) LocalSockets() LocalSockets {
 	return n.local
 }
 
-// Logger returns the instance logger of the server that owns the namespace, for
-// adapter and contrib diagnostics. It returns nil for every Namespace, also one that a
-// server created, until the server resolves its logger (roadmap 2D-R): a caller tests it
-// before use.
-func (*Namespace) Logger() *slog.Logger { return nil }
+// Logger returns the logger of the server that owns the namespace, for the records of an
+// adapter or of another extension; Options.Logger says how the server selects it. It passes
+// through logger.Wrap, so logger.Level applies to those records too, and an AdapterFactory can
+// use it on the namespace it receives. The namespace is not among its attributes. Logger
+// returns nil only for a nil or zero Namespace, which has no server.
+func (n *Namespace) Logger() *slog.Logger {
+	if n == nil || n.srv == nil {
+		return nil
+	}
+	return n.srv.log
+}

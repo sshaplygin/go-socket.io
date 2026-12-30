@@ -79,7 +79,7 @@ from the declaration, and `make graph` checks the package graph.
 | `namespace.go` | `Namespace.To` | `(*Namespace) To(...Room) BroadcastOperator` |
 | `namespace.go` | `Namespace.Hooks` | `(*Namespace) Hooks() *Hooks`; never nil and every field is set, for adapters in other modules |
 | `namespace.go` | `Namespace.LocalSockets` | `(*Namespace) LocalSockets() LocalSockets`; nil-safe, the adapter's seam to local sockets |
-| `namespace.go` | `Namespace.Logger` | `(*Namespace) Logger() *slog.Logger`; nil-safe |
+| `namespace.go` | `Namespace.Logger` | `(*Namespace) Logger() *slog.Logger`; the logger of the server (2D: `Options.Logger`, else `Options.Engine.Logger`, else `logger.Log`), nil for a nil or zero `Namespace` |
 | `rooms.go` | `Namespace.RoomLen` | `(*Namespace) RoomLen(ctx, Room) (int, error)`; cluster-wide |
 | `rooms.go` | `Namespace.Sockets` | `(*Namespace) Sockets(ctx, ...Room) ([]SocketID, error)`; cluster-wide |
 | `namespace.go` | `Namespace` | namespace type |

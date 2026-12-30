@@ -136,7 +136,7 @@ SN and S5 are the server part of 2.5T.
 | Stage | After | Content | Owned files | POC source | Budget |
 | --- | --- | --- | --- | --- | --- |
 | 2D-E | S0E | instance loggers in Engine.IO: server, sessions, transports, packet codec, `client.Dialer` | `engineio/`, `logger/logger.go` (godoc, the bound of values) | none | 543/1816 |
-| 2D-R | S2, S3, S4, 2D-E | root precedence, `Namespace.Logger`, the logger gate of 2.4 on two servers and two Engine.IO clients, without its OTel wrapper part | `server.go` and `namespace.go` (logger only), new `logger_instance_test.go` | the precedence of `NewServer` | 40/350 |
+| 2D-R | S2, S3, S4, 2D-E | root precedence, `Namespace.Logger`, the logger gate of 2.4 on two servers and two Engine.IO clients, without its OTel wrapper part | `server.go` and `namespace.go` (logger only), godoc of `options.go` and `logger/logger.go`, new `logger_instance_test.go` | the precedence of `NewServer` | 26/496 |
 | 2.4E | 2D-E | the 11 Engine.IO hooks, `ChainHooks`, `LoggingHooks`, the redactor type, which gets the session and the direction of each packet and can leave a preview empty, `PacketInfo.Preview` and `Bytes` | `engineio/`, new `engineio/observe.go`, new `docs/OBSERVABILITY.md` (Engine.IO part) | `engineio/observe.go`, `observe_test.go`, the `Observer` of `session/observer.go`, the upgrade errors of `session.go` | 1795/4107 |
 | 2.4S | 2D-R, S5, 2.4E | the 16 Socket.IO hooks, `ChainHooks`, `LoggingHooks`, the Socket.IO redactor, `Options.PreviewExclude`, disconnect-reason constants, removal of the inline boundary records, the hooks and the record of a handshake refused with 503 after `Shutdown` began | `options.go`, new `hooks.go` and `preview.go`, the fire points in every root file, `bench_test.go`, `docs/OBSERVABILITY.md` | the hook calls of `session.go`, `socket.go`, `dispatch.go`, `namespace.go` and `Hooks.withDefaults` | 500/1100 |
 | 2.4O-A | 2.4E | module, CI job and classifier entry, traces, metrics, `NewSlogHandler`; tests call the hooks directly | `contrib/otel/`, `Makefile`, `.github/`, the OpenTelemetry section of `docs/OBSERVABILITY.md` | `contrib/otel/`, `make contrib`, the `contrib-v2` job and its classifier entry | 858/993 |
@@ -1866,7 +1866,9 @@ Instance logger contract (wave 2D): resolve Socket.IO Logger > Engine Logger >
 logger. Nil fallback follows the current `slog.Default()`. Propagate the selected
 logger through sessions, namespaces, codecs, transports and pre-session dial
 failures. Stateless codecs may return errors for their owner to log once.
-`Namespace.Logger()` supplies adapter/contrib diagnostics. Copy inherited options;
+`Namespace.Logger()` returns the selected logger, passed through `logger.Wrap`, for
+adapter/contrib diagnostics, also to the factory that creates the adapter; it is nil only for a
+nil or zero `Namespace`. Copy inherited options;
 do not mutate caller options, shared transports or the application's default logger.
 A record holds the `sid`, as a correlation key, although it lets its holder act for an
 open polling session; it holds no other credential, and its string and error values are

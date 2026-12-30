@@ -436,6 +436,14 @@ func TestOmission(t *testing.T) {
 	if want := `/chat a [{"_placeholder":true,"num":0}] [[1]]`; len(calls) != 7 || slices.ContainsFunc(calls, func(c string) bool { return c != want }) {
 		t.Errorf("RedactArguments got %q, want 7 times %q", calls, want)
 	}
+	// The name is cut also when the arguments are omitted after the copy.
+	change = func(parser.Arguments) parser.Arguments {
+		return parser.Arguments{Values: []json.RawMessage{json.RawMessage("{")}}
+	}
+	long := testRedactor(t, Options{RedactArguments: func(_, _ string, args parser.Arguments) parser.Arguments { return change(args) }}, socketio.Options{})
+	if got, want := event(long, 1000, `["`+strings.Repeat("n", 300)+`",1]`), `["`+strings.Repeat("n", 256)+`","[omitted: 303 bytes]"]`; got != want {
+		t.Errorf("a long name after RedactArguments: %s, want %s", got, want)
+	}
 	if got := event(r, 10, binary, []byte{1}); len(calls) != 7 || !strings.Contains(got, "[omitted") {
 		t.Errorf("RedactArguments was called for omitted arguments: %s", got)
 	}

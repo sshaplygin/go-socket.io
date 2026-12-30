@@ -3,6 +3,7 @@ package admin
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"maps"
 	"runtime"
@@ -990,6 +991,44 @@ func TestTruncatedView(t *testing.T) {
 	})
 }
 
+// TestTruncatedRecord: a view that is truncated again and again gives one record for its connection.
+func TestTruncatedRecord(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		srv, a, log := start(t, socketio.Options{}, Options{DisableAuth: true, Mode: ModeDevelopment, MaxSockets: 2})
+		n := serve(t, srv)
+		connect := application(t, srv, n, "/")
+		connect()
+		connect()
+		count := func() (n int) {
+			synctest.Wait()
+			for _, line := range log.take() {
+				if strings.HasPrefix(line, "WARN admin: view truncated") {
+					n++
+				}
+			}
+			return n
+		}
+		u := n.admin(t)
+		if n := count(); n != 1 {
+			t.Errorf("%d records after the first synchronization", n)
+		}
+		for range 3 {
+			(*a.views.Load())[0].overflow()
+			time.Sleep(maxWait)
+		}
+		if n := count(); n != 0 {
+			t.Errorf("%d more records", n)
+		}
+		if u.update(); u.lists != 4 || u.view.State != stateTruncated {
+			t.Errorf("%d lists, view %+v", u.lists, u.view)
+		}
+		n.admin(t)
+		if n := count(); n != 1 {
+			t.Errorf("%d records for another client", n)
+		}
+	})
+}
+
 // never checks that no packet has the ID of m.
 func (m *member) never(t *testing.T, u *ui) {
 	t.Helper()
@@ -1032,6 +1071,41 @@ func TestDelay(t *testing.T) {
 			t.Errorf("the wait %d is %v, want %v", i, got, x.want)
 		}
 	}
+}
+
+// TestDelayOfHeldWorker has an overflow 30 s after a synchronization that the worker finds a minute later:
+// the wait is that of the overflow, twice the one before, and not a first one again.
+func TestDelayOfHeldWorker(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		held, goOn := make(chan struct{}), make(chan struct{})
+		srv, a, log := start(t, socketio.Options{}, Options{
+			DisableAuth: true, Mode: ModeDevelopment, QueueRecords: 10,
+			RedactArguments: func(_, event string, args parser.Arguments) parser.Arguments {
+				if event == "hold" {
+					held <- struct{}{}
+					<-goOn
+				}
+				return args
+			},
+		})
+		n := serve(t, srv)
+		web := application(t, srv, n, "/")()
+		n.admin(t)
+		synctest.Wait()
+		(*a.views.Load())[0].overflow()
+		time.Sleep(firstWait + 30*time.Second)
+		synctest.Wait()
+		log.take()
+		send(t, web.socket, "hold")
+		<-held
+		for range 12 {
+			send(t, web.socket, "more")
+		}
+		time.Sleep(maxWait)
+		goOn <- struct{}{}
+		synctest.Wait()
+		equal(t, log.take(), []string{"WARN admin: queue overflow sid dropped=11 delay=2s"})
+	})
 }
 
 // TestStaleStatistics has a tick of the timer while the view rests.
@@ -1283,6 +1357,25 @@ func TestClientChurn(t *testing.T) {
 		a.counts.sessions.Range(func(_, _ any) bool { kept++; return true })
 		if kept != srv.Count() {
 			t.Errorf("the transports of %d sessions are kept, %d are open", kept, srv.Count())
+		}
+	})
+}
+
+// TestAttachAfterClose attaches a view when the server has begun to end, which a worker can meet between
+// the CONNECT packet and its first snapshot.
+func TestAttachAfterClose(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		srv, a, _ := start(t, socketio.Options{}, Options{DisableAuth: true, Mode: ModeDevelopment})
+		if err := srv.Close(); err != nil {
+			t.Fatal(err)
+		}
+		v := newView(a.cfg, a.transport)
+		if err := a.attach(v); !errors.Is(err, socketio.ErrNamespaceClosed) {
+			t.Errorf("attach: %v", err)
+		}
+		a.detach(v) // as run does
+		if a.observed() {
+			t.Error("the view is still there")
 		}
 	})
 }

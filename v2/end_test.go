@@ -184,6 +184,38 @@ func TestSocketClose(t *testing.T) {
 		receive(t, ses.done)
 	})
 
+	// The adapter holds the end of one socket. A sender of the other one meets a full queue, which
+	// it cannot overflow any more: the client gets what was queued and the DISCONNECTs.
+	t.Run("full queue", func(t *testing.T) {
+		held, release := make(chan struct{}, 2), make(chan struct{})
+		a := &watchedAdapter{delAll: func() { held <- struct{}{}; <-release }}
+		f := start(t, Options{Adapter: a.factory, OutboundQueueGroups: 1})
+		letGo := sync.OnceFunc(func() { close(release) })
+		t.Cleanup(letGo)
+		f.namespace("/")
+		f.namespace("/b")
+		p, s := f.connectPoller()
+		require.Equal(t, http.StatusOK, p.post("40/b,"))
+		ackedID(t, "40/b,", p.poll()[0])
+		f.queued(s.ses, 0)
+		b := f.socket(s.ses, "/b")
+		require.NoError(t, s.SendPacket(bg, event(`["last"]`)))
+		done := make(chan error, 1)
+		go func() { done <- s.Close() }()
+		receive(t, held)
+		other := b // whose lock nobody holds
+		if s.mu.TryLock() {
+			s.mu.Unlock()
+			other = s
+		}
+		sent := make(chan error, 1)
+		go func() { sent <- other.SendPacket(bg, event(`["late"]`)) }() // an overflow would wait for the adapter
+		require.ErrorIs(t, receive(t, sent), ErrSocketClosed)
+		letGo()
+		require.NoError(t, receive(t, done))
+		require.ElementsMatch(t, []string{`42["last"]`, "41", "41/b,"}, p.poll())
+	})
+
 	// A client closes the connection when it has read the DISCONNECT of its last namespace. The
 	// drain is the first cause all the same. The websocket client ends without a close frame: the
 	// server answers such a frame, and its writer is held here.

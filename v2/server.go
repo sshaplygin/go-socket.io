@@ -78,7 +78,7 @@ func NewServer(opts Options) (*Server, error) {
 		return nil, err
 	}
 	if o.Adapter == nil {
-		o.Adapter = memoryAdapterFactory
+		o.Adapter = MemoryAdapter
 	}
 	if o.Logger == nil {
 		o.Logger = o.Engine.Logger // nil too means logger.Log, in both layers

@@ -6,11 +6,17 @@ supported features, authentication, redaction, buffering, synchronization and th
 declarations of roadmap stage 5L-B. It covers one server with the memory adapter; the
 cluster contract is added by stage 5C ([ROADMAP.md](ROADMAP.md), Stage 5).
 
-**Status:** the commands of the root package are implemented (`v2/commands.go`, stage B2):
-`SocketCommander`, `CommandResult`, `Namespace.Commands`, `LocalCommander`, `Socket.Flush` and
-`BroadcastOperator.SendPacket`. The other declarations in
-[Root package](#root-package-additions) and [Module contrib/admin](#module-contribadmin)
-are contract text of 5L-B; no Go file declares them.
+**Status:** in development by the stages B1 to B5 of [ROADMAP.md](ROADMAP.md). The module
+[contrib/admin](#module-contribadmin) has `Instrument`, `Start`, `Close`, the admission, the
+[authentication](#authentication) with its sessions and records, and the read-only production
+mode: `session`, `config`, `server_stats` without its member `namespaces`, and a record for each
+ignored command. Not implemented are `namespaces`, without which the UI shows no namespaces, the
+commands, the development mode and the exclusion of the admin namespace from packet
+previews; `Instrument` refuses `ModeDevelopment` and `AllowCommands`. Of the
+[root package](#root-package-additions) `MemoryAdapter` and the commands are implemented
+(`v2/commands.go`, stage B2): `SocketCommander`, `CommandResult`, `Namespace.Commands`,
+`LocalCommander`, `Socket.Flush` and `BroadcastOperator.SendPacket`; the other declarations there
+are contract text.
 
 ## Pinned upstream
 
@@ -93,7 +99,7 @@ websocket connection*, has the rule for every such end. `connect timeout` does n
 sockets whose CONNECT was not acknowledged, and these are not reported.
 
 Counting starts when the module admits the first admin client and stops when the last one
-leaves. The session and the CONNECT of the first admin client are therefore not counted; its
+leaves. A client is admitted when every middleware of the admin namespace has accepted it. The session and the CONNECT of the first admin client are therefore not counted; its
 CONNECT answer and everything after it are, and so are later admin clients.
 
 ### Order
@@ -149,7 +155,8 @@ and requests no acknowledgement; the result of a command is visible through live
   every event; above its limits the session closes with `handler queue full`, and the UI
   reconnects.
 - Each ignored command writes one DEBUG record, each executed one INFO, each failed or
-  partial one WARN ([Log records](#log-records)).
+  partial one WARN ([Log records](#log-records)). With `AllowCommands` false the `reason` is
+  `read-only` for every event, whatever its name is.
 
 ### Supported features
 
@@ -315,8 +322,8 @@ a command.
   construction. At most four checks of one `BasicAuth` value run at once; the others wait
   within their context, so logins cannot take every CPU.
 - bcrypt cannot be interrupted. A check of `BasicAuth` whose turn comes with less than two
-  seconds of its context left, or with less than half of the time it had at the call when
-  that was below four seconds, fails without running bcrypt. With the default
+  seconds of its context left, or instead with less than half of the time it had at the call
+  when that was below four seconds, fails without running bcrypt. With the default
   `ConnectTimeout` a check that runs bcrypt thus has two seconds before its context ends and
   three before `ConnectTimeout`: a hash that takes up to two seconds is answered with its
   result, and one that takes up to three with `invalid credentials`. The exception is a
@@ -385,8 +392,12 @@ The module logs through `Namespace.Logger()`.
 | `admin: view truncated` | WARN | `sid`, `shown`, `connected`; once per connection |
 | `admin: queue overflow` | WARN | `sid`, `dropped`, `delay` |
 
+`sid` is the ID of the Engine.IO session, as in the records of the server.
 `remote_addr` is the peer address of the connection, not a header; behind a proxy it is that
-of the proxy.
+of the proxy. `command` is the name of the event, for an ignored one cut at 64 bytes, because the
+client chooses it. `not started` is also the reason after `Admin.Close`. `payload` has no `err`,
+because the text of the error could quote the payload. `error` is an error of `Authenticate`, or
+the end of the context because the client left.
 
 ## Redaction
 
@@ -615,8 +626,10 @@ transport of each session, and nothing else.
   `Options.Adapter`. It cannot when a factory of the application wraps that factory. The
   factory of each instrumentation therefore passes a mark in the context of the factory it
   calls, and one that finds the mark of another fails, so that no namespace of such a server
-  can be created.
-- `Start` returns an error for a server that was not built from the returned options, after a
+  can be created. A factory of the application that calls another has to pass on the context
+  it received.
+- `Start` returns an error for a server that was not built from the returned options, which
+  keeps a namespace of that name without the functions of the module, after a
   `Start` that succeeded, and for a second server built from the same options, whose admin
   namespace cannot be created. The hooks cannot tell two such servers apart, so until then
   the counts mix both. A `Start` that failed, by its context or by an error of the factory,
@@ -638,7 +651,8 @@ transport of each session, and nothing else.
   for neither; the workers end by themselves right after. An application that has to know
   calls `Admin.Close` after them.
 - `Admin.Close` waits for a worker that may run `RedactData`, `RedactArguments` or a
-  `MarshalJSON` of the application. It must not be called from one of them.
+  `MarshalJSON` of the application. It must not be called from one of them, nor from a hook or a
+  log handler of the server, which can run on a goroutine that it waits for.
 
 ## Connecting the UI
 
@@ -885,7 +899,9 @@ The cluster stage adds, without changing a declaration above:
 
 ## Module contrib/admin
 
-Contract of 5L-B, not declared yet. The module path is
+Contract of 5L-B. Declared are `Instrument`, `Admin`, `Mode`, `Options` without `RedactNames`,
+`RedactData` and `RedactArguments`, `AuthFunc`, `BasicAuth`, `SessionStore` and
+`MemorySessionStore`. The module path is
 `github.com/sshaplygin/go-socket.io/v2/contrib/admin/v2`; it depends on the root module and
 `golang.org/x/crypto/bcrypt`.
 
@@ -907,8 +923,8 @@ type Admin struct{ /* unexported */ }
 func (a *Admin) Start(ctx context.Context, srv *socketio.Server) error
 
 // Close ends the admin clients, rejects later ones and waits until no goroutine of the
-// module remains. It is idempotent. Do not call it from RedactData, RedactArguments or a
-// MarshalJSON method of socket data: it waits for them.
+// module remains. It is idempotent. Do not call it from RedactData, RedactArguments, a
+// MarshalJSON method of socket data, or a hook or log handler of the server: it waits for them.
 func (a *Admin) Close() error
 
 type Mode int
@@ -956,7 +972,7 @@ type AuthFunc func(ctx context.Context, username, password string) (bool, error)
 // BasicAuth accepts one username with a bcrypt hash of its password. At most four checks of
 // the returned AuthFunc run at once; the others wait and return when ctx ends. A check does
 // not start bcrypt, which cannot be interrupted, when less than two seconds of ctx are
-// left, or less than half of what ctx had at the call when that was below four seconds.
+// left, or instead less than half of what ctx had at the call when that was below four seconds.
 func BasicAuth(username string, bcryptHash []byte) (AuthFunc, error)
 
 // SessionStore keeps login sessions. Implementations are safe for concurrent use and honour

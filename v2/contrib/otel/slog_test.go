@@ -73,22 +73,46 @@ func TestSlogHandlerAddsTraceID(t *testing.T) {
 }
 
 // TestSlogHandlerKeepsRecord has two handlers for one record, as a fan-out calls them: what one
-// adds must not reach the other.
+// adds must not reach the other, however many attributes the record holds without a free place.
 func TestSlogHandlerKeepsRecord(t *testing.T) {
 	f := newFixture(t)
 	ctx := f.session(onPolling)
-	var first, second bytes.Buffer
-	r := slog.Record{Message: "engineio: test"}
-	for i := range 6 { // beyond the attributes that a record holds without a slice
-		r.AddAttrs(slog.Int(string(rune('a'+i)), i))
-	}
-	for _, buf := range []*bytes.Buffer{&first, &second} {
-		if err := otelsocketio.NewSlogHandler(slog.NewJSONHandler(buf, nil)).Handle(ctx, r); err != nil {
-			t.Fatal(err)
+	for n := range 14 {
+		var first, second bytes.Buffer
+		r := slog.Record{Message: "engineio: test"}
+		for i := range n {
+			r.AddAttrs(slog.Int(string(rune('a'+i)), i))
+		}
+		for _, buf := range []*bytes.Buffer{&first, &second} {
+			if err := otelsocketio.NewSlogHandler(slog.NewJSONHandler(buf, nil)).Handle(ctx, r); err != nil {
+				t.Fatal(err)
+			}
+		}
+		if first.String() != second.String() || strings.Count(second.String(), "trace_id") != 1 || strings.Contains(second.String(), "!BUG") || r.NumAttrs() != n {
+			t.Errorf("%d attributes became %d:\n%s%s", n, r.NumAttrs(), first.String(), second.String())
 		}
 	}
-	if n := strings.Count(second.String(), "trace_id"); n != 1 || r.NumAttrs() != 6 {
-		t.Errorf("trace_id %d times, %d attributes of the record", n, r.NumAttrs())
+}
+
+// TestSlogHandlerSiblings has loggers made from one logger with a group.
+func TestSlogHandlerSiblings(t *testing.T) {
+	f := newFixture(t)
+	ctx := f.session(onPolling)
+	for n := range 6 {
+		var buf bytes.Buffer
+		log := slog.New(otelsocketio.NewSlogHandler(slog.NewJSONHandler(&buf, nil))).WithGroup("g")
+		for i := range n {
+			log = log.With(string(rune('a'+i)), i)
+		}
+		x, y := log.With("name", "x"), log.With("name", "y")
+		x.InfoContext(ctx, "m")
+		y.InfoContext(ctx, "m")
+		for i, want := range []string{"x", "y"} {
+			g, _ := records(t, &buf)[i]["g"].(map[string]any)
+			if g["name"] != want || len(g) != n+1 {
+				t.Errorf("%d attributes before: group %v, want the name %s", n, g, want)
+			}
+		}
 	}
 }
 

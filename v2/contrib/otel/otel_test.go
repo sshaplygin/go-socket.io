@@ -11,7 +11,9 @@ import (
 	"strings"
 	"testing"
 	"time"
+	"unicode/utf8"
 
+	"go.opentelemetry.io/otel"
 	"go.opentelemetry.io/otel/attribute"
 	metricnoop "go.opentelemetry.io/otel/metric/noop"
 	"go.opentelemetry.io/otel/propagation"
@@ -477,6 +479,164 @@ func TestInstrumentsOfFailures(t *testing.T) {
 		"counter socketio.adapter.messages {direction=in kind=request nsp=/chat result=error} 1",
 		"histogram socketio.adapter.message.size By {direction=in nsp=/chat} 1/9",
 	})
+}
+
+// TestCloseReasons: a reason of the library is an attribute of the metrics, that of an application
+// is not.
+func TestCloseReasons(t *testing.T) {
+	reasons := []string{
+		socketio.DisconnectReasonTransportClose, socketio.DisconnectReasonTransportError, socketio.DisconnectReasonPingTimeout,
+		socketio.DisconnectReasonParseError, socketio.DisconnectReasonShutdown, socketio.DisconnectReasonClientDisconnect,
+		socketio.DisconnectReasonServerDisconnect, socketio.DisconnectReasonConnectTimeout, socketio.DisconnectReasonWriteBufferFull,
+		socketio.DisconnectReasonHandlerQueueFull, string(engineio.CloseForced),
+	}
+	f := newFixture(t)
+	want := []string{
+		"updown socketio.sockets {nsp=/chat} -12", "updown engineio.sessions {transport=polling} -12",
+		"histogram socketio.socket.duration s {nsp=/chat reason=_unknown} 1/1.000",
+		"histogram engineio.session.duration s {reason=_unknown transport=polling} 1/1.000",
+	}
+	for _, reason := range append(reasons, "of the application") {
+		f.socket.Disconnect(context.Background(), chat, reason, time.Second)
+		f.engine.SessionClose(context.Background(), onPolling, engineio.CloseReason(reason), nil, time.Second)
+	}
+	for _, reason := range reasons {
+		want = append(want,
+			"histogram socketio.socket.duration s {nsp=/chat reason="+reason+"} 1/1.000",
+			"histogram engineio.session.duration s {reason="+reason+" transport=polling} 1/1.000")
+	}
+	compare(t, f.series(), want)
+}
+
+// TestBuckets: the bounds fit the unit and the use of each histogram.
+func TestBuckets(t *testing.T) {
+	f := newFixture(t)
+	scenario(f)
+	var data metricdata.ResourceMetrics
+	if err := f.reader.Collect(context.Background(), &data); err != nil {
+		t.Fatal(err)
+	}
+	const (
+		seconds   = "[0.0001 0.001 0.005 0.01 0.025 0.05 0.1 0.25 0.5 1 2.5 5 10 30]"
+		lifetimes = "[1 5 15 60 300 900 3600 14400 43200 86400]"
+		sizes     = "[16 64 256 1024 4096 16384 65536 262144 1048576]"
+	)
+	want := map[string]string{
+		"engineio.handshake.duration": seconds, "engineio.ping.rtt": seconds, "socketio.event.duration": seconds, "socketio.ack.rtt": seconds,
+		"engineio.session.duration": lifetimes, "socketio.socket.duration": lifetimes,
+		"engineio.packet.size": sizes, "socketio.adapter.message.size": sizes,
+		"socketio.broadcast.recipients": "[0 1 5 10 50 100 500 1000 5000 10000 50000]",
+	}
+	for _, sm := range data.ScopeMetrics {
+		for _, m := range sm.Metrics {
+			var bounds []float64
+			switch d := m.Data.(type) {
+			case metricdata.Histogram[int64]:
+				bounds = d.DataPoints[0].Bounds
+			case metricdata.Histogram[float64]:
+				bounds = d.DataPoints[0].Bounds
+			default:
+				continue
+			}
+			var text []string
+			for _, b := range bounds {
+				text = append(text, strconv.FormatFloat(b, 'f', -1, 64))
+			}
+			if got := "[" + strings.Join(text, " ") + "]"; got != want[m.Name] {
+				t.Errorf("%s has the bounds %s, want %s", m.Name, got, want[m.Name])
+			}
+			delete(want, m.Name)
+		}
+	}
+	if len(want) != 0 {
+		t.Errorf("no data of %v", want)
+	}
+}
+
+// TestGlobalProviders: without options the bridge uses the providers and the propagator that the
+// application registered.
+func TestGlobalProviders(t *testing.T) {
+	tracers, meters, propagators := otel.GetTracerProvider(), otel.GetMeterProvider(), otel.GetTextMapPropagator()
+	defer func() {
+		otel.SetTracerProvider(tracers)
+		otel.SetMeterProvider(meters)
+		otel.SetTextMapPropagator(propagators)
+	}()
+	f := newFixture(t)
+	f.reader = sdkmetric.NewManualReader() // that of the fixture has a provider
+	otel.SetTracerProvider(f.provider)
+	otel.SetMeterProvider(sdkmetric.NewMeterProvider(sdkmetric.WithReader(f.reader)))
+	otel.SetTextMapPropagator(ownHeader{})
+	f.engine, f.socket = otelsocketio.NewHooks()
+	r := httptest.NewRequest(http.MethodGet, "/", nil)
+	r.Header.Set("Own", traceparent)
+	f.handshake(r.Context(), r, onPolling, engineio.HandshakeResultOK, nil)
+	spans := f.spans.Ended()
+	if len(spans) != 1 || spans[0].Parent().SpanID().String() != parentSpan {
+		t.Errorf("spans %v, want a handshake with the parent %s", f.ended(), parentSpan)
+	}
+	if got := f.series(); len(got) != 2 {
+		t.Errorf("metrics %v, want the two of a handshake", got)
+	}
+}
+
+// ownHeader is the W3C propagator with a header of its own.
+type ownHeader struct{ propagation.TraceContext }
+
+func (ownHeader) Extract(ctx context.Context, c propagation.TextMapCarrier) context.Context {
+	return propagation.TraceContext{}.Extract(ctx, propagation.MapCarrier{"traceparent": c.Get("Own")})
+}
+
+// TestSpanTextBounded has names and errors that a client can choose. OTLP takes valid UTF-8 only.
+func TestSpanTextBounded(t *testing.T) {
+	for name, s := range map[string]string{
+		"long":    "/" + strings.Repeat("é", 1024),
+		"invalid": "/\xff",
+	} {
+		t.Run(name, func(t *testing.T) {
+			f := newFixture(t)
+			ctx := f.session(onPolling)
+			socket, err := socketio.SocketInfo{SID: "s1", SocketID: "c1", Namespace: s}, errors.New(s)
+			f.connect(ctx, socket, err)
+			f.event(ctx, socketio.EventInfo{Socket: socket, Event: s}, socketio.EventResult{Result: socketio.EventResultError, Err: err}, nil)
+			f.emit(ctx, socketio.EmitInfo{Socket: socket, Event: s}, err)
+			f.broadcast(ctx, socketio.BroadcastInfo{Namespace: s, Event: s}, socketio.BroadcastResult{}, err, nil)
+			f.publish(ctx, socketio.AdapterMessage{Namespace: s}, err)
+			f.receive(ctx, socketio.AdapterMessage{Namespace: s}, err, nil)
+			if n := len(f.ended()); n != 7 {
+				t.Fatalf("%d spans, want 7", n)
+			}
+			for _, span := range f.spans.Ended()[1:] {
+				operation := strings.Fields(span.Name())[0]
+				check := func(what, got string, limit int) {
+					if !utf8.ValidString(got) || len(got) > limit || !strings.Contains(got, "/") {
+						t.Errorf("%s of %s has %d bytes: %.40q", what, operation, len(got), got)
+					}
+				}
+				check("name", span.Name(), 2200) // the operation, a namespace and an event
+				check("status", span.Status().Description, 1024)
+				for _, kv := range span.Attributes() {
+					if key := string(kv.Key); key == "nsp" || key == "event" || key == "error" {
+						check(key, kv.Value.AsString(), 1024)
+					}
+				}
+			}
+		})
+	}
+}
+
+// TestLinkToOwnHandshake: another observer can have made its span the current one of the handshake.
+func TestLinkToOwnHandshake(t *testing.T) {
+	f := newFixture(t)
+	r := httptest.NewRequest(http.MethodGet, "/", nil)
+	ctx, other := f.provider.Tracer("other").Start(f.engine.HandshakeStart(r.Context(), r), "other")
+	f.engine.HandshakeEnd(ctx, onPolling, engineio.HandshakeResult{Result: engineio.HandshakeResultOK})
+	other.End()
+	f.connect(f.engine.SessionOpen(ctx, onPolling), chat, nil)
+	got := f.ended()
+	if line := got[len(got)-1]; !strings.HasPrefix(line, "socketio.connect /chat: server parent=none link=engineio.handshake ") {
+		t.Errorf("%s, want a link to the handshake", line)
+	}
 }
 
 // TestMetricAttributesBounded has clients that choose event names and namespaces, and an

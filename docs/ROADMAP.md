@@ -865,6 +865,14 @@ nsp.OnRaw(func(ctx context.Context, s *socketio.Socket, e socketio.RawEvent) err
   not count is about 130 bytes per event and up to 3 KB for one with 64 attachments: 1024
   events of 7 bytes hold 0.14 MB, 1024 that fill the 8 MiB hold 8.5 MB, and 1024 with 64
   attachments of one byte hold 2.5 MB for 0.07 MB counted.
+  The event whose handler runs is outside this budget. The runtime then holds neither the
+  packet nor its split arguments, so what it costs is what the handler got: of an event of
+  1 MiB nothing for `Event[struct{}]`, 1.0 MB for a string, 4.3 MB for a `[]int`, 17 MB for
+  the arguments of `OnRaw` and 23 MB for a list of empty objects as `any`
+  (`BenchmarkRunningEvent`). A slice of a larger type can take more. The ended sockets
+  multiply it: 65 such handlers of one session that ignore their context hold more than 1 GB.
+  `MaxEventBytes` and handlers that return at the end of their context are the bounds; there
+  is no option for the decoded size.
   One polling response carries whole groups up to an encoded body, type bytes, base64 and
   separators included, of 1 MiB less 1 KiB for control packets: `payload.DefaultMaxPayload`
   is what the Go polling client reads by default. The rest waits for the next poll. A single

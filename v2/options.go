@@ -47,8 +47,16 @@ import (
 // the server keeps for each event: about 130 bytes, and up to 3 KB for one with 64
 // attachments, thus at most about 3 MB more for a socket with the default limits.
 //
+// The event whose handler runs is not in the queue and counts in neither. While it runs, a
+// typed handler holds its payload as T, which can take many times the bytes of its JSON: for an
+// event of 1 MiB, 4 MB as a []int and 23 MB as an any that is a list of empty objects.
+// Namespace.OnRaw holds the arguments as they arrived, up to 17 MB. MaxEventBytes bounds the
+// JSON.
+//
 // A handler or OnDisconnect that runs on after its socket has ended is bounded too: when a 65th
-// such socket of one client connection ends, the connection closes with the same reason.
+// such socket of one client connection ends, the connection closes with the same reason. Each
+// of these handlers holds its event, so handlers that ignore the end of their context let one
+// client connection hold up to 65 of the events above, with the default limits more than 1 GB.
 //
 // AckTimeout bounds the wait of Socket.RequestAck and AckEvent.EmitWithAck, from their call. A
 // socket has at most MaxPendingAcks of them at a time, and one more returns

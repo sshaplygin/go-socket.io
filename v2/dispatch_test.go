@@ -1112,6 +1112,75 @@ func TestHandlerExit(t *testing.T) {
 	f.quiet(s.ses, s)
 	require.EqualValues(t, 1, left.Load())
 	require.NoError(t, f.srv.Shutdown(bg), "no worker is missing")
+
+	for _, exit := range []string{"Error", "log socketio: handler error", "log socketio: unhandled error"} {
+		t.Run(exit, func(t *testing.T) { exitInReport(t, exit) })
+	}
+
+	// The answer to a failure does not fit in the queue and ends the session, whose record the
+	// log handler gets on the worker.
+	t.Run("log engineio: session close", func(t *testing.T) {
+		f := start(t, Options{OutboundQueueGroups: 1})
+		n := f.namespace("/")
+		require.NoError(t, NewEvent[struct{}]("fail").Handle(n, func(context.Context, *Socket, struct{}) error { return errors.New("private") }))
+		left := f.onDisconnect(n)
+		p, s := f.connectPoller()
+		require.NoError(t, s.SendPacket(bg, event(`["fills the queue"]`)))
+		f.log.watch("engineio: session close", runtime.Goexit)
+		p.post(`420["fail"]`)
+		require.Equal(t, "/ write buffer full", receive(t, left))
+		f.quiet(s.ses, s)
+		receive(t, s.ses.done)
+		require.NoError(t, f.srv.Shutdown(bg))
+	})
+}
+
+// exitInReport ends the goroutine in the report of a failure, which calls the Error method and
+// the log handler of the application. The event is answered and reported once, and the worker
+// goes on.
+func exitInReport(t *testing.T, exit string) {
+	const (
+		exited  = "WARN socketio: handler error nsp=/ event=exit err=the callback ended its goroutine"
+		unknown = `WARN socketio: unhandled error nsp=/ err=socketio: no handler for the event "unknown"`
+	)
+	f := start(t, Options{})
+	n := f.namespace("/")
+	require.NoError(t, NewEvent[struct{}]("fail").Handle(n, func(context.Context, *Socket, struct{}) error {
+		if exit == "Error" {
+			return textError(func() string { runtime.Goexit(); return "" })
+		}
+		return errors.New("private")
+	}))
+	require.NoError(t, NewEvent[struct{}]("exit").Handle(n, func(context.Context, *Socket, struct{}) error {
+		runtime.Goexit()
+		return nil
+	}))
+	require.NoError(t, NewEvent[struct{}]("next").Handle(n, func(context.Context, *Socket, struct{}) error { return nil }))
+	left := f.onDisconnect(n)
+	p := f.dial(nil)
+	s := f.connect(p, "/")
+	if message, ok := strings.CutPrefix(exit, "log "); ok {
+		f.log.watch(message, runtime.Goexit) // the record is not kept
+	}
+	p.send(`20["fail"]`)
+	p.send(`21["exit"]`)
+	p.send(`22["unknown"]`)
+	p.send(`23["next"]`)
+	require.Equal(t, `30`+internalReply, p.next())
+	require.Equal(t, `31`+internalReply, p.next())
+	require.Equal(t, `32`+unknownReply, p.next())
+	require.Equal(t, `33[null]`, p.next())
+	f.quiet(s.ses, s)
+	require.Equal(t, map[string][]string{
+		"Error":                         {exited, unknown},
+		"log socketio: handler error":   {unknown},
+		"log socketio: unhandled error": {"WARN socketio: handler error nsp=/ event=fail err=private", exited},
+	}[exit], f.log.all(), "each failure is reported once")
+	p.send("1")
+	require.Equal(t, "/ "+leftFirst, receive(t, left))
+	f.quiet(s.ses, s)
+	left.none(t)
+	require.NoError(t, f.srv.Shutdown(bg), "no worker is missing")
 }
 
 // handlerPanic selects what the process that TestHandlerPanic starts does.

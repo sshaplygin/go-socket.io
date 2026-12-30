@@ -55,7 +55,7 @@ func (s *Socket) wake() {
 	}
 	s.working = true
 	s.nsp.srv.userCode.enter()
-	go s.work()
+	go s.work(nil)
 }
 
 // task is what the worker does next.
@@ -100,7 +100,12 @@ func (s *Socket) next() (task, parser.Packet) {
 // arrival, then, when the socket has ended, runs OnDisconnect, after which nothing of the
 // application runs for the socket. It ends when nothing is left to do, so an idle socket has
 // no goroutine and no queue.
-func (s *Socket) work() {
+//
+// Code of the application can end the goroutine with runtime.Goexit wherever it runs: in a
+// handler, in OnDisconnect, and in the Error method or the log handler that conclude calls.
+// Another goroutine then goes on. It first concludes exited, the event whose handler has done
+// that; a conclusion is not repeated.
+func (s *Socket) work(exited *call) {
 	var current *call // whose handler runs
 	rested := false
 	defer func() {
@@ -111,19 +116,20 @@ func (s *Socket) work() {
 		if cause := recover(); cause != nil {
 			panic(cause)
 		}
-		// The application has ended the goroutine with runtime.Goexit.
-		if current != nil {
-			s.conclude(current, outcome{failure: handlerFailed, err: errCallbackExited})
-		}
-		go s.work()
+		go s.work(current) // after runtime.Goexit
 	}()
+	if exited != nil {
+		s.conclude(exited, outcome{failure: handlerFailed, err: errCallbackExited})
+	}
 	for {
 		todo, p := s.next()
 		switch todo {
 		case runEvent:
-			current = s.newCall(p)
-			s.conclude(current, s.dispatch(current))
+			c, args := s.newCall(p)
+			current = c
+			o := s.dispatch(c, args)
 			current = nil
+			s.conclude(c, o)
 		case runDisconnect:
 			s.calls.onDisconnect(context.WithoutCancel(s.ctx), s, s.reason)
 		default:
@@ -133,20 +139,21 @@ func (s *Socket) work() {
 	}
 }
 
-// call is an event whose handler runs.
+// call is an event whose handler runs. It does not hold the arguments: they can take many
+// times the bytes of the packet, and a typed handler needs them no longer once they are
+// decoded.
 type call struct {
 	name string
-	args parser.Arguments
 	ack  *responder // nil when the client asked for no acknowledgement
 }
 
-func (s *Socket) newCall(p parser.Packet) *call {
-	c := &call{}
-	c.name, c.args, _ = parser.EventArguments(p) // no error: the assembler has accepted p
+func (s *Socket) newCall(p parser.Packet) (*call, parser.Arguments) {
+	name, args, _ := parser.EventArguments(p) // no error: the assembler has accepted p
+	c := &call{name: name}
 	if p.ID != nil {
 		c.ack = &responder{s: s, id: *p.ID}
 	}
-	return c
+	return c, args
 }
 
 // handler runs a typed handler. acked tells whether the client wants the result: when it does
@@ -184,13 +191,13 @@ func (f failure) reply() parser.Arguments {
 
 // dispatch calls the handler of c: the one of the descriptor, else OnRaw. Both are looked up
 // here, when the event starts, because they can be registered on a live namespace.
-func (s *Socket) dispatch(c *call) outcome {
+func (s *Socket) dispatch(c *call, args parser.Arguments) outcome {
 	h, raw := s.nsp.handler(c.name)
 	switch {
 	case h != nil:
-		return h(s.ctx, s, c.args, c.ack != nil)
+		return h(s.ctx, s, args, c.ack != nil)
 	case raw != nil:
-		e := RawEvent{Name: c.name, Args: c.args}
+		e := RawEvent{Name: c.name, Args: args}
 		if c.ack != nil {
 			e.Ack = c.ack
 		}

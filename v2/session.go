@@ -138,6 +138,10 @@ func (ses *session) end(reason string) bool {
 		return false
 	}
 	ses.cancel()
+	// Shutdown waits for these two. A log handler that ends its goroutine with runtime.Goexit
+	// in the record of the close does not hinder them.
+	defer close(ses.done)
+	defer ses.srv.forget(ses)
 	switch reason {
 	case reasonWriteBufferFull, reasonHandlerQueueFull, reasonServerDisconnect:
 		reason = string(engineio.CloseForced)
@@ -145,8 +149,6 @@ func (ses *session) end(reason string) bool {
 	if err := ses.conn.CloseWithReason(reason); err != nil {
 		ses.srv.log.Debug("socketio: session close failed", "sid", ses.conn.ID(), "err", err)
 	}
-	ses.srv.forget(ses)
-	close(ses.done)
 	return own
 }
 

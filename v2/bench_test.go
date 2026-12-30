@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"log/slog"
+	"runtime"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -225,6 +226,80 @@ func BenchmarkHandlerQueue(b *testing.B) {
 			}
 			b.ReportMetric(float64(held)/float64(b.N), "B/op")
 			b.Logf("%d bytes count", counted)
+		})
+	}
+}
+
+// blockEvent registers a typed handler of the event "x" that reports its start and then waits
+// for the end of its socket with its payload at hand.
+func blockEvent[T any](n *Namespace, started chan<- struct{}) error {
+	return NewEvent[T]("x").Handle(n, func(ctx context.Context, _ *Socket, v T) error {
+		started <- struct{}{}
+		<-ctx.Done()
+		runtime.KeepAlive(v)
+		return nil
+	})
+}
+
+// runningEvents are events of 1 MiB and handlers that take them.
+var runningEvents = []struct {
+	name     string
+	data     string // of the packet
+	register func(n *Namespace, started chan<- struct{}) error
+}{
+	{"none", `["x"` + strings.Repeat(",1", 1<<19-3) + `]`, blockEvent[struct{}]},
+	{"string", `["x","` + strings.Repeat("a", 1<<20-16) + `"]`, blockEvent[string]},
+	{"ints", `["x",[1` + strings.Repeat(",1", 1<<19-5) + `]]`, blockEvent[[]int]},
+	{"objects", `["x",[{}` + strings.Repeat(",{}", (1<<20-16)/3) + `]]`, blockEvent[any]},
+	{"OnRaw", `["x"` + strings.Repeat(",1", 1<<19-3) + `]`, func(n *Namespace, started chan<- struct{}) error {
+		return n.OnRaw(func(ctx context.Context, _ *Socket, e RawEvent) error {
+			started <- struct{}{}
+			<-ctx.Done()
+			runtime.KeepAlive(e)
+			return nil
+		})
+	}},
+}
+
+// startEvent sends an event to s and returns how much more the process holds once its handler
+// runs, without the message itself, which the transport would have.
+func startEvent(t testing.TB, s *Socket, data string, started <-chan struct{}) int64 {
+	t.Helper()
+	assembler, err := parser.NewAssembler(s.nsp.srv.limits)
+	require.NoError(t, err)
+	message := []byte("2" + data)
+	before := heapInUse()
+	p, ok, err := assembler.Text(message)
+	require.NoError(t, err)
+	require.True(t, ok)
+	s.receive(p)
+	<-started
+	held := heapInUse() - before
+	runtime.KeepAlive(message)
+	return held
+}
+
+// BenchmarkRunningEvent starts the handler of an event of 1 MiB. B/op is not what was
+// allocated but what the server and the handler hold while it runs.
+func BenchmarkRunningEvent(b *testing.B) {
+	for _, bc := range runningEvents {
+		b.Run(bc.name, func(b *testing.B) {
+			srv, n := quietServer(b, Options{})
+			started := make(chan struct{})
+			require.NoError(b, bc.register(n, started))
+			var held int64
+			b.ReportAllocs()
+			for range b.N {
+				b.StopTimer()
+				s := quietSockets(b, srv, 1)[0]
+				b.StartTimer()
+				held += startEvent(b, s, bc.data, started)
+				b.StopTimer()
+				s.ses.end(reasonTransportClose)
+				<-srv.userCode.returned()
+				b.StartTimer()
+			}
+			b.ReportMetric(float64(held)/float64(b.N), "B/op")
 		})
 	}
 }

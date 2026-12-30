@@ -419,12 +419,14 @@ Differences from the Node server:
   one before has returned. Node starts a handler for each event when it arrives, so handlers
   that `await` overlap. Acknowledgements and the other namespaces do not wait for a handler.
 - The events of a socket that have arrived and not started are limited:
-  `Options.HandlerQueueEvents` (64) and `HandlerQueueBytes` (8 MiB, attachments included). One
+  `Options.HandlerQueueEvents` (1024) and `HandlerQueueBytes` (8 MiB, attachments included). One
   more ends the sockets of the session with `handler queue full`; the client sees
   `transport close`, or `transport error` over polling when no poll was waiting, and
-  reconnects. The events that waited are lost. A client that emits several hundred events in a
-  row reaches the limit also with fast handlers, because one message, or one polling request,
-  brings them faster than they run. Node has no limit.
+  reconnects. The events that waited are lost. A burst within the limit is taken whole when no
+  other event waits. A larger one, such as 2000 events in one tick, can reach the limit also
+  with fast handlers, because the events can arrive faster than they run; when each asks for
+  an acknowledgement, the answers can also fill the outbound queue (`write buffer full`). Node
+  has no limit.
 - When a socket ends, its events that have not started are discarded without an acknowledgement.
   The handler that runs goes on, and at most 64 such sockets of a session may have one: with
   the 65th the session ends with `handler queue full`. Node has no limit.

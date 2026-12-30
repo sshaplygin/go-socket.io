@@ -21,7 +21,7 @@ are recorded in Git commits and PRs; see the [contribution policy](../CONTRIBUTI
   recipients share the bytes. `Namespace.LocalSockets` reaches the sockets that every
   middleware has accepted. A room joined in a middleware takes effect when all have passed,
   and what a broadcast sends before the CONNECT ack waits behind it.
-- `Options.HandlerQueueEvents` (64) and `HandlerQueueBytes` (8 MiB) bound the events of a
+- `Options.HandlerQueueEvents` (1024) and `HandlerQueueBytes` (8 MiB) bound the events of a
   socket that wait for its handler. One more closes the connection with `handler queue full`;
   so does the 65th socket of a connection that has ended and whose handler still runs.
 - `Namespace.Use` and `Auth` authenticate a client, `Namespace.OnConnect` accepts or rejects

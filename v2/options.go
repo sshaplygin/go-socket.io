@@ -41,7 +41,11 @@ import (
 // events wait. One event more closes the connection of the client, with all its sockets and the
 // reason "handler queue full"; a Node client connects again. The events have to fit that a
 // client sends while its slowest handler runs, and those that it sends in one go, for example
-// when it connects again, because they arrive faster than handlers run.
+// when it connects again, because they can arrive faster than handlers run.
+//
+// HandlerQueueBytes is the memory bound. It counts the payloads and attachments and not what
+// the server keeps for each event: about 130 bytes, and up to 2.4 KB for one with 64
+// attachments, thus at most about 2.5 MB more for a socket with the default limits.
 //
 // A handler or OnDisconnect that runs on after its socket has ended is bounded too: when a 65th
 // such socket of one client connection ends, the connection closes with the same reason.
@@ -82,7 +86,7 @@ type Options struct {
 	AckTimeout            time.Duration  // default 30 s; an earlier caller deadline wins.
 	OutboundQueueGroups   int            // default 1024 complete message groups, across all namespaces of a session.
 	OutboundQueueBytes    int            // default 8 MiB including attachments, across a session.
-	HandlerQueueEvents    int            // default 64 events per namespace socket.
+	HandlerQueueEvents    int            // default 1024 events per namespace socket.
 	HandlerQueueBytes     int            // default 8 MiB per namespace socket including attachments; also for the credentials of the pending CONNECTs of a session.
 	MaxPendingAcks        int            // default 128 per namespace socket.
 	MaxAttachments        int            // default 64 per reconstructed event.
@@ -108,7 +112,7 @@ func (o Options) Normalize() (Options, error) {
 	}{
 		{"OutboundQueueGroups", &o.OutboundQueueGroups, 1024},
 		{"OutboundQueueBytes", &o.OutboundQueueBytes, 8 << 20},
-		{"HandlerQueueEvents", &o.HandlerQueueEvents, 64},
+		{"HandlerQueueEvents", &o.HandlerQueueEvents, 1024},
 		{"HandlerQueueBytes", &o.HandlerQueueBytes, 8 << 20},
 		{"MaxPendingAcks", &o.MaxPendingAcks, 128},
 		{"MaxAttachments", &o.MaxAttachments, 64},

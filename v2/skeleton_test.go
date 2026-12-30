@@ -72,7 +72,7 @@ func TestBoundedDefaults(t *testing.T) {
 	}
 	want := sio.Options{
 		AckTimeout: 30 * time.Second, OutboundQueueGroups: 1024, OutboundQueueBytes: 8 << 20,
-		HandlerQueueEvents: 64, HandlerQueueBytes: 8 << 20, MaxPendingAcks: 128, MaxAttachments: 64,
+		HandlerQueueEvents: 1024, HandlerQueueBytes: 8 << 20, MaxPendingAcks: 128, MaxAttachments: 64,
 		MaxEventBytes: 1 << 20, AttachmentTimeout: 10 * time.Second, MaxConcurrentConnects: 4,
 		ConnectTimeout: 10 * time.Second,
 	}

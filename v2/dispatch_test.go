@@ -721,16 +721,70 @@ func TestHandlerQueue(t *testing.T) {
 		var calls atomic.Int32
 		f.raw(n, func(context.Context, *Socket, RawEvent) error { calls.Add(1); return nil })
 		p, s := f.connectPoller()
-		burst := make([]string, 64)
+		burst := make([]string, 1024)
 		for i := range burst {
 			burst[i] = `42["x"]`
 		}
-		for i := range 20 {
+		for i := range 5 {
 			require.Equal(t, http.StatusOK, p.post(burst...))
-			require.Eventually(t, func() bool { return calls.Load() == int32(64*(i+1)) }, waitFor, 100*time.Microsecond)
+			require.Eventually(t, func() bool { return calls.Load() == int32(len(burst)*(i+1)) }, waitFor, 100*time.Microsecond)
 			f.idle()
 		}
 		require.True(t, s.Connected())
+	})
+
+	// A client that emits 1000 events in a row keeps its connection with the default options.
+	// The first handler waits for all of them, so the speed of the handlers does not matter.
+	t.Run("burst with acknowledgements", func(t *testing.T) {
+		const events = 1000
+		serve := func(t *testing.T) (f *fixture, release func()) {
+			f, arrived := start(t, Options{}), make(chan struct{})
+			release = sync.OnceFunc(func() { close(arrived) })
+			t.Cleanup(release)
+			f.raw(f.namespace("/"), func(ctx context.Context, _ *Socket, e RawEvent) error {
+				<-arrived
+				return e.Ack.Respond(ctx, e.Args)
+			})
+			return f, release
+		}
+		sent := make([]string, events)
+		want := make([]string, events)
+		for i := range events {
+			sent[i], want[i] = fmt.Sprintf(`2%d["x",%d]`, i, i), fmt.Sprintf(`3%d[%d]`, i, i)
+		}
+		t.Run("websocket", func(t *testing.T) {
+			f, release := serve(t)
+			p := f.dial(nil)
+			s := f.connect(p, "/")
+			for _, text := range sent {
+				p.send(text)
+			}
+			f.waitingEvents(s, events-1)
+			release()
+			for i := range events {
+				require.Equal(t, want[i], p.next())
+			}
+			p.alive()
+		})
+		t.Run("one polling request", func(t *testing.T) {
+			f, release := serve(t)
+			p, s := f.connectPoller()
+			body := make([]string, events)
+			for i := range body {
+				body[i] = "4" + sent[i]
+			}
+			require.Equal(t, http.StatusOK, p.post(body...))
+			f.waitingEvents(s, events-1)
+			release()
+			var got []string
+			for len(got) < events {
+				got = append(got, p.poll()...)
+			}
+			for i := range got {
+				require.Equal(t, "4"+want[i], got[i])
+			}
+			require.True(t, s.Connected())
+		})
 	})
 
 	// The heartbeat, the acknowledgements and the packets of other namespaces are handled

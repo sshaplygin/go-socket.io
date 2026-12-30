@@ -669,4 +669,5 @@ func TestUpgradeNoopsBehindHeldWriters(t *testing.T) {
 			noops++
 		}
 	}
+	require.NoError(t, next.Close()) // the client leaves, which ends the upgrade
 }

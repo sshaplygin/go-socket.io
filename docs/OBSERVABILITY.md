@@ -250,6 +250,9 @@ has ended.
 | `Emit`, `MessageQueued`, `EmitStart`, `EmitEnd`, `BroadcastStart`, `BroadcastEnd` | the caller, or that on which an adapter delivers |
 | `WriteBufferFull` | the one whose packet did not fit |
 
+A log handler can still run on the reader: without `Options.Hooks`, middleware and `OnConnect` a
+CONNECT is answered there, with its records.
+
 A slow hook holds what a slow callback in its place would: `ConnectStart` and `ConnectEnd` a slot of
 `Options.MaxConcurrentConnects`, `EventStart` and `EventEnd` the handler queue of the socket. When the
 hooks of more than 64 refused CONNECTs of a session run, or those of more than 64 ended sockets, the

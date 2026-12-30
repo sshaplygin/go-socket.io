@@ -73,9 +73,10 @@
 // The handler of a Socket.IO server has the records of that layer too, also without a
 // lock and on the goroutine that has the record: that of a CONNECT, the one that runs
 // the handlers of a socket, the caller of an emit or a broadcast, the one on which an
-// adapter delivers, and the reader for a refused CONNECT, a dropped packet and a failure
-// that ends the session. On the reader it must return soon, or the client gets no answer
-// to its PONG in time and the session ends with a ping timeout.
+// adapter delivers, and the reader for a refused CONNECT, one for which the application has
+// neither hooks nor callbacks, a dropped packet and a failure that ends the session. On the
+// reader it must return soon: the server reads no PONG of the client meanwhile, and the
+// session can end with a ping timeout.
 //
 // WithAttrs and WithGroup of a handler are called without a lock too, for a new
 // session and, before it leaves its old transport, for an upgraded one. One that

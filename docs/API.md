@@ -77,7 +77,7 @@ from the declaration, and `make graph` checks the package graph.
 | `namespace.go` | `Namespace.OnError` | `(*Namespace) OnError(func(ctx, *Socket, error)) error`; one function per namespace |
 | `namespace.go` | `Namespace.OnRaw` | `(*Namespace) OnRaw(RawHandler) error` |
 | `namespace.go` | `Namespace.To` | `(*Namespace) To(...Room) BroadcastOperator` |
-| `namespace.go` | `Namespace.Hooks` | `(*Namespace) Hooks() *Hooks`; nil-safe, for adapters in other modules |
+| `namespace.go` | `Namespace.Hooks` | `(*Namespace) Hooks() *Hooks`; never nil and every field is set, for adapters in other modules |
 | `namespace.go` | `Namespace.LocalSockets` | `(*Namespace) LocalSockets() LocalSockets`; nil-safe, the adapter's seam to local sockets |
 | `namespace.go` | `Namespace.Logger` | `(*Namespace) Logger() *slog.Logger`; nil-safe |
 | `rooms.go` | `Namespace.RoomLen` | `(*Namespace) RoomLen(ctx, Room) (int, error)`; cluster-wide |
@@ -118,20 +118,21 @@ from the declaration, and `make graph` checks the package graph.
 | `adapter.go` | `RedactHandshake` | `RedactHandshake(json.RawMessage) (json.RawMessage, error)`; drops `auth` and the three headers (names compared without case), keeps every other member byte for byte; nil yields nil, a value that is not an object an error |
 | `adapter.go` | `BroadcastFlags` | `{Local bool}`; other flags are later additive fields, so literals use field names |
 | `adapter.go` | `RemoteSocket` | `{ID SocketID; Rooms []Room; Handshake, Data json.RawMessage}`; `Handshake` omits `auth` and three headers only (see *Frozen at G2*), `Data` is nil or valid JSON |
-| `options.go` | `Options` | `{Logger *slog.Logger; Engine engineio.Options; Hooks *Hooks; Adapter AdapterFactory; AckTimeout time.Duration; OutboundQueueGroups, OutboundQueueBytes, HandlerQueueEvents, HandlerQueueBytes, MaxPendingAcks, MaxAttachments, MaxEventBytes, MaxConcurrentConnects int; AttachmentTimeout, ConnectTimeout time.Duration}`; defaults and units in the godoc |
+| `options.go` | `Options` | `{Logger *slog.Logger; Engine engineio.Options; Hooks *Hooks; Adapter AdapterFactory; AckTimeout time.Duration; OutboundQueueGroups, OutboundQueueBytes, HandlerQueueEvents, HandlerQueueBytes, MaxPendingAcks, MaxAttachments, MaxEventBytes, MaxConcurrentConnects int; AttachmentTimeout, ConnectTimeout time.Duration; PreviewExclude []string}`; defaults and units in the godoc; `PreviewExclude` in [OBSERVABILITY.md](OBSERVABILITY.md#previews-of-a-socketio-server) (2.4S) |
 | `options.go` | `Options.Normalize` | `(Options) Normalize() (Options, error)` |
-| `options.go` | `Hooks` | 16 fields, signatures below |
-| `options.go` | `ChainHooks` | `ChainHooks(...*Hooks) *Hooks`; the skeleton returns nil |
-| `options.go` | `LoggingHooks` | `LoggingHooks(*slog.Logger) *Hooks`; the skeleton returns nil |
+| `options.go` | `Hooks` | 16 fields, signatures below; behaviour in [OBSERVABILITY.md](OBSERVABILITY.md) (2.4S) |
+| `hooks.go` | `ChainHooks` | `ChainHooks(...*Hooks) *Hooks`; nil when no hook is set (2.4S) |
+| `hooks.go` | `LoggingHooks` | `LoggingHooks(*slog.Logger) *Hooks`; every field is set (2.4S) |
 | `options.go` | `SocketInfo` | `{SID, SocketID, Namespace string}` |
 | `options.go` | `EventInfo` | `{Socket SocketInfo; Event string; AckID uint64; NeedAck, HandlerFound bool}` |
 | `options.go` | `EventResult` | `{Result string; Err error; AckQueued bool; Duration time.Duration}` |
 | `options.go` | `EmitInfo` | `{Socket SocketInfo; Event string; AckID uint64}` |
 | `options.go` | `BroadcastInfo` | `{Namespace, Event string; Rooms, Except []Room; Local bool}` |
 | `options.go` | `AdapterMessage` | `{Namespace, Kind string; Bytes int}` |
-| `options.go` | result values | `EventResultOK`, `EventResultError`, `EventResultNoHandler`, `EventResultDecodeError`, `EventResultClosed`; `ConnectResultOK`, `ConnectResultError`, `ConnectResultUnknownNamespace`; `AckResultOK`, `AckResultTimeout`, `AckResultClosed`, `AckResultCanceled`, `AckResultError`; `AdapterMessageBroadcast`, `AdapterMessageRequest`, `AdapterMessageResponse` |
+| `options.go` | result values | `EventResultOK`, `EventResultError`, `EventResultNoHandler`, `EventResultDecodeError`, `EventResultClosed`; `ConnectResultOK`, `ConnectResultError`, `ConnectResultUnknownNamespace`; `AckResultOK`, `AckResultTimeout`, `AckResultClosed`, `AckResultCanceled`, `AckResultError`; `AdapterMessageBroadcast`, `AdapterMessageRequest`, `AdapterMessageResponse`; `AdapterResultOK`, `AdapterResultError` (2.4S) |
+| `options.go` | disconnect reasons | `DisconnectReasonTransportClose`, `DisconnectReasonTransportError`, `DisconnectReasonPingTimeout`, `DisconnectReasonParseError`, `DisconnectReasonShutdown`, `DisconnectReasonClientDisconnect`, `DisconnectReasonServerDisconnect`, `DisconnectReasonConnectTimeout`, `DisconnectReasonWriteBufferFull`, `DisconnectReasonHandlerQueueFull` (2.4S) |
 | `errors.go` | `ErrNotImplemented` | returned by every skeleton operation that needs the runtime |
-| `errors.go` | runtime errors | `ErrNamespaceClosed`, `ErrAckTimeout`, `ErrWriteBufferFull`, `ErrSocketClosed`, `ErrTooManyPendingAcks`, `ErrMessageTooLarge`, `ErrTooManyAttachments`, `ErrAckIDExhausted`; match with `errors.Is` |
+| `errors.go` | runtime errors | `ErrNamespaceClosed`, `ErrAckTimeout`, `ErrWriteBufferFull`, `ErrSocketClosed`, `ErrTooManyPendingAcks`, `ErrMessageTooLarge`, `ErrTooManyAttachments`, `ErrAckIDExhausted`, `ErrUnknownNamespace` (2.4S; for `Hooks.ConnectEnd` only); match with `errors.Is` |
 | `errors.go` | `AckError` | `{Code, Message string}`; the pointer is an error, match with `errors.As` |
 | `errors.go` | `AckError.Error` | `(*AckError) Error() string` |
 | `errors.go` | `ConnectError` | `{Message string; Data json.RawMessage}`; the pointer is an error, match with `errors.As` |
@@ -293,13 +294,11 @@ defined by the stage named; all are additions to the frozen declarations.
 
 | Item | Defined by |
 | --- | --- |
-| The Socket.IO supplier of `engineio.PayloadRedactor` and `socketio.Options.PreviewExclude` | 2.4S |
 | Binding a codec to an event descriptor; constructors without handler reflection | 2.3S |
 | Lifecycle context of `Namespace` | 2.3S |
 | Delivery of a received `ServerSideEmit` to application handlers, and acknowledgements of server-side emits | 4b, additively, with 2.3S for the namespace side |
 | Further broadcast flags: volatile, compress, timeout | a later stage, additive |
-| Disconnect reasons (values in ROADMAP 2.3, *Disconnect reasons*) and adapter results as constants | 2.4S ([OBSERVABILITY.md](OBSERVABILITY.md)) |
-| Behaviour of the root `ChainHooks` and `LoggingHooks`, and every hook fire point of the root | 2.4S |
+| Every hook fire point of the root | 2.4S ([OBSERVABILITY.md](OBSERVABILITY.md)) |
 | The in-memory adapter and the runtime behind every declaration | 2.2, 2.1 to 2.4 |
 | `client/`, with the v1 names of ROADMAP 2.3 *v1 continuity*: `New`, the v1 `With*` options except `WithPerMessageDeflate`, with `WithAuth` and the reconnection options, `Client.Connect`, `Client.Close`, `Client.OnConnect`, `Client.OnDisconnect`, `Client.OnError` and the reconnect callbacks; `*Client` implements `ClientRegistration` | 2.3C |
 | The root additions of the Admin UI: `Server.Observe`, `Server.Snapshot`, `Server.Namespaces`, `Socket.Snapshot`, `Socket.Flush`, `BroadcastOperator.SendPacket`, `Namespace.Commands`, `SocketCommander`, `LocalCommander` and their types, and `MemoryAdapter`; `docs/ADMIN_UI.md`, written by 5L-A, owns their contract | 5L-B (B1, B2; `MemoryAdapter` B3) |

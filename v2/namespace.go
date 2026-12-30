@@ -322,11 +322,22 @@ func (b BroadcastOperator) Local() BroadcastOperator {
 	return b
 }
 
-// Hooks returns the observer hooks of the server that owns the namespace, for
-// adapters in other modules. It returns nil for every Namespace, also one that a server
-// with Options.Hooks created, until the server fires hooks (roadmap 2.4S); it will then
-// return a nil-safe wrapper.
-func (*Namespace) Hooks() *Hooks { return nil }
+// Hooks returns the observer hooks of the server that owns the namespace, for adapters in other
+// modules: those of Options.Hooks and the ones that write the records of the server. The result
+// is never nil and has every field set, so an adapter calls them without a test; those of a nil
+// or zero Namespace do nothing. It is shared: the caller must not modify it.
+//
+// An adapter with a broker calls AdapterPublishStart and AdapterPublishEnd around each message
+// that it publishes and AdapterReceiveStart and AdapterReceiveEnd around each that it receives,
+// its decoding and local delivery included. The End hook gets the context that the Start hook
+// returned, the error and the time between the two calls. The adapter holds no lock during
+// these calls. The other hooks are called by the server.
+func (n *Namespace) Hooks() *Hooks {
+	if n == nil || n.srv == nil {
+		return silentHooks()
+	}
+	return n.srv.hooks
+}
 
 // LocalSockets returns the seam an adapter uses to reach the sockets of this server,
 // for adapters in other modules. It is never nil for a namespace that Server.Namespace

@@ -20,7 +20,6 @@ import (
 	"fmt"
 	"log/slog"
 	"net/http"
-	"strings"
 	"sync"
 	"time"
 
@@ -41,6 +40,7 @@ type Server struct {
 	limits parser.Limits
 	carry  int // the largest message that the engine writes, with its type byte
 	log    *slog.Logger
+	hooks  *Hooks // every field is set
 	engine *engineio.Server
 
 	ctx    context.Context // of adapter factories; cancelled when shutdown begins
@@ -84,6 +84,11 @@ func NewServer(opts Options) (*Server, error) {
 	}
 	engine := o.Engine
 	engine.Logger = o.Logger
+	if engine.PayloadPreviewBytes > 0 {
+		p := newPreviews(o.PreviewExclude, engine.PayloadRedactor)
+		engine.PayloadRedactor = p.redact
+		engine.Hooks = engineio.ChainHooks(engine.Hooks, p.hooks())
+	}
 	s := &Server{
 		opts: o,
 		limits: parser.Limits{
@@ -97,6 +102,7 @@ func NewServer(opts Options) (*Server, error) {
 		idle:       make(chan struct{}),
 		finished:   make(chan struct{}),
 	}
+	s.hooks = ChainHooks(o.Hooks, LoggingHooks(s.log))
 	s.ctx, s.cancel = context.WithCancel(context.Background())
 	go s.accept()
 	return s, nil
@@ -208,9 +214,7 @@ func (s *Server) Namespace(ctx context.Context, name string) (*Namespace, error)
 	if s == nil || s.namespaces == nil {
 		return nil, ErrNamespaceClosed
 	}
-	if !strings.HasPrefix(name, "/") {
-		name = "/" + name
-	}
+	name = namespaceName(name)
 	ended := ctx.Err()
 	c := s.creation(name, ended == nil)
 	if c == nil {

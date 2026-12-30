@@ -89,7 +89,8 @@
 // close, upgrade, namespace connect, disconnect) are DEBUG. LevelTrace is for the
 // handshake, packet and ping/pong lines, guarded by Enabled so that disabled trace
 // logging does not allocate. The boundary, rejection and trace records of an Engine.IO
-// server come from engineio.LoggingHooks; docs/OBSERVABILITY.md of the repository lists
+// server come from engineio.LoggingHooks, the namespace, event and adapter records from
+// socketio.LoggingHooks; docs/OBSERVABILITY.md of the repository lists
 // them with their levels and keys. Records an application logs through the deprecated
 // Error and Info are its own.
 //
@@ -117,6 +118,9 @@
 //   - value: an invalid setting, such as SOCKETIO_LOG_LEVEL
 //   - result, from, to, dir, pkt_type, frame, bytes, payload, rtt: of the handshake,
 //     upgrade, packet and pong records; see docs/OBSERVABILITY.md
+//   - handler_found, recipients, published, rooms, except, local, kind, with result, dir, bytes
+//     and rtt: of the event, acknowledgement, broadcast and adapter records of Socket.IO; see
+//     the same file
 //
 // In every record logged through Log or a Wrap logger, a string value, or the
 // text of an error value, longer than 1024 bytes is cut at a UTF-8 boundary to
@@ -128,8 +132,9 @@
 //
 // The library logs no header, cookie or query of a request, and of a packet payload only
 // what the PayloadRedactor of engineio.Options returns, when the application has set one
-// and a preview size. Otherwise only err can quote a part of one, as described below. The
-// user information, query and fragment of a URL are left out of err in the records of a
+// and a preview size. A Socket.IO server has a redactor of its own and needs the size only
+// (socketio.Options.PreviewExclude). Otherwise only err can quote a part of one, as described
+// below. The user information, query and fragment of a URL are left out of err in the records of a
 // client, and so is all detail about a URL that does not parse, whether it was given to
 // Dial or came with a redirect. An err over 8 KiB is cut before that.
 //

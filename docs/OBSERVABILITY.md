@@ -6,8 +6,9 @@ The [`logger` package documentation](../v2/logger/logger.go) owns the level cont
 (`SOCKETIO_LOG_LEVEL`), the goroutines of a log handler and the rules on what a record can hold.
 Signatures are in [API.md](API.md).
 
-The server calls the Engine.IO hooks only. Those of Socket.IO, for which the
-[OpenTelemetry](#opentelemetry) module is ready, come with roadmap stage 2.4S
+The server calls the Engine.IO hooks. Those of Socket.IO have their contract below, their records
+and the [OpenTelemetry](#opentelemetry) module, and adapters of other modules get them, but the
+server itself calls none of them before the second part of roadmap stage 2.4S
 ([ROADMAP.md](ROADMAP.md#24-observability)).
 
 ## Engine.IO hooks
@@ -184,6 +185,114 @@ The reason of `RequestRejected`, one of the `Reject...` constants, is the `reaso
 | `too large` | a POST over `MaxPayload` | DEBUG |
 | `post` | a POST whose body cannot be read or decoded, that overlaps another one, or whose session ends | DEBUG |
 
+## Socket.IO hooks
+
+`socketio.Options.Hooks` are the hooks of the layer above: namespaces, events, acknowledgements,
+broadcasts and the messages of an adapter. A Start hook has exactly one End hook, and the others
+have none.
+
+| Hook | Called | Context |
+| --- | --- | --- |
+| `ConnectStart` | for a CONNECT whose middleware starts or which is refused; not for one that ends while it waits, nor for one that arrives while the session drains | of the session |
+| `ConnectEnd` | when that CONNECT has ended; a nil error means that its CONNECT ack was queued, and only then the socket counts as connected | that `ConnectStart` returned |
+| `Disconnect` | once for each `ConnectEnd` without an error, with the reason and the time since the ack, after the last `EventEnd` of the socket and before `Namespace.OnDisconnect` | of the socket, not cancelled |
+| `EventStart` | for each event that the socket has queued, when it is its turn, also when it has no handler, does not decode or is discarded because the socket has ended | of the socket |
+| `EventEnd` | after the handler has returned and its acknowledgement was queued, or in place of the handler | that `EventStart` returned |
+| `Emit` | for each `Event.Emit` to a socket, before the event is queued: an attempt, not a delivery | of the caller |
+| `MessageQueued` | for each event that was queued for a socket of this server, whether by `Emit`, `EmitWithAck`, a broadcast or an adapter | of the caller |
+| `EmitStart` | for each `AckEvent.EmitWithAck` to a socket, before the event is queued | of the caller |
+| `EmitEnd` | with the acknowledgement, or with the error that ended the wait or kept the event from the queue, and the time since `EmitStart` | that `EmitStart` returned |
+| `BroadcastStart` | for each `Event.EmitTo`, before the adapter gets it | of the caller |
+| `BroadcastEnd` | with the number of local sockets that the event was queued for and whether a broker accepted it; also when there is an error | that `BroadcastStart` returned |
+| `WriteBufferFull` | once for a session whose outbound queue overflowed, which closes it, with the socket whose packet did not fit | of the session |
+| `AdapterPublishStart` | before an adapter gives a message to its broker | of the operation, that of `BroadcastStart` for a broadcast |
+| `AdapterPublishEnd` | when the broker has accepted or refused it | that `AdapterPublishStart` returned |
+| `AdapterReceiveStart` | before an adapter decodes a message of its broker | of the adapter |
+| `AdapterReceiveEnd` | when the message was decoded and delivered to the local sockets, or has failed | that `AdapterReceiveStart` returned |
+
+`MessageQueued` is the only source for counting the events that a server sends: the hooks of a
+broadcast add nothing to it. No count of a hook means that a client has received something.
+
+**Adapters.** The in-memory adapter has no broker and calls no hook. An adapter of another module
+calls the four `Adapter` hooks through `Namespace.Hooks`, whose fields are all set and which
+include the records of the server.
+
+**Goroutines.** The hooks run under no lock of the server. Those of an event run on the goroutine
+that runs the handlers of its socket, one event after another; those of an emit or a broadcast on
+that of the caller.
+
+**What a hook may do.** It can call the server and its sockets, for example `Socket.Rooms`,
+`Socket.Disconnect` or `Event.Emit`, which calls the hooks again. `Event.Emit` only queues, so it is
+no write to a session in the sense of [the Engine.IO hooks](#engineio-hooks) and permitted there
+too. A hook must return soon: the events of its socket, or its caller, wait for it. It must not wait
+for a packet of the client, and must not panic: the server recovers no panic.
+
+**Context.** A Start hook must not return nil. The handler of an event gets the values of the
+context that `EventStart` returned, without its deadline or cancellation: the `ctx` of a handler
+ends with its socket and not before.
+
+**Metadata.** What a hook gets is borrowed for the call: copy what you keep, the room lists above
+all. A client chooses the names of the events that it sends and of the namespace of a CONNECT, and
+such a name can be as long as `Options.MaxEventBytes` permits. An error can quote the payload of a
+client; the records leave it out.
+
+**Cardinality.** `SID`, `SocketID` and `AckID` have no place in the attributes of a metric. Neither
+has the name of an event for which `HandlerFound` is false, nor the namespace of a `ConnectEnd`
+whose error matches `ErrUnknownNamespace`: a client has chosen them. The results, the reasons and
+the kinds below have few values.
+
+**Order.** `ChainHooks` runs the Start hooks from left to right and all others from right to left,
+as that of Engine.IO, and the server chains `LoggingHooks` of its logger behind `Options.Hooks`
+itself.
+
+A hook is no error handler: the failure of an event that `EventEnd` gets still goes to
+`Namespace.OnError` or, without that, to the log at WARN.
+
+### Results
+
+`EventResult.Result` is one of the `EventResult...` constants.
+
+| Result | When |
+| --- | --- |
+| `ok` | the handler or `OnRaw` returned nil |
+| `error` | it returned an error or ended its goroutine, or its result cannot be sent |
+| `no_handler` | no handler is registered for the name and there is no `OnRaw` |
+| `decode_error` | the payload does not decode into the type of the event |
+| `closed` | the socket ended before the event started |
+
+`EventResult.AckQueued` tells whether the client was answered. An event that `OnRaw` handles has
+`HandlerFound` false and the result of `OnRaw`.
+
+A CONNECT has the error nil, `ConnectResultOK`; `ErrUnknownNamespace`,
+`ConnectResultUnknownNamespace` (`unknown_namespace`), for a namespace that the application has not
+created; or another one, `ConnectResultError`. An `EmitWithAck` has these results, the
+`AckResult...` constants:
+
+| Result | Error of `EmitEnd` |
+| --- | --- |
+| `ok` | nil |
+| `timeout` | matches `ErrAckTimeout` or `context.DeadlineExceeded` |
+| `closed` | matches `ErrSocketClosed` |
+| `canceled` | matches `context.Canceled` |
+| `error` | any other: the client answered with a failure, or the event was not queued |
+
+When the context of the caller is that of the socket, the end of the socket gives `closed` or
+`canceled`.
+
+`AdapterMessage.Kind` is `broadcast`, `request` or `response`, the `AdapterMessage...` constants. A
+message to or from a broker has the result `ok` or `error`, the `AdapterResult...` constants.
+
+### Disconnect reasons
+
+`Disconnect` and `Namespace.OnDisconnect` get one of the `DisconnectReason...` constants:
+`transport close`, `transport error`, `ping timeout`, `parse error`, `server shutting down`,
+`client namespace disconnect`, `server namespace disconnect`, `connect timeout`,
+`write buffer full` or `handler queue full`. The first five are also reasons of Engine.IO. The table
+in [ROADMAP](ROADMAP.md#23-socketio-v5-and-the-generic-api), *Disconnect reasons*, has their causes. A
+socket whose `Disconnect` is called never has `connect timeout`: it had no CONNECT ack.
+`forced close`, or a reason of the application, comes only from code that closes the
+`engineio.Conn` of a session itself.
+
 ## Previews of payloads
 
 `PacketInfo.Bytes` is always the size of the payload, without the packet type and before base64.
@@ -204,6 +313,27 @@ every packet, in the order of the packets of that session and direction and one 
 can keep state by session and direction. It must not modify the payload or keep it. After a panic
 the hooks and the record do not get the packet.
 
+### Previews of a Socket.IO server
+
+A server of package `socketio` has a redactor of its own, so `Options.Engine.PayloadPreviewBytes`
+above 0 is enough to turn previews on. It shows the payload of every packet, the arguments of the
+events included, except:
+
+- the CONNECT of a client that has more than the name of its namespace: the rest is its
+  credentials;
+- in both directions, every packet of a namespace in `Options.PreviewExclude`;
+- an envelope whose namespace cannot be told because its header is malformed;
+- an attachment whose envelope is not shown. It is a packet of its own without a namespace and goes
+  with the last envelope of its session and direction.
+
+`Options.Normalize` and `NewServer` refuse a name in `PreviewExclude` that no namespace can have;
+`admin` and `/admin` are the same name. An `Options.Engine.PayloadRedactor` of the application gets
+every packet, also those above, and what it returns for them is dropped. It can therefore show less
+than the server would, and not more. The list has no effect on the names of events, which the
+Socket.IO hooks and records have.
+
+The redactor keeps one bit for each direction of an open session and frees it with `SessionClose`.
+
 ## Records
 
 `LoggingHooks` writes these records; every server has them for its logger. All have the context of
@@ -221,6 +351,21 @@ the hook, so that a handler can add the trace of the application. A failed opera
 | `engineio: packet` | TRACE | `sid`, `dir`, `pkt_type`, `frame`, `bytes`, `payload` |
 | `engineio: ping` | TRACE | `sid` |
 | `engineio: pong` | TRACE | `sid`, `rtt` |
+| `socketio: namespace connect start` | TRACE | `sid`, `nsp` |
+| `socketio: namespace connect` | DEBUG | `sid`, `nsp`, `duration`, `err` |
+| `socketio: disconnect` | DEBUG | `sid`, `nsp`, `reason`, `duration` |
+| `socketio: event start` | TRACE | `sid`, `nsp`, `event`, `ack_id`, `handler_found` |
+| `socketio: event` | TRACE | `sid`, `nsp`, `event`, `ack_id`, `handler_found`, `result`, `duration`, `err` |
+| `socketio: emit` | TRACE | `sid`, `nsp`, `event`, `ack_id` |
+| `socketio: message queued` | TRACE | `sid`, `nsp`, `event` |
+| `socketio: ack` | TRACE | `sid`, `nsp`, `event`, `ack_id`, `dir`, `rtt`, `err` |
+| `socketio: broadcast start` | TRACE | `nsp`, `event`, `rooms`, `except`, `local` |
+| `socketio: broadcast` | TRACE | `nsp`, `event`, `rooms`, `except`, `local`, `recipients`, `published`, `err` |
+| `socketio: unhandled error` | WARN | `sid`, `nsp`, `err` |
+| `socketio: adapter publish start` | TRACE | `nsp`, `kind`, `bytes` |
+| `socketio: adapter publish end` | TRACE | `nsp`, `kind`, `bytes`, `duration`, `err` |
+| `socketio: adapter receive start` | TRACE | `nsp`, `kind`, `bytes` |
+| `socketio: adapter receive end` | TRACE | `nsp`, `kind`, `bytes`, `duration`, `err` |
 
 `transport` in `handshake start` and `request rejected` is the name in the request. `dir` is `in` or
 `out`, seen from the server, `frame` is `text` or `binary`, and `payload` is the preview, present
@@ -229,6 +374,20 @@ hook has, such as a connection that does not close. They are at DEBUG, except
 `engineio: close reader failed` of a client, at WARN when its `Dial` cannot close the reader of the
 `OPEN` packet. On the server they have the context of the request, session or upgrade. A record of
 a client has `context.Background()`.
+
+`LoggingHooks` of Socket.IO writes `emit` for `Emit` and `EmitStart`, and only the second has an
+`ack_id`; `ack` with `dir` `in` for `EmitEnd`, also when no acknowledgement came, which `err` then
+tells, and with `dir` `out` for an `EventEnd` with `AckQueued`; and `unhandled error` for
+`WriteBufferFull`. An event has `ack_id` when the client asked for an acknowledgement. `rooms` and
+`except` are names separated by commas, present when there are any. A name of a namespace or an
+event is cut to 256 bytes, and an `err` that comes from a payload has its position and Go type and
+no value of it. `namespace connect` has in `err` why a client was rejected, also when a middleware
+or `OnConnect` did it.
+
+The server writes these without a hook: `socketio: unhandled error` at WARN for the other failures
+that no caller gets, `socketio: handler error` at WARN for the error of an event handler, both at
+DEBUG when `Namespace.OnError` gets the error, `socketio: packet dropped` and
+`socketio: session close failed` at DEBUG.
 
 ## OpenTelemetry
 

@@ -41,6 +41,11 @@ var (
 	// ErrAckIDExhausted rejects new ack requests to the sockets of a namespace once its
 	// IDs reached the JavaScript safe integer maximum (2^53-1).
 	ErrAckIDExhausted = errors.New("socketio: ack ID space exhausted")
+
+	// ErrUnknownNamespace ends a CONNECT to a namespace that the application has not created.
+	// The server returns it from no method: Hooks.ConnectEnd gets it. Its text is the message
+	// that the client reads, that of Node.
+	ErrUnknownNamespace = errors.New("Invalid namespace") //nolint:staticcheck // the wire text of Node
 )
 
 // AckError is a failure that an error-first acknowledgement carries, [{"code": Code, "message":

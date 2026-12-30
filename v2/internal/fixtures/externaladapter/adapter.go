@@ -6,6 +6,7 @@ package externaladapter
 import (
 	"context"
 	"encoding/json"
+	"time"
 
 	sio "github.com/sshaplygin/go-socket.io/v2"
 	"github.com/sshaplygin/go-socket.io/v2/parser"
@@ -20,7 +21,6 @@ var _ sio.AdapterFactory = New
 func New(ctx context.Context, n *sio.Namespace) (sio.Adapter, error) {
 	_ = ctx
 	// Prove external modules can reach namespace metadata without a reverse import.
-	_ = n.Hooks()
 	_ = n.Logger()
 	// ...and the local sockets they deliver a received broadcast to.
 	_ = n.LocalSockets()
@@ -44,6 +44,15 @@ func (*Adapter) FetchSockets(context.Context, sio.BroadcastOptions) ([]sio.Remot
 }
 func (*Adapter) ServerSideEmit(context.Context, string, ...any) error { return sio.ErrNotImplemented }
 func (*Adapter) Close() error                                         { return sio.ErrNotImplemented }
+
+// Publish sends one message to a broker, as an adapter of another module reports it.
+func Publish(ctx context.Context, n *sio.Namespace, kind string, message []byte, send func(context.Context, []byte) error) error {
+	h, m, start := n.Hooks(), sio.AdapterMessage{Namespace: n.Name(), Kind: kind, Bytes: len(message)}, time.Now()
+	ctx = h.AdapterPublishStart(ctx, m)
+	err := send(ctx, message)
+	h.AdapterPublishEnd(ctx, m, err, time.Since(start))
+	return err
+}
 
 // Local is a test double of the namespace side of the seam, as the conformance suite
 // of the memory adapter uses it before the runtime exists.

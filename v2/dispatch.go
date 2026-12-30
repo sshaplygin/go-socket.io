@@ -277,11 +277,7 @@ func (s *Socket) logFailure(c *call) {
 	if s.calls.onError != nil {
 		level = slog.LevelDebug
 	}
-	var text any = o.err
-	var private *payloadError // also in the error of a handler that returns that of its EmitWithAck
-	if errors.As(o.err, &private) {
-		text = private.logged()
-	}
+	text := loggedError(o.err)
 	args := []any{"sid", s.ses.conn.ID(), "nsp", clip(s.nsp.name, loggedName)}
 	message := "socketio: unhandled error"
 	if o.failure == handlerFailed {

@@ -66,7 +66,7 @@ func (ses *session) connect(p parser.Packet) error {
 		return nil
 	}
 	if n == nil {
-		ses.refuse(p.Namespace, errInvalidNamespace)
+		ses.refuse(p.Namespace, ErrUnknownNamespace)
 		return nil
 	}
 	w := &waitingConnect{nsp: n, auth: p.Data}

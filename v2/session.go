@@ -18,15 +18,15 @@ import (
 // The reasons for which this layer ends a socket (docs/ROADMAP.md, 2.3 Disconnect
 // reasons). The sockets of a session that Engine.IO ended get its engineio.CloseReason.
 const (
-	reasonTransportClose   = string(engineio.CloseTransportClose)
-	reasonTransportError   = string(engineio.CloseTransportError)
-	reasonParseError       = string(engineio.CloseParseError)
-	reasonShutdown         = string(engineio.CloseServerShuttingDown)
-	reasonWriteBufferFull  = "write buffer full"
-	reasonHandlerQueueFull = "handler queue full"
-	reasonConnectTimeout   = "connect timeout"
-	reasonServerDisconnect = "server namespace disconnect"
-	reasonClientDisconnect = "client namespace disconnect"
+	reasonTransportClose   = DisconnectReasonTransportClose
+	reasonTransportError   = DisconnectReasonTransportError
+	reasonParseError       = DisconnectReasonParseError
+	reasonShutdown         = DisconnectReasonShutdown
+	reasonWriteBufferFull  = DisconnectReasonWriteBufferFull
+	reasonHandlerQueueFull = DisconnectReasonHandlerQueueFull
+	reasonConnectTimeout   = DisconnectReasonConnectTimeout
+	reasonServerDisconnect = DisconnectReasonServerDisconnect
+	reasonClientDisconnect = DisconnectReasonClientDisconnect
 )
 
 // Violations of the state of a namespace (docs/ROADMAP.md, 2.3 Packets by state).
@@ -36,9 +36,6 @@ var (
 	errNotConnected  = errors.New("socketio: DISCONNECT for a namespace that is not connected")
 	errConnectError  = errors.New("socketio: CONNECT_ERROR from a client")
 )
-
-// errInvalidNamespace answers a CONNECT to an unknown namespace with the text of Node.
-var errInvalidNamespace = errors.New("Invalid namespace") //nolint:staticcheck // the wire text of Node
 
 // loggedName bounds the bytes of a namespace name that the peer chose in a log record.
 const loggedName = 256

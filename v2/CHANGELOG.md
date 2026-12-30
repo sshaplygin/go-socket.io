@@ -10,6 +10,16 @@ are recorded in Git commits and PRs; see the [contribution policy](../CONTRIBUTI
 
 ### Added
 
+- The observer side of the Socket.IO layer (roadmap 2.4, first part of stage 2.4S). `ChainHooks`
+  combines hooks, `LoggingHooks` writes the records of `docs/OBSERVABILITY.md`, and
+  `Namespace.Hooks` returns the hooks of the server with every field set, for the adapters of other
+  modules. The server itself does not call the hooks yet.
+- Payload previews of a Socket.IO server need only `Options.Engine.PayloadPreviewBytes`. The
+  credentials of a CONNECT are never shown, and `Options.PreviewExclude` names namespaces whose
+  packets have no preview in either direction, attachments included.
+- The constants `DisconnectReason...` for the reasons of `Namespace.OnDisconnect`,
+  `AdapterResultOK` and `AdapterResultError`, and `ErrUnknownNamespace`, the error of a CONNECT to a
+  namespace that the application has not created.
 - The state of a socket (roadmap 2.3, stage S3). `Socket.Handshake` returns a copy of the
   request that opened the connection, which an upgrade does not change, and the `auth` payload;
   `RemoteHeader` and `URL` return its header and URL, `RemoteAddr` and `LocalAddr` the addresses

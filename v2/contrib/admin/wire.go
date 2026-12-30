@@ -60,7 +60,7 @@ func (r redactor) socketData(namespace string, data json.RawMessage) json.RawMes
 	if r.data != nil {
 		data = r.data(namespace, data)
 	}
-	if !r.nests(3, data) { // of all_sockets: ["all_sockets", [{"data": …}]]
+	if !r.nests(3, parser.Arguments{Values: []json.RawMessage{data}}) { // of all_sockets: ["all_sockets", [{"data": …}]]
 		return emptyObject
 	}
 	return data
@@ -206,9 +206,7 @@ func (r redactor) eventArguments(namespace string, c eventCopy) (json.RawMessage
 	if err != nil || size > r.maxPayload {
 		return omittedArguments(first, size), nil
 	}
-	limits := r.limits
-	limits.MaxDepth -= 2 // ["event_sent", nsp, id, [name, …], time]
-	if args.Validate(limits) != nil {
+	if !r.nests(2, args) { // ["event_sent", nsp, id, [name, …], time]
 		return omittedArguments(first, size), nil
 	}
 	args, err = args.Slice(0, len(args.Values)) // drops and renumbers attachments

@@ -418,6 +418,66 @@ func TestLargeRecord(t *testing.T) {
 	})
 }
 
+// TestInvalidText has text that is no UTF-8 in the data and the arguments that an application gives,
+// which encoding/json takes and no packet can hold. It costs only the value that has it.
+func TestInvalidText(t *testing.T) {
+	const invalid = "\"\xff\""
+	hide := func(string, json.RawMessage) json.RawMessage { return json.RawMessage(invalid) }
+	for name, c := range map[string]struct {
+		redact func(string, json.RawMessage) json.RawMessage
+		data   string
+	}{
+		"SetData":    {nil, invalid},
+		"RedactData": {hide, `{"a":1}`},
+	} {
+		t.Run(name, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				srv, _, _ := start(t, socketio.Options{}, Options{
+					DisableAuth: true, Mode: ModeDevelopment, RedactData: c.redact,
+					RedactArguments: func(_, _ string, args parser.Arguments) parser.Arguments {
+						args.Values[0] = json.RawMessage(invalid)
+						return args
+					},
+				})
+				n := serve(t, srv)
+				connect := application(t, srv, n, "/")
+				root, err := srv.Namespace(bg, "/")
+				if err != nil {
+					t.Fatal(err)
+				}
+				if err := root.Use(func(_ context.Context, s *socketio.Socket, _ json.RawMessage) error {
+					socketio.SetData(s, json.RawMessage(c.data))
+					return nil
+				}); err != nil {
+					t.Fatal(err)
+				}
+				early := connect()
+				u := n.admin(t)
+				equal(t, u.events(), []string{"CONNECT", "config", "all_sockets 2", "server_stats"})
+				late := connect()
+				equal(t, u.events(), []string{"+" + string(late.socket.ID())})
+				for _, m := range []*member{early, late} {
+					if data := u.sockets[string(m.socket.ID())].Data; data == nil || len(data) != 0 {
+						t.Errorf("data %v, want an empty object", data)
+					}
+				}
+				before := len(u.app.messages())
+				socketio.SetData(early.socket, json.RawMessage(c.data))
+				if got := u.app.messages()[before:]; len(got) != 1 || !strings.HasSuffix(got[0], `"nsp":"/","data":{}}]`) {
+					t.Errorf("after SetData the UI got %v", got)
+				}
+				early.app.send(`2["note","text"]`)
+				equal(t, u.events(), []string{`event_received ["note","[omitted: 9 bytes]"]`})
+				time.Sleep(statsInterval) // the numbers of the view come with the statistics
+				u.update()
+				if u.view != (adminView{stateComplete, 3, 3, 0}) {
+					t.Errorf("view %+v", u.view)
+				}
+			})
+		})
+	}
+}
+
 // TestFullMessage has sockets whose records fit in a message, but not all in one.
 func TestFullMessage(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {

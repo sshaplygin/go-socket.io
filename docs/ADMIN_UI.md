@@ -424,8 +424,8 @@ and `proxy-authorization` (`socketio.RedactHandshake`). On top of that:
   return what is sent. They are nil by default: development mode sends both as they are. They
   own what they receive. They are not called for a socket without data nor for arguments that are
   omitted for their size.
-- Data that is not valid JSON after `RedactData`, or that `all_sockets` cannot hold, because it is
-  nested too deep or has an object in the form of an attachment placeholder, is sent as `{}`: one
+- Data that is not valid JSON in UTF-8 after `RedactData`, or that `all_sockets` cannot hold, because
+  it is nested too deep or has an object in the form of an attachment placeholder, is sent as `{}`: one
   socket does not spoil the list of all. Arguments that are not valid after `RedactArguments`
   are omitted ([Buffering and overflow](#buffering-and-overflow)).
 - `handshake.address` is computed after redaction, so a proxy header in `RedactNames` gives the

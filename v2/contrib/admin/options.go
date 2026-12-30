@@ -56,7 +56,7 @@ type Options struct {
 	// RedactData and RedactArguments return what an admin client gets of the data of a socket and
 	// of the arguments of an event; event is its name, which args do not have. nil sends both as
 	// they are. They are called for each client on a goroutine of the module, several at the same
-	// time, and own what they get. Data that is no valid JSON is sent as {}. Arguments that are
+	// time, and own what they get. Data that is no valid JSON in UTF-8 is sent as {}. Arguments that are
 	// none, that are larger than MaxPayloadBytes or that refer to a missing attachment are omitted.
 	// As for a handler of the server, a panic in them ends the process. They must not end their
 	// goroutine with runtime.Goexit, which disconnects the admin client, nor call Admin.Close.

@@ -173,8 +173,9 @@ func (s *Socket) farewell() *group {
 // Disconnect ends the socket: it queues a DISCONNECT behind the packets already sent and
 // leaves the Engine.IO session and its other sockets open. The client does not reconnect to
 // the namespace by itself. Before Disconnect returns, the context of the socket is cancelled
-// and the socket has left its rooms. No event of the socket starts after Disconnect returned;
-// those that wait are discarded without an acknowledgement. It does not wait for the handler
+// and the socket has left its rooms. No event of the socket starts after Disconnect returned,
+// except that the first line of a handler whose start was already decided can still follow;
+// the events that wait are discarded without an acknowledgement. It does not wait for the handler
 // that runs, which can call it, nor for OnDisconnect. A full outbound queue does not hinder
 // it. It is idempotent and returns nil, also for a socket that has ended.
 //

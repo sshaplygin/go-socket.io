@@ -376,7 +376,7 @@ Differences from the Node server:
   followed by `connect()`, or `manager.socket("/b")` followed by `connect()`, gives one `connect`
   and one socket. Node answers both and keeps two sockets.
 - A DISCONNECT for a pending namespace ends its CONNECT without an answer, and an EVENT or ACK
-  is dropped. Node closes the session for each of them, with the reason `forced close`, over
+  is dropped, so it cannot answer a request that waits behind the CONNECT ack. Node closes the session for each of them, with the reason `forced close`, over
   polling with no poll waiting `forced server close`, for the sockets it has and none for the
   pending one. `socket.io-client` sends none of them before it
   has read the ack.
@@ -426,10 +426,13 @@ Differences from the Node server:
   `transport close`, or `transport error` over polling when no poll was waiting, and
   reconnects. The events that waited are lost. A burst within the limit is taken whole when no
   other event waits. A larger one, such as 2000 events in one tick, can reach the limit also
-  with fast handlers, because the events can arrive faster than they run; when each asks for
-  an acknowledgement, the answers can also fill the outbound queue (`write buffer full`). Node
-  has no limit.
+  with fast handlers, because the events can arrive faster than they run. Whatever its size,
+  the acknowledgements and the events that the handlers send for a burst also have to fit in
+  the outbound queue, or the session ends with `write buffer full`. Node has no limit.
 - When a socket ends, its events that have not started are discarded without an acknowledgement.
+  So an idle server too can lose events that a client sends right before it leaves, over
+  websocket often: the end arrives before their handlers have started. Node handles them when
+  the client closes its connection, and also loses some when the client calls `disconnect()`.
   The handler that runs goes on, and at most 64 such sockets of a session may have one: with
   the 65th the session ends with `handler queue full`. Node has no limit.
 - An event without a handler is acknowledged with `unknown_event` when the namespace has no
@@ -437,8 +440,6 @@ Differences from the Node server:
   failed with `internal_error`; the text of the error stays on the server. A handler without a
   result acknowledges with `[null]` when it has returned. In Node an acknowledgement is sent
   only when the handler calls the callback.
-- An event or an acknowledgement that the client sends before it has its CONNECT ack is
-  dropped, so it cannot answer a request that waits behind the ack.
 - The outbound queue is limited: `Options.OutboundQueueGroups` (1024 messages) and
   `OutboundQueueBytes` (8 MiB, attachments included), counted until a message is written. A
   message over a limit closes the session, whose client sees `transport close`, or

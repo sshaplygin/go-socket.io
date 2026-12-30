@@ -61,9 +61,10 @@ func (e Event[T]) Name() string { return e.name }
 // is not recovered.
 //
 // A client that asked for an acknowledgement gets [null] when h returns nil and
-// [{"code": "internal_error", "message": "internal error"}] when it returns an error, or
-// "invalid_payload" when the payload does not decode. An error is logged; its text is not
-// sent.
+// [{"code": "internal_error", "message": "internal error"}] when it returns an error or ends
+// its goroutine with runtime.Goexit, or "invalid_payload" when the payload does not decode. An
+// error is logged; its text is not sent. Nothing is sent once the socket has ended: a client
+// that h disconnects gets the DISCONNECT and no acknowledgement.
 func (e Event[T]) Handle(nsp *Namespace, h func(context.Context, *Socket, T) error) error {
 	if h == nil {
 		return errNilCallback

@@ -1,8 +1,10 @@
 package admin
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"maps"
 	"os"
 	"slices"
@@ -29,9 +31,45 @@ type fixture struct {
 }
 
 type fixturePacket struct {
-	Type string
-	NSP  string
-	Data json.RawMessage
+	Type        string
+	NSP         string
+	Data        json.RawMessage
+	Attachments [][]byte
+}
+
+// loadFixture reads the scenario called name.
+func loadFixture(t *testing.T, name string) (f fixture) {
+	t.Helper()
+	raw, err := os.ReadFile("testdata/" + name + ".json")
+	if err == nil {
+		err = json.Unmarshal(raw, &f)
+	}
+	for _, step := range f.Steps {
+		for _, packets := range [][]fixturePacket{step.Sent, step.Received} {
+			for i := range packets {
+				var text bytes.Buffer
+				if len(packets[i].Data) > 0 {
+					err = errors.Join(err, json.Compact(&text, packets[i].Data))
+				}
+				packets[i].Data = text.Bytes() // as on the wire
+			}
+		}
+	}
+	if err != nil {
+		t.Fatal(err)
+	}
+	return f
+}
+
+// relabel returns text with the IDs of labels replaced by their labels, or the other way round.
+func relabel(text string, labels map[string]string, back bool) string {
+	for id, label := range labels {
+		if back {
+			id, label = label, id
+		}
+		text = strings.ReplaceAll(text, id, label)
+	}
+	return text
 }
 
 // render returns the packet as a text that is the same for every order of object members.
@@ -73,7 +111,8 @@ type scenario struct {
 	admin   *app // the admin client of the last CONNECT
 	taken   int  // the number of its messages that were compared
 
-	labels map[string]string // of the fixture, by the ID that Go has in its place
+	labels  map[string]string // of the fixture, by the ID that Go has in its place
+	actions map[string]func() // what a step does beside its packets, by its title
 
 	admitted int // the first step with an admin client, or -1
 	before   int // the messages of the clients before that step
@@ -86,7 +125,7 @@ type scenario struct {
 // gets as docs/ADMIN_UI.md, Comparison with the fixtures, says. The namespaces of server_stats
 // are left to stage B4 of docs/ROADMAP.md.
 func TestFixtures(t *testing.T) {
-	for _, name := range []string{"authentication", "production-read-only"} {
+	for _, name := range []string{"authentication", "production-read-only", "production"} {
 		t.Run(name, func(t *testing.T) {
 			synctest.Test(t, func(t *testing.T) { runFixture(t, name) })
 		})
@@ -95,36 +134,70 @@ func TestFixtures(t *testing.T) {
 
 func runFixture(t *testing.T, name string) {
 	c := &scenario{t: t, begun: time.Now(), labels: make(map[string]string), admitted: -1, since: make(map[string]int)}
-	raw, err := os.ReadFile("testdata/" + name + ".json")
-	if err != nil {
-		t.Fatal(err)
-	}
-	if err := json.Unmarshal(raw, &c.fixture); err != nil {
-		t.Fatal(err)
-	}
+	c.fixture = loadFixture(t, name)
 	f := c.fixture
-	if f.Instrument.Mode != "production" || !f.Instrument.Readonly || time.Duration(f.StatsInterval)*time.Millisecond != statsInterval {
+	if f.Instrument.Mode != "production" || time.Duration(f.StatsInterval)*time.Millisecond != statsInterval {
 		t.Fatalf("the fixture has %+v and an interval of %d ms", f.Instrument, f.StatsInterval)
 	}
-	srv, _, log := start(t, socketio.Options{}, Options{Authenticate: basic(t), ServerID: f.Instrument.ServerID})
+	srv, _, log := start(t, socketio.Options{}, Options{
+		Authenticate: basic(t), ServerID: f.Instrument.ServerID, AllowCommands: !f.Instrument.Readonly,
+	})
 	c.net = serve(t, srv)
 	root, err := srv.Namespace(bg, "/")
 	if err != nil {
 		t.Fatal(err)
 	}
+	var web *app
 	var user *socketio.Socket
 	if err := root.OnConnect(func(_ context.Context, s *socketio.Socket) error { user = s; return nil }); err != nil {
 		t.Fatal(err)
 	}
-	if name == "production-read-only" { // an application client is there before the first step
-		web := c.connect()
+	enter := func() { // an application client connects
+		web = c.connect()
 		web.send("0")
 		c.labels[string(user.ID())] = "sio-web-------------"
+	}
+	var records []string
+	switch name {
+	case "production-read-only": // the client is there before the first step
+		enter()
 		defer func() {
 			if got := web.messages(); len(got) != 1 || !user.Connected() || !slices.Equal(user.Rooms(), []socketio.Room{socketio.Room(user.ID())}) {
 				t.Errorf("after the commands: the client got %v, connected %v, rooms %v", got, user.Connected(), user.Rooms())
 			}
 		}()
+		for _, command := range []string{"join", "leave", "emit", "_disconnect"} {
+			records = append(records, "DEBUG admin: command ignored sid command="+command+" reason=read-only")
+		}
+	case "production":
+		c.actions = map[string]func(){
+			"a client connects, joins a room, sets data and emits": func() {
+				enter()
+				socketio.SetData(user, map[string]string{"user": "alice"})
+				err := errors.Join(user.Join("red"), socketio.NewEvent[struct{}]("hello").Emit(bg, user, struct{}{}))
+				if err != nil {
+					t.Error(err)
+				}
+				web.send(`2["hello"]`)
+			},
+			"commands: join, emit to the room and leave": func() {
+				if got := web.messages(); got[len(got)-1] != `2["notice","text"]` || len(user.Rooms()) != 2 {
+					t.Errorf("the client got %v and is in %v", got, user.Rooms())
+				}
+			},
+			"command: disconnect one socket": func() {
+				if got := web.messages(); got[len(got)-1] != "1" || user.Connected() {
+					t.Errorf("the client got %v, connected %v", got, user.Connected())
+				}
+				web.close() // as socket.io-client, whose only socket this was
+			},
+		}
+		records = []string{
+			"INFO admin: command sid command=join target=/ room=green filter=sio-web------------- sockets=1",
+			"INFO admin: command sid command=emit target=/ room= filter=green sockets=1",
+			"INFO admin: command sid command=leave target=/ room=green filter=sio-web------------- sockets=1",
+			"INFO admin: command sid command=_disconnect target=/ room= filter=sio-web------------- sockets=1",
+		}
 	}
 	for i := range f.Steps {
 		c.step(i)
@@ -132,19 +205,13 @@ func runFixture(t *testing.T, name string) {
 	if c.admitted < 0 {
 		t.Fatal("no admin client was admitted")
 	}
-	var ignored []string
+	var commands []string
 	for _, line := range log.take() {
 		if strings.Contains(line, "command") {
-			ignored = append(ignored, line)
+			commands = append(commands, relabel(line, c.labels, false))
 		}
 	}
-	var want []string
-	if name == "production-read-only" {
-		for _, command := range []string{"join", "leave", "emit", "_disconnect"} {
-			want = append(want, "DEBUG admin: command ignored sid command="+command+" reason=read-only")
-		}
-	}
-	equal(t, ignored, want)
+	equal(t, commands, records)
 }
 
 func (c *scenario) connect() *app {
@@ -172,11 +239,10 @@ func (c *scenario) step(i int) {
 			c.admin.send("0" + sent.NSP + "," + string(sent.Data))
 			continue
 		}
-		data := string(sent.Data)
-		for id, label := range c.labels {
-			data = strings.ReplaceAll(data, label, id)
-		}
-		c.admin.send("2" + sent.NSP + "," + data)
+		c.admin.send("2" + sent.NSP + "," + relabel(string(sent.Data), c.labels, true))
+	}
+	if act := c.actions[step.Step]; act != nil {
+		act()
 	}
 
 	var want []string
@@ -248,11 +314,7 @@ func (c *scenario) decode(m string) fixturePacket {
 	case p.Type == parser.Event && json.Unmarshal(p.Data, &args) == nil && string(args[0]) == `"session"` && len(args[1]) == 34:
 		c.labels[strings.Trim(string(args[1]), `"`)] = "0123456789abcdef"
 	}
-	data := string(p.Data)
-	for id, label := range c.labels {
-		data = strings.ReplaceAll(data, id, label)
-	}
-	return fixturePacket{p.Type.String(), p.Namespace, json.RawMessage(data)}
+	return fixturePacket{Type: p.Type.String(), NSP: p.Namespace, Data: json.RawMessage(relabel(string(p.Data), c.labels, false))}
 }
 
 // count checks the form of a server_stats and adds up its counts.

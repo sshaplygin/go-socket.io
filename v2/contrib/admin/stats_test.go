@@ -11,6 +11,7 @@ import (
 	"time"
 
 	socketio "github.com/sshaplygin/go-socket.io/v2"
+	"github.com/sshaplygin/go-socket.io/v2/engineio/frame"
 	"github.com/sshaplygin/go-socket.io/v2/engineio/packet"
 )
 
@@ -253,9 +254,9 @@ func TestReceiverChurn(t *testing.T) {
 			c := n.connect(t)
 			clients.Go(func() {
 				for round := range 50 {
-					c.write(strings.TrimPrefix(login, "4"))
+					c.write(frame.String, strings.TrimPrefix(login, "4"))
 					time.Sleep(time.Duration((i+round)%4) * statsInterval / 2)
-					c.write("1/admin,")
+					c.write(frame.String, "1/admin,")
 					time.Sleep(time.Duration(i%3) * statsInterval / 2)
 				}
 			})

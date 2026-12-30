@@ -10,9 +10,9 @@ cluster contract is added by stage 5C ([ROADMAP.md](ROADMAP.md), Stage 5).
 [contrib/admin](#module-contribadmin) has `Instrument`, `Start`, `Close`, the admission, the
 [authentication](#authentication) with its sessions and records, and the read-only production
 mode: `session`, `config`, `server_stats` without its member `namespaces`, and a record for each
-ignored command. The packets of the admin namespace have no previews. Not implemented are
-`namespaces`, without which the UI shows no namespaces, the commands and the development mode;
-`Instrument` refuses `ModeDevelopment` and `AllowCommands`. Of the
+ignored command; with `AllowCommands`, the [commands](#ui-to-server) and their features. The
+packets of the admin namespace have no previews. Not implemented are `namespaces`, without which
+the UI shows no namespaces, and the development mode: `Instrument` refuses `ModeDevelopment`. Of the
 [root package](#root-package-additions) `MemoryAdapter` and the commands are implemented
 (`v2/commands.go`, stage B2): `SocketCommander`, `CommandResult`, `Namespace.Commands`,
 `LocalCommander`, `Socket.Flush` and `BroadcastOperator.SendPacket`; the other declarations there
@@ -144,14 +144,15 @@ and requests no acknowledgement; the result of a command is visible through live
   or an empty event name is ignored, and so is an event of any other name. Additional
   arguments of `join`, `leave` and `_disconnect` are ignored. An acknowledgement, when
   requested, is not sent.
-- *Namespace.* `nsp` selects a registered namespace; a command creates none, because the
-  application declares its namespaces. `join`, `leave` and `_disconnect` work on the admin
+- *Namespace.* `nsp` selects a registered namespace, and one without the leading slash gets it, as
+  in Node; a command creates none, because the application declares its namespaces. `join`, `leave` and `_disconnect` work on the admin
   namespace too. `emit` does not: the module alone sends the events of its namespace.
 - *Time.* The commands of one admin client run one after another. Each has a context of its
   own with `CommandTimeout`, which does not end with the socket of the admin, so a client may
   disconnect itself together with others. When it expires, the loop over the local sockets
   and the publication stop, what was applied stays applied and reaches the UI as live
-  updates, and the UI gets no error. Commands wait in the handler queue of the socket like
+  updates, and the UI gets no error. `Admin.Close` ends the context too, and returns after the
+  command has. Commands wait in the handler queue of the socket like
   every event; above its limits the session closes with `handler queue full`, and the UI
   reconnects.
 - Each ignored command writes one DEBUG record, each executed one INFO, each failed or
@@ -169,7 +170,9 @@ The order is that of the pinned instrumentation; the UI only tests for membershi
 | true | without it | `EMIT`, `AGGREGATED_EVENTS` | `EMIT`, `AGGREGATED_EVENTS`, `ALL_EVENTS` |
 
 `JOIN`, `LEAVE` and `DISCONNECT` need the capability too, because the UI selects one socket
-by a room filter, the same operation as the bulk forms.
+by a room filter, the same operation as the bulk forms. The adapter of the admin namespace decides:
+one factory builds the adapters of all namespaces. Where the adapter of the selected namespace
+alone lacks the capability, the command is ignored.
 
 ### Server ID
 
@@ -395,7 +398,11 @@ The module logs through `Namespace.Logger()`.
 `sid` is the ID of the Engine.IO session, as in the records of the server.
 `remote_addr` is the peer address of the connection, not a header; behind a proxy it is that
 of the proxy. `command` is the name of the event, for an ignored one cut at 64 bytes, because the
-client chooses it. `not started` is also the reason after `Admin.Close`. `payload` has no `err`,
+client chooses it. `target` is the namespace with its slash, `room` is empty for `_disconnect` and
+`emit`, and `sockets` is the number of local sockets that the command was applied to, also with an
+`err`. The `reason` of an ignored command is `read-only`, `unknown command`, `arguments`,
+`unknown namespace`, `admin namespace` (an `emit` to it) or `unsupported` (an adapter without
+`SocketCommander`). `not started` is also the reason after `Admin.Close`. `payload` has no `err`,
 because the text of the error could quote the payload. `error` is an error of `Authenticate`, or
 the end of the context because the client left.
 

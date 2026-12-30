@@ -32,7 +32,6 @@ func TestRejectedOptions(t *testing.T) {
 		{"impossible namespace", socketio.Options{}, Options{DisableAuth: true, Namespace: "/a,b"}, "admin: Namespace"},
 		{"unknown mode", socketio.Options{}, Options{DisableAuth: true, Mode: 2}, "Mode"},
 		{"development", socketio.Options{}, Options{DisableAuth: true, Mode: ModeDevelopment}, "ModeDevelopment is not implemented"},
-		{"commands", socketio.Options{}, Options{DisableAuth: true, AllowCommands: true}, "AllowCommands is not implemented"},
 		{"session TTL", socketio.Options{}, Options{DisableAuth: true, SessionTTL: -1}, "SessionTTL"},
 		{"command timeout", socketio.Options{}, Options{DisableAuth: true, CommandTimeout: -1}, "CommandTimeout"},
 		{"clients", socketio.Options{}, Options{DisableAuth: true, MaxDevelopmentClients: -1}, "MaxDevelopmentClients"},

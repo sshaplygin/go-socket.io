@@ -32,13 +32,15 @@ are recorded in Git commits and PRs; see the [contribution policy](../CONTRIBUTI
 - The constants `DisconnectReason...` for the reasons of `Namespace.OnDisconnect`,
   `AdapterResultOK` and `AdapterResultError`, and `ErrUnknownNamespace`, the error of a CONNECT to a
   namespace that the application has not created.
-- The module `contrib/admin` (roadmap 5L-B, stage B3) for the official Socket.IO
+- The module `contrib/admin` (roadmap 5L-B, stages B3 and B4) for the official Socket.IO
   Admin UI. `admin.Instrument` and `Admin.Start` create the admin namespace, which admits a client
   only after the check of `Options.Authenticate`: `admin.BasicAuth` with a bcrypt hash, or a
   function of the application. A login creates a session, kept by a `SessionStore`. A client gets
   the statistics of the server every two seconds: the open connections, and the connections,
-  packets and bytes of each second. The module is read-only and ignores every command. The
-  namespaces, sockets and events of the UI follow with stage B4.
+  packets and bytes of each second. With `Options.AllowCommands` it can join, leave and disconnect
+  sockets and send events to them, each command within `Options.CommandTimeout`; by default the
+  module is read-only and ignores every command. The packets of the admin namespace have no payload
+  previews. The namespaces, sockets and events of the UI are not shown yet.
 - `MemoryAdapter`, the `AdapterFactory` that a nil `Options.Adapter` selects, for a factory that
   wraps it.
 - `Namespace.Logger` (roadmap 2D-R) returns the logger of the server, for the records of an

@@ -30,8 +30,8 @@ type Options struct {
 	SessionTTL   time.Duration // 24 h
 
 	Mode           Mode          // ModeProduction
-	AllowCommands  bool          // false: read-only; Instrument refuses true until stage B4
-	CommandTimeout time.Duration // 5 s
+	AllowCommands  bool          // false: read-only
+	CommandTimeout time.Duration // 5 s for each command
 
 	MaxDevelopmentClients int // 8
 	MaxSockets            int // 1000 in the view of a development client, its own included
@@ -59,8 +59,6 @@ func (o Options) normalize() (Options, error) {
 		return Options{}, errors.New("admin: Mode: ModeDevelopment is not implemented yet")
 	case o.Mode != ModeProduction:
 		return Options{}, fmt.Errorf("admin: unknown Mode %d", o.Mode)
-	case o.AllowCommands:
-		return Options{}, errors.New("admin: AllowCommands is not implemented yet")
 	}
 	for _, d := range []struct {
 		name     string

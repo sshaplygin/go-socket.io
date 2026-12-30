@@ -89,16 +89,20 @@ func (n *network) connect(t *testing.T) *app {
 	return a
 }
 
-// send sends one message and waits until its work is done, but for that of timers.
-func (a *app) send(message string) {
+// send sends one message with its attachments and waits until its work is done, but for that of
+// timers.
+func (a *app) send(message string, attachments ...[]byte) {
 	a.t.Helper()
-	a.write(message)
+	a.write(frame.String, message)
+	for _, b := range attachments {
+		a.write(frame.Binary, string(b))
+	}
 	synctest.Wait()
 }
 
-func (a *app) write(message string) {
+func (a *app) write(kind frame.Type, message string) {
 	a.t.Helper()
-	w, err := a.conn.NextWriter(frame.String)
+	w, err := a.conn.NextWriter(kind)
 	if err == nil {
 		_, _ = io.WriteString(w, message)
 		err = w.Close()

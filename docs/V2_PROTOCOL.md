@@ -58,8 +58,10 @@ described in [PROTOCOL.md](PROTOCOL.md#engineio-protocol-v3).
   once; any other one is ignored. A polling client that sends `PONG`s and never polls gets no
   `PING`, so its session ends with `ping timeout`, where the Node server lets each `PONG`
   extend it. Only a `PONG` ends the wait: the Node server also starts `pingTimeout` again, once for each
-  `PING`, when another packet arrives while the `PONG` is due, so a client whose large message delays its
-  `PONG` for longer than `pingTimeout` keeps its session there and loses it here. A `PING` from the
+  `PING`, when another packet has arrived in full while the `PONG` is due. So a client whose message
+  arrives in that time, and its `PONG` later than `pingTimeout` after the `PING` but within `pingTimeout`
+  of the message, keeps its session there and loses it here. A message that itself arrives later than
+  `pingTimeout` after the `PING`, with the `PONG` behind it, costs the session on both. A `PING` from the
   client is not answered: it closes the session with reason `transport error` and
   `invalid heartbeat direction`, as on the Node server. The Go client (`engineio/client`)
   sends no `PING`; its `NextReader` answers each `PING` with `PONG`, and when no `PING`

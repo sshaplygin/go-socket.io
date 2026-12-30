@@ -51,16 +51,22 @@ type Socket struct {
 	acked     bool   // the CONNECT ack was queued
 	ended     bool
 	reason    string  // of the end
-	leaving   leaving // written only while the CONNECT is pending (connected)
+	leaving   leaving // written only while the CONNECT is pending (exit)
 	held      []group // sent while the CONNECT is pending, in order
 	kept      int     // groups reserved in the queue of the session: the answer and held
 	keptBytes int     // of these groups
 
 	// The worker (work), of an acked socket only. The queue exists while it runs.
-	working bool      // the worker runs
-	parted  bool      // it has started OnDisconnect
-	queue   []inbound // events that have not started, in order
-	queued  int       // bytes of these events
+	reported bool      // ConnectEnd has returned, so the worker can run
+	working  bool      // the worker runs
+	logsOnly bool      // and only writes the record of the end: the application has no hooks and no OnDisconnect
+	outlived bool      // it is counted in session.outlived
+	parted   task      // what the worker has started for the end: rest, reportEnd or runDisconnect
+	queue    []inbound // events that have not started, in order; once the socket has ended, the discarded ones
+	queued   int       // bytes of these events
+
+	since time.Time     // of the CONNECT ack
+	lived time.Duration // from then to the end
 
 	// acks are the requests that wait for an answer, by ID. A request ends in the step that
 	// removes it: with the answer, by its caller, or with the socket.
@@ -68,6 +74,8 @@ type Socket struct {
 
 	data   *storedData // of SetData, nil without one
 	remote remoteHandshake
+
+	flushes []chan struct{} // the calls of Flush while the CONNECT is pending (outbound.flush)
 }
 
 var _ Endpoint = (*Socket)(nil)
@@ -83,6 +91,11 @@ func newSocketID() SocketID {
 	var b [15]byte
 	_, _ = rand.Read(b[:]) // never fails
 	return SocketID(base64.RawURLEncoding.EncodeToString(b[:]))
+}
+
+// info identifies s for the hooks.
+func (s *Socket) info() SocketInfo {
+	return SocketInfo{SID: s.ses.conn.ID(), SocketID: string(s.id), Namespace: s.nsp.name}
 }
 
 // ID returns the socket ID, or "" for a nil Socket.
@@ -144,9 +157,10 @@ func (s *Socket) tryEnd(reason string, farewell *group) (ended, crowded bool) {
 // socket from the adapter, cancels its context, discards what waits behind a pending CONNECT
 // and the events that have not started, ends the requests for an acknowledgement, frees the
 // namespace on the session and queues farewell, if any, behind the packets that the socket
-// has sent. An acked socket then runs its OnDisconnect on its worker, after the handler that
-// runs; for a pending one the CONNECT task does it (Socket.callback). mu is held and the
-// socket has not ended.
+// has sent. An acked socket then reports the discarded events and its end to the hooks and runs
+// its OnDisconnect on its worker, after the handler that runs. For a pending one ConnectEnd is
+// the only hook, and the CONNECT task calls OnDisconnect (connectTask.leave). mu is held and
+// the socket has not ended.
 //
 // It reports whether the session has to end, because too many ended sockets still run code of
 // the application. The caller does that with session.fail once it has released mu. A pending
@@ -161,13 +175,18 @@ func (s *Socket) finish(reason string, farewell *group) (crowded bool) {
 		s.nsp.leave(s)
 	}
 	s.held, s.early = nil, nil
-	s.queue, s.queued = nil, 0
-	s.acks = nil
+	for i := range s.queue {
+		s.queue[i].discard()
+	}
+	s.queued = 0
+	s.acks, s.flushes = nil, nil
 	s.cancel()
 	// session.endSockets takes the absence of s for its end, and Shutdown then waits for the
-	// callbacks that are counted, so the worker is counted before the release.
-	if s.acked && s.calls.onDisconnect != nil {
-		s.wake()
+	// callbacks that are counted, so the worker is counted before the release. Until ConnectEnd
+	// has returned, the CONNECT task is counted, and it starts the worker (startWorker).
+	if s.acked {
+		s.lived = time.Since(s.since)
+		s.wake(s.watched())
 	}
 	return s.ses.release(s, farewell)
 }
@@ -194,9 +213,7 @@ func (s *Socket) farewell() *group {
 // packets already sent and the DISCONNECT, and OnDisconnect runs. An error of the callback, or
 // Options.ConnectTimeout, rejects the client as without the call.
 func (s *Socket) Disconnect() error {
-	if s.connected(leaveNamespace) {
-		s.leave(reasonServerDisconnect)
-	}
+	s.exit(leaveNamespace)
 	return nil
 }
 
@@ -219,27 +236,33 @@ func (s *Socket) Disconnect() error {
 // as with Disconnect: it takes effect when the CONNECT has ended, also when that is for
 // another reason, and the client gets the same packets for this namespace.
 func (s *Socket) Close() error {
-	if s.connected(leaveSession) {
-		s.ses.drain(reasonServerDisconnect)
-	}
+	s.exit(leaveSession)
 	return nil
 }
 
-// connected reports whether the client has the CONNECT ack and the socket has not ended. While
-// the CONNECT is pending, it records how the application leaves; the farther end stays.
-func (s *Socket) connected(how leaving) bool {
+// exit is Disconnect, or Close with leaveSession. While the CONNECT is pending, it records how
+// the application leaves; the farther end stays. It reports whether it found a socket that had
+// not ended.
+func (s *Socket) exit(how leaving) bool {
 	if s == nil || s.ses == nil {
 		return false
 	}
 	s.mu.Lock()
-	defer s.mu.Unlock()
-	if s.ended {
-		return false
-	}
-	if !s.acked {
+	ended, acked := s.ended, s.acked
+	if !ended && !acked {
 		s.leaving = max(s.leaving, how)
 	}
-	return s.acked
+	s.mu.Unlock()
+	switch {
+	case ended:
+		return false
+	case !acked:
+		return true
+	case how == leaveSession:
+		s.ses.drain(reasonServerDisconnect)
+		return true
+	}
+	return s.leave(reasonServerDisconnect)
 }
 
 // SendPacket implements Endpoint. It accepts an EVENT without an acknowledgement ID and
@@ -254,6 +277,19 @@ func (s *Socket) connected(how leaving) bool {
 // the outbound queue: it closes the session with all its sockets and discards the queue. Of
 // the calls that meet the full queue one gets that error and the others ErrSocketClosed.
 func (s *Socket) SendPacket(ctx context.Context, p parser.Packet) error {
+	return s.emit(ctx, eventName(p.Data), p)
+}
+
+// emit is SendPacket for an event of the application called name.
+func (s *Socket) emit(ctx context.Context, name string, p parser.Packet) error {
+	if s != nil && s.ses != nil {
+		s.nsp.srv.hooks.Emit(ctx, EmitInfo{Socket: s.info(), Event: name})
+	}
+	return s.deliver(ctx, name, p)
+}
+
+// deliver is emit without the Emit hook, for an adapter.
+func (s *Socket) deliver(ctx context.Context, name string, p parser.Packet) error {
 	if !s.Connected() {
 		return ErrSocketClosed
 	}
@@ -264,15 +300,21 @@ func (s *Socket) SendPacket(ctx context.Context, p parser.Packet) error {
 	if err != nil {
 		return err
 	}
-	return s.send(g)
+	return s.send(ctx, name, g)
 }
 
-// send queues g, behind the CONNECT ack while that is pending. An overflow of the queue ends
-// the session.
-func (s *Socket) send(g group) error { return s.submit(g, 0, nil) }
+// send queues g, the event called name, and calls the MessageQueued hook.
+func (s *Socket) send(ctx context.Context, name string, g group) error {
+	err := s.submit(g, 0, nil)
+	if err == nil {
+		s.nsp.srv.hooks.MessageQueued(ctx, EmitInfo{Socket: s.info(), Event: name})
+	}
+	return err
+}
 
-// submit is send. With a reply it registers the request id in the same step, so the answer
-// finds it, and a request that is not queued is not registered.
+// submit queues g, behind the CONNECT ack while that is pending. An overflow of the queue ends
+// the session. With a reply it registers the request id in the same step, so the answer finds it,
+// and a request that is not queued is not registered.
 func (s *Socket) submit(g group, id uint64, reply chan parser.Packet) error {
 	s.mu.Lock()
 	err := ErrSocketClosed
@@ -297,7 +339,7 @@ func (s *Socket) submit(g group, id uint64, reply chan parser.Packet) error {
 	}
 	s.mu.Unlock()
 	if errors.Is(err, ErrWriteBufferFull) {
-		s.ses.fail(reasonWriteBufferFull, s.nsp.name, err)
+		s.ses.overflow(s.info())
 	}
 	return err
 }
@@ -310,16 +352,49 @@ func (s *Socket) submit(g group, id uint64, reply chan parser.Packet) error {
 // Options.MaxPendingAcks requests of the socket wait already, and ErrAckIDExhausted when the
 // namespace has used every ID; nothing is sent then. The namespace counts the requests of all
 // its sockets, and one that is refused with an error of SendPacket or with
-// ErrTooManyPendingAcks can use up an ID, so the IDs that a client sees have gaps. The wait ends with an error that matches
-// ErrAckTimeout after Options.AckTimeout, ErrSocketClosed when the socket ends, or the error
-// of ctx when ctx ends first. An answer that arrives later is dropped, also when the client
+// ErrTooManyPendingAcks can use up an ID, so the IDs that a client sees have gaps.
+//
+// The wait ends with an error that matches ErrAckTimeout after Options.AckTimeout,
+// ErrSocketClosed when the socket ends, or the error of ctx when ctx ends first. An answer that arrives later is dropped, also when the client
 // has connected again and sends it over the new connection. Only a server that was started
 // anew counts from 0 again and can take such an answer for that to a request of its own.
 //
 // Before the client has its CONNECT ack it cannot answer, so a wait in Namespace.OnConnect
 // lasts until its ctx ends, and the client is then rejected: the error matches that of ctx or
 // ErrSocketClosed.
-func (s *Socket) RequestAck(ctx context.Context, p parser.Packet) (parser.Arguments, error) {
+func (s *Socket) RequestAck(ctx context.Context, p parser.Packet) (args parser.Arguments, err error) {
+	err = s.ask(ctx, eventName(p.Data), p, func(answer parser.Arguments) error {
+		args = answer
+		return nil
+	})
+	return args, err
+}
+
+// ask is RequestAck for the event called name. It gives the answer to decode, whose error
+// is that of the request.
+func (s *Socket) ask(ctx context.Context, name string, p parser.Packet, decode func(parser.Arguments) error) (err error) {
+	if s == nil || s.ses == nil {
+		return ErrSocketClosed
+	}
+	id, noID := s.nsp.ackID()
+	e, start := EmitInfo{Socket: s.info(), Event: name, AckID: id}, time.Now()
+	hooks := s.nsp.srv.hooks
+	observed := hooks.EmitStart(ctx, e)
+	// Deferred for an UnmarshalJSON that ends the goroutine: the request is pending no longer.
+	err = errCallbackExited
+	defer func() { hooks.EmitEnd(observed, e, err, time.Since(start)) }()
+	answer, err := s.await(ctx, observed, e, noID, p)
+	if err != nil {
+		return err
+	}
+	err = errCallbackExited
+	err = decode(answer)
+	return err
+}
+
+// await sends p as the request of e and waits for its answer until ctx ends. observed is for the
+// hook. noID is the error of the acknowledgement ID.
+func (s *Socket) await(ctx, observed context.Context, e EmitInfo, noID error, p parser.Packet) (parser.Arguments, error) {
 	if !s.Connected() {
 		return parser.Arguments{}, ErrSocketClosed
 	}
@@ -328,10 +403,10 @@ func (s *Socket) RequestAck(ctx context.Context, p parser.Packet) (parser.Argume
 	}
 	timeout := time.NewTimer(s.nsp.srv.opts.AckTimeout)
 	defer timeout.Stop()
-	id, err := s.nsp.ackID()
-	if err != nil {
-		return parser.Arguments{}, err
+	if noID != nil {
+		return parser.Arguments{}, noID
 	}
+	id := e.AckID
 	g, err := s.nsp.encodeRequest(p, id)
 	if err != nil {
 		return parser.Arguments{}, err
@@ -340,6 +415,7 @@ func (s *Socket) RequestAck(ctx context.Context, p parser.Packet) (parser.Argume
 	if err := s.submit(g, id, reply); err != nil {
 		return parser.Arguments{}, err
 	}
+	s.nsp.srv.hooks.MessageQueued(observed, e)
 	select {
 	case answer := <-reply:
 		return parser.AckArguments(answer)
@@ -365,7 +441,18 @@ func (s *Socket) RequestAck(ctx context.Context, p parser.Packet) (parser.Argume
 // Join adds the socket to rooms. In a middleware it takes effect when every middleware has
 // accepted the socket, and is forgotten when one rejects it. It returns ErrSocketClosed once
 // the socket has ended.
-func (s *Socket) Join(rooms ...Room) error {
+func (s *Socket) Join(rooms ...Room) error { return s.updateRooms(rooms, nil) }
+
+// Leave removes the socket from rooms, also from the room of its ID when that is one of them.
+// It returns nil, also for a room that the socket is not in and for a socket that has ended,
+// which is in no room.
+func (s *Socket) Leave(rooms ...Room) error {
+	_ = s.updateRooms(nil, rooms) // only ErrSocketClosed
+	return nil
+}
+
+// updateRooms is changeRooms under the lock. It returns ErrSocketClosed when s has ended.
+func (s *Socket) updateRooms(join, leave []Room) error {
 	if s == nil || s.ses == nil {
 		return ErrSocketClosed
 	}
@@ -374,22 +461,7 @@ func (s *Socket) Join(rooms ...Room) error {
 	if s.ended {
 		return ErrSocketClosed
 	}
-	s.changeRooms(rooms, nil)
-	return nil
-}
-
-// Leave removes the socket from rooms, also from the room of its ID when that is one of them.
-// It returns nil, also for a room that the socket is not in and for a socket that has ended,
-// which is in no room.
-func (s *Socket) Leave(rooms ...Room) error {
-	if s == nil || s.ses == nil {
-		return nil
-	}
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	if !s.ended {
-		s.changeRooms(nil, rooms)
-	}
+	s.changeRooms(join, leave)
 	return nil
 }
 

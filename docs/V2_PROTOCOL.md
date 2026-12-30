@@ -308,8 +308,9 @@ Deliberate differences from the Node.js parser:
 
 - Missing EVENT, ACK or CONNECT_ERROR data is rejected, although Node's decoder
   accepts an absent payload. CONNECT may omit data; DISCONNECT must omit it.
-- A namespace in a header must start with `/` and end its header with a comma, and
-  contains no comma, NUL, CR or LF. The default namespace is returned as `/`.
+- A namespace in a header must start with `/` and contains no comma, NUL, CR or LF. The
+  default namespace is returned as `/`. The comma behind a namespace that ends the envelope
+  is written and, as by Node, not required.
 - Attachment counts are unsigned decimal digits and positive; `1.0` and `1e0` are
   rejected, and so is a count of zero, as by 4.2.7.
 - An acknowledgement ID above 2^53-1 is rejected. Leading zeros are accepted and
@@ -333,6 +334,8 @@ one client. Compared with `socket.io` 4.8.4 on `engine.io` 6.6.13, with `socket.
 4.8.4 over websocket, over polling and with the upgrade. The cases of
 [`v2/internal/conformance`](../v2/internal/conformance/testdata/socket.io/README.md) run that
 client against this server in CI, and against `socket.io` where both servers behave the same.
+The official Socket.IO v5 test suite runs against the server there, too; what the harness changes
+is in [its README](../v2/internal/conformance/testdata/socket.io-protocol/README.md).
 
 - A CONNECT to a namespace that the application has created is answered
   `0<namespace>,{"sid":"..."}` with an ID of its own, once the middleware and `OnConnect` have

@@ -36,11 +36,12 @@ const invalid = [
  {envelope:'2["x",'},
 ];
 const stricter = [
- {envelope:'2'}, {envelope:'3'}, {envelope:'4'}, {envelope:'0/admin'},
+ {envelope:'2'}, {envelope:'3'}, {envelope:'4'},
  {envelope:'51.0-["x",{"_placeholder":true,"num":0}]',attachments:['AA==']},
  {envelope:'51-["x",{"_placeholder":true,"num":0.5}]',attachments:['AA==']},
  {envelope:'39007199254740992[]'},
 ];
+const noComma = [{envelope:'0/admin'}, {envelope:'1/admin'}, {envelope:'0/'}, {envelope:'0/admin{"a":1}'}];
 const limits = [
  {envelope:'2["é"]',limits:{MaxEventBytes:6}}, // 7 UTF-8 bytes
  {envelope:'51-["x"]',attachments:['AAE='],limits:{MaxEventBytes:9}},
@@ -54,7 +55,7 @@ const goOrigins = [
  {packet:{type:2,namespace:'/',id:7,data:['go-event',{one:1},[2,3]]},attachments:[],expected:{type:2,nsp:'/',id:7,data:['go-event',{one:1},[2,3]]}},
  {packet:{type:3,namespace:'/go',id:42,data:[null,{_placeholder:true,num:0}]},attachments:['AP8='],expected:{type:3,nsp:'/go',id:42,data:[null,Buffer.from([0,255])]}},
 ];
-const all=[...requests,...invalid,...stricter,...limits,...goOrigins];
+const all=[...requests,...invalid,...stricter,...limits,...noComma,...goOrigins];
 const proc=spawnSync('go',['run','./parser/testdata/oracle'],{cwd:fileURLToPath(new URL('../../..',import.meta.url)),input:JSON.stringify(all),encoding:'utf8',timeout:120000,maxBuffer:8<<20});
 assert.equal(proc.status,0,proc.stderr || String(proc.error));
 const results=JSON.parse(proc.stdout);assert.equal(results.length,all.length);
@@ -69,10 +70,15 @@ for(let i=0;i<requests.length;i++) {
  assert.deepEqual(r.data,normalize(packets[i].data));
  const decoded=decode(r);assert.ok(decoded);assert.equal(decoded.type,packets[i].type);assert.equal(decoded.nsp,packets[i].nsp);assert.equal(decoded.id,packets[i].id);assert.deepEqual(normalize(decoded.data),normalize(packets[i].data));
 }
-for(let i=requests.length;i<results.length-goOrigins.length;i++) assert.ok(results[i].error,JSON.stringify(all[i]));
+for(let i=requests.length;i<results.length-goOrigins.length-noComma.length;i++) assert.ok(results[i].error,JSON.stringify(all[i]));
 for(const r of invalid) assert.throws(()=>decode(r),JSON.stringify(r));
 // These are intentional policy differences, checked against the actual Node decoder.
 for(const r of stricter) assert.ok(decode(r),JSON.stringify(r));
+// Go writes the comma that these leave out.
+for (let i=0;i<noComma.length;i++) {
+ const r=results[results.length-goOrigins.length-noComma.length+i];assert.equal(r.error,undefined);
+ const {type,nsp}=decode(noComma[i]);assert.equal(r.envelope,encoder.encode({type,nsp})[0]);
+}
 for (let i=0;i<goOrigins.length;i++) {
  const r=results[results.length-goOrigins.length+i];assert.equal(r.error,undefined);
  const expected=goOrigins[i].expected;const decoded=decode(r);
@@ -80,4 +86,4 @@ for (let i=0;i<goOrigins.length;i++) {
  assert.deepEqual(normalize(decoded.data),normalize(expected.data));
  const [envelope,...bins]=encoder.encode(expected);assert.equal(r.envelope,envelope);assert.deepEqual(r.attachments,bins.map(b=>b.toString('base64')));
 }
-console.log(`${goOrigins.length} Go-origin packets, ${requests.length} Node→Go→Node message groups, ${invalid.length} shared invalid cases, ${stricter.length} strictness differences, ${limits.length} limit/count cases: PASS`);
+console.log(`${goOrigins.length} Go-origin packets, ${requests.length} Node→Go→Node message groups, ${invalid.length} shared invalid cases, ${stricter.length} strictness differences, ${limits.length} limit/count cases, ${noComma.length} namespaces without a comma: PASS`);

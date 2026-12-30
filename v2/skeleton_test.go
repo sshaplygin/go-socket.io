@@ -3,7 +3,6 @@ package socketio_test
 import (
 	"errors"
 	"fmt"
-	"log/slog"
 	"reflect"
 	"testing"
 	"time"
@@ -34,7 +33,7 @@ func TestSkeletonRuntimeIsExplicitlyUnavailable(t *testing.T) {
 func TestSkeletonNilReceivers(t *testing.T) {
 	var n *sio.Namespace
 	var s *sio.Socket
-	if n.Name() != "" || n.Hooks() != nil || n.Logger() != nil || n.LocalSockets() != nil || s.ID() != "" {
+	if n.Name() != "" || n.Logger() != nil || n.LocalSockets() != nil || s.ID() != "" {
 		t.Fatal("nil Namespace or Socket returned data")
 	}
 }
@@ -45,7 +44,7 @@ func TestErrorIdentities(t *testing.T) {
 	all := []error{
 		sio.ErrNotImplemented, sio.ErrNamespaceClosed, sio.ErrAckTimeout, sio.ErrWriteBufferFull,
 		sio.ErrSocketClosed, sio.ErrTooManyPendingAcks, sio.ErrMessageTooLarge,
-		sio.ErrTooManyAttachments, sio.ErrAckIDExhausted,
+		sio.ErrTooManyAttachments, sio.ErrAckIDExhausted, sio.ErrUnknownNamespace,
 	}
 	for i, err := range all {
 		if err == nil {
@@ -129,13 +128,5 @@ func TestBroadcastOperatorIsImmutable(t *testing.T) {
 	rooms[0] = "changed"
 	if !reflect.DeepEqual(op, n.To("x")) {
 		t.Fatal("To kept the caller's slice")
-	}
-}
-
-// TestSkeletonHookConstructors pins that the hook constructors claim no behaviour: they
-// return nil, which is "no observer".
-func TestSkeletonHookConstructors(t *testing.T) {
-	if sio.ChainHooks(&sio.Hooks{}, nil) != nil || sio.LoggingHooks(slog.Default()) != nil {
-		t.Fatal("the skeleton hook constructors returned an observer")
 	}
 }

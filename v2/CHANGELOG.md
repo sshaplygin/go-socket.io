@@ -10,6 +10,56 @@ are recorded in Git commits and PRs; see the [contribution policy](../CONTRIBUTI
 
 ### Added
 
+- The hooks of the Socket.IO layer (roadmap 2.4, stage 2.4S). The server calls `Options.Hooks` for
+  CONNECTs, events, emits, acknowledgements, broadcasts, overflows and the end of a socket, with
+  one End for each Start, under none of its locks and off the goroutine that reads the connection.
+  The middleware and handlers get the values of the context that the Start hook returned.
+  `ChainHooks` combines hooks, `LoggingHooks` writes the records of `docs/OBSERVABILITY.md`, which
+  every server has, and `Namespace.Hooks` returns the hooks of the server with every field set, for
+  the adapters of other modules. `Server.Shutdown` waits for the hooks as for handlers.
+- `engineio.RejectServerClosed`: a handshake that comes after `engineio.Server.Close`, or after
+  `Shutdown` or `Close` of a Socket.IO server began, is answered 503 before its `RequestChecker`,
+  and has the hooks and the record of a rejected handshake, with the result `closed`.
+- `BenchmarkEventDispatch` has the sub-benchmarks `logging-hooks-at-error` and `recording-hooks`.
+  Against the server without hooks (`9ab5b8c1`), 20 samples of each side in turns: `no-hooks`
+  7570 to 7513 ns/op, 12543 to 12719 B/op and 101 allocs/op on both sides. In a run of 10 samples,
+  `no-hooks` has 7488, `logging-hooks-at-error` 7547 and `recording-hooks` 7534 ns/op, with the same
+  bytes and allocations. Apple M1 Max (10 cores), macOS 26.7.3 (Darwin 25.6.0), Go 1.26.0
+  darwin/arm64, GOMAXPROCS 10, load average 4.2 before and 5.8 between the two runs.
+- Payload previews of a Socket.IO server need only `Options.Engine.PayloadPreviewBytes`. The
+  credentials of a CONNECT are never shown, and `Options.PreviewExclude` names namespaces whose
+  packets have no preview in either direction, attachments included.
+- The constants `DisconnectReason...` for the reasons of `Namespace.OnDisconnect`,
+  `AdapterResultOK` and `AdapterResultError`, and `ErrUnknownNamespace`, the error of a CONNECT to a
+  namespace that the application has not created.
+- `Namespace.Logger` (roadmap 2D-R) returns the logger of the server, for the records of an
+  adapter or another extension, also in the `AdapterFactory`. It is `Options.Logger`, else
+  `Options.Engine.Logger`, else `logger.Log`; the root and its Engine.IO server use the same one.
+- The official Socket.IO v5 test suite (32 tests, `socketio/socket.io` at `867e752`) runs against
+  `Server` in `make conformance` and in CI (roadmap 2.3, stage S5). So do a `socket.io-client`
+  that goes through a `Shutdown` and a restart of the server without code of its own, and a
+  comparison of `RemoteSocket.Handshake` with that of `socket.io` 4.8.4 on `engine.io` 6.6.13.
+- `BenchmarkPollingDrain` and `BenchmarkEventDispatch/no-hooks`: one event of 64 characters with an
+  acknowledgement, from the message to the queued answer, without a transport and without the
+  start of the goroutine of the socket. It is the baseline for the hooks of stage 2.4S:
+  7509 ns/op (median of 10; 7461 to 7558), 12543 B/op and 101 allocs/op at `9ab5b8c1`. Apple M1
+  Max (10 cores), macOS 26.7.3 (Darwin 25.6.0), Go 1.26.0 darwin/arm64, GOMAXPROCS 10, with
+
+  ```sh
+  go test -run '^$' -bench '^BenchmarkEventDispatch$' -benchmem -count 10 .
+  ```
+
+  The machine was not idle: the load average was 10.6 before and 9.9 after, most of it system
+  services (`fseventsd` at 1.7 cores, XProtect). A second run a minute later gave a median of
+  7503 ns/op and the same bytes and allocations.
+- Commands on a selection of sockets (roadmap stage 5, B2). `Namespace.Commands` returns the
+  `SocketCommander` of the adapter, an optional capability that the in-memory adapter has:
+  `SocketsJoin`, `SocketsLeave` and `DisconnectSockets`, which ends the sockets or closes their
+  connections. `LocalCommander`, which `Namespace.LocalSockets` implements, applies a command to
+  one socket for an adapter of another module.
+- `BroadcastOperator.SendPacket` broadcasts an event with any number of arguments.
+- `Socket.Flush` waits until the messages queued before it are written, so that a sender can stay
+  below the limits of the outbound queue.
 - The state of a socket (roadmap 2.3, stage S3). `Socket.Handshake` returns a copy of the
   request that opened the connection, which an upgrade does not change, and the `auth` payload;
   `RemoteHeader` and `URL` return its header and URL, `RemoteAddr` and `LocalAddr` the addresses
@@ -44,8 +94,7 @@ are recorded in Git commits and PRs; see the [contribution policy](../CONTRIBUTI
 - The module `contrib/otel` (roadmap 2.4, stage 2.4O-A). `otelsocketio.NewHooks` returns the hooks
   of both layers, which report the spans and instruments of `docs/OBSERVABILITY.md` to
   OpenTelemetry, and `otelsocketio.NewSlogHandler` adds `trace_id` and `span_id` to the log
-  records. The server calls the Engine.IO hooks only, so the spans and instruments of Socket.IO
-  stay empty until stage 2.4S.
+  records.
 - Events, acknowledgements, rooms and broadcasts of the server (roadmap 2.3, stage S1b).
   `Event.Handle`, `AckEvent.Handle` and `Namespace.OnRaw` handle the events of the clients:
   those of one socket one after another in the order of arrival, on a goroutine that exists
@@ -528,6 +577,9 @@ are recorded in Git commits and PRs; see the [contribution policy](../CONTRIBUTI
 
 ### Fixed
 
+- A CONNECT or DISCONNECT whose namespace ends the packet without a comma, such as `0/random`, is
+  read as by Node. Before, it closed the connection as malformed. The official Socket.IO v5 test
+  suite sends such packets.
 - A client that moves from polling to websocket notices at once that the server closes the
   session. The websocket connection stays open for its `UPGRADE`, for at most
   `Options.UpgradeTimeout`; before, `socket.io-client` could read the close of it first, give the

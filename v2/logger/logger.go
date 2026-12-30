@@ -6,8 +6,12 @@
 //
 // Log writes to whatever slog.Default() is when a record is logged. Level is the
 // library log level described below. To route library records, pass a logger as
-// engineio.Options.Logger or as Logger of the engineio/client Dialer, or call
-// slog.SetDefault; assigning Log bypasses Wrap.
+// Logger of the Options of the Socket.IO server, as engineio.Options.Logger or as
+// Logger of the engineio/client Dialer, or call slog.SetDefault; assigning Log
+// bypasses Wrap.
+//
+// A Socket.IO server uses its Options.Logger for itself, its Engine.IO server and
+// Namespace.Logger, else the Logger of its Options.Engine, else Log.
 //
 // The records of an Engine.IO server, its sessions and its polling connections
 // go to the logger of the server, and those of a dial and the client it returns
@@ -66,6 +70,14 @@
 //     connection or to send the CLOSE packet
 //   - the caller of Dial: a failed dial
 //
+// The handler of a Socket.IO server has the records of that layer too, also without a
+// lock and on the goroutine that has the record: that of a CONNECT, the one that runs
+// the handlers of a socket, the caller of an emit or a broadcast, the one on which an
+// adapter delivers, and the reader for a refused CONNECT, one for which the application has
+// neither hooks nor callbacks, a dropped packet and a failure that ends the session. On the
+// reader it must return soon: the server reads no PONG of the client meanwhile, and the
+// session can end with a ping timeout.
+//
 // WithAttrs and WithGroup of a handler are called without a lock too, for a new
 // session and, before it leaves its old transport, for an upgraded one. One that
 // blocks there until the time for the upgrade is over fails the upgrade.
@@ -89,7 +101,8 @@
 // close, upgrade, namespace connect, disconnect) are DEBUG. LevelTrace is for the
 // handshake, packet and ping/pong lines, guarded by Enabled so that disabled trace
 // logging does not allocate. The boundary, rejection and trace records of an Engine.IO
-// server come from engineio.LoggingHooks; docs/OBSERVABILITY.md of the repository lists
+// server come from engineio.LoggingHooks, the namespace, event and adapter records from
+// socketio.LoggingHooks; docs/OBSERVABILITY.md of the repository lists
 // them with their levels and keys. Records an application logs through the deprecated
 // Error and Info are its own.
 //
@@ -117,6 +130,9 @@
 //   - value: an invalid setting, such as SOCKETIO_LOG_LEVEL
 //   - result, from, to, dir, pkt_type, frame, bytes, payload, rtt: of the handshake,
 //     upgrade, packet and pong records; see docs/OBSERVABILITY.md
+//   - handler_found, recipients, published, rooms, except, local, kind, with result, dir, bytes
+//     and rtt: of the event, acknowledgement, broadcast and adapter records of Socket.IO; see
+//     the same file
 //
 // In every record logged through Log or a Wrap logger, a string value, or the
 // text of an error value, longer than 1024 bytes is cut at a UTF-8 boundary to
@@ -128,8 +144,9 @@
 //
 // The library logs no header, cookie or query of a request, and of a packet payload only
 // what the PayloadRedactor of engineio.Options returns, when the application has set one
-// and a preview size. Otherwise only err can quote a part of one, as described below. The
-// user information, query and fragment of a URL are left out of err in the records of a
+// and a preview size. A Socket.IO server has a redactor of its own and needs the size only
+// (socketio.Options.PreviewExclude). Otherwise only err can quote a part of one, as described
+// below. The user information, query and fragment of a URL are left out of err in the records of a
 // client, and so is all detail about a URL that does not parse, whether it was given to
 // Dial or came with a redirect. An err over 8 KiB is cut before that.
 //

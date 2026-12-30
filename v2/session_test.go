@@ -487,7 +487,7 @@ func TestOutboundLimits(t *testing.T) {
 		taken := q.take(pollingBody)
 		require.Len(t, taken, 2)
 		require.Equal(t, [2]int{2, 10}, [2]int{q.count, q.bytes})
-		q.done(taken)
+		q.done(taken, true)
 		require.Equal(t, [2]int{0, 0}, [2]int{q.count, q.bytes})
 		require.NoError(t, q.push(group{size: 10}))
 		require.True(t, q.unsent())
@@ -501,7 +501,7 @@ func TestOutboundLimits(t *testing.T) {
 		q.seal()
 		q.finish()
 		require.True(t, q.unsent())
-		q.done(q.take(0))
+		q.done(q.take(0), true)
 		require.False(t, q.unsent(), "written")
 	})
 
@@ -522,12 +522,12 @@ func TestOutboundLimits(t *testing.T) {
 		require.False(t, q.wait(), "nothing is left to write")
 		require.Empty(t, q.take(0))
 		require.Nil(t, q.groups)
-		q.done(taken)
+		q.done(taken, true)
 		require.Equal(t, [2]int{0, 0}, [2]int{q.count, q.bytes})
 	})
 
 	t.Run("answers of the server", func(t *testing.T) {
-		for _, nsp := range []string{"/b", "/missing"} {
+		for nsp, named := range map[string]string{"/b": " nsp=/b", "/missing": ""} { // no namespace of that name
 			f := start(t, Options{OutboundQueueGroups: 1})
 			f.namespace("/")
 			f.namespace("/b")
@@ -536,7 +536,7 @@ func TestOutboundLimits(t *testing.T) {
 			p.post("40" + nsp + ",")
 			f.endedFor(s, "write buffer full")
 			require.Eventually(t, func() bool { return len(f.log.all()) == 1 }, waitFor, time.Millisecond)
-			require.Equal(t, "WARN socketio: unhandled error nsp="+nsp+" err=socketio: write buffer full", f.log.all()[0])
+			require.Equal(t, "WARN socketio: unhandled error"+named+" err=socketio: write buffer full", f.log.all()[0])
 		}
 	})
 

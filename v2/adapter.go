@@ -36,6 +36,8 @@ import (
 // for example, nor call LocalSockets. LocalSockets takes the lock of the socket, so an
 // adapter holds no lock that one of the four needs while it calls LocalSockets: a broadcast
 // that waits for the socket and a join that holds it would deadlock.
+//
+// An adapter may have the capability SocketCommander, which is found by type assertion.
 type Adapter interface {
 	AddAll(sid SocketID, rooms []Room)
 	Del(sid SocketID, room Room)
@@ -155,7 +157,10 @@ type memoryAdapter struct {
 	sids  map[SocketID]map[Room]struct{}
 }
 
-var _ Adapter = (*memoryAdapter)(nil)
+var (
+	_ Adapter         = (*memoryAdapter)(nil)
+	_ SocketCommander = (*memoryAdapter)(nil)
+)
 
 // newMemoryAdapter returns an empty in-memory adapter that delivers through local.
 func newMemoryAdapter(local LocalSockets) *memoryAdapter {
@@ -281,26 +286,69 @@ func (a *memoryAdapter) Broadcast(ctx context.Context, pkt parser.Packet, opts B
 		if err != nil {
 			return BroadcastResult{}, err
 		}
-		deliver = func(sid SocketID) error { return local.deliver(sid, g) }
+		name := eventName(pkt.Data)
+		deliver = func(sid SocketID) error { return local.deliver(ctx, sid, name, g) }
 	}
+	n, err := a.forEach(ctx, "broadcast", opts, deliver)
+	return BroadcastResult{LocalRecipients: n}, err
+}
+
+// forEach calls do for each socket that opts selects now, one after another and without a
+// lock, until ctx is done. It returns the number of calls without an error and the error that
+// Broadcast documents, in which operation names the caller.
+func (a *memoryAdapter) forEach(ctx context.Context, operation string, opts BroadcastOptions, do func(SocketID) error) (n int, err error) {
 	a.mu.RLock()
 	ids := a.selectLocked(opts.Rooms, opts.Except)
 	a.mu.RUnlock()
-	var res BroadcastResult
 	var failures deliveryFailures
 	var stopped error
 	for i, sid := range ids {
 		if err := ctx.Err(); err != nil {
-			stopped = fmt.Errorf("socketio: broadcast stopped with %d of %d recipients not tried: %w", len(ids)-i, len(ids), err)
+			stopped = fmt.Errorf("socketio: %s stopped with %d of %d recipients not tried: %w", operation, len(ids)-i, len(ids), err)
 			break
 		}
-		if err := deliver(sid); err != nil {
+		if err := do(sid); err != nil {
 			failures.add(sid, err)
 			continue
 		}
-		res.LocalRecipients++
+		n++
 	}
-	return res, errors.Join(append(failures.errs(len(ids)), stopped)...)
+	return n, errors.Join(append(failures.errs(operation, len(ids)), stopped)...)
+}
+
+// SocketsJoin implements SocketCommander.
+func (a *memoryAdapter) SocketsJoin(ctx context.Context, opts BroadcastOptions, rooms []Room) (CommandResult, error) {
+	return a.command(ctx, "SocketsJoin", opts, func(l LocalCommander, sid SocketID) error { return l.Join(sid, rooms) })
+}
+
+// SocketsLeave implements SocketCommander.
+func (a *memoryAdapter) SocketsLeave(ctx context.Context, opts BroadcastOptions, rooms []Room) (CommandResult, error) {
+	return a.command(ctx, "SocketsLeave", opts, func(l LocalCommander, sid SocketID) error { return l.Leave(sid, rooms) })
+}
+
+// DisconnectSockets implements SocketCommander.
+func (a *memoryAdapter) DisconnectSockets(ctx context.Context, opts BroadcastOptions, closeSession bool) (CommandResult, error) {
+	return a.command(ctx, "DisconnectSockets", opts, func(l LocalCommander, sid SocketID) error { return l.Disconnect(sid, closeSession) })
+}
+
+// command applies one command to the selected sockets and never publishes. Over a LocalSockets
+// without LocalCommander it returns an error matching errors.ErrUnsupported. The errors of
+// other failures are grouped as those of Broadcast.
+func (a *memoryAdapter) command(ctx context.Context, operation string, opts BroadcastOptions, apply func(LocalCommander, SocketID) error) (CommandResult, error) {
+	local, ok := a.local.(LocalCommander)
+	if !ok {
+		return CommandResult{}, fmt.Errorf("socketio: %s: the LocalSockets of the adapter are no LocalCommander: %w", operation, errors.ErrUnsupported)
+	}
+	gone := 0
+	n, err := a.forEach(ctx, operation, opts, func(sid SocketID) error {
+		err := apply(local, sid)
+		if errors.Is(err, ErrSocketClosed) {
+			gone++
+			return nil
+		}
+		return err
+	})
+	return CommandResult{LocalSockets: n - gone}, err
 }
 
 const (
@@ -312,10 +360,11 @@ const (
 	maxFailureSamples = 3
 )
 
-// deliveryFailures groups the failed deliveries of one broadcast by cause: the two
-// failures of the LocalSockets contract (ErrSocketClosed, ErrWriteBufferFull) by their
-// sentinel, always in a group of their own, any other error by its message. A group
-// keeps its first error, which the reported error wraps, a count and a few socket IDs.
+// deliveryFailures groups the failed deliveries of one broadcast, or the failures of one
+// command, by cause: the two failures of the LocalSockets contract (ErrSocketClosed,
+// ErrWriteBufferFull) by their sentinel, always in a group of their own, any other error by
+// its message. A group keeps its first error, which the reported error wraps, a count and a
+// few socket IDs.
 type deliveryFailures struct {
 	groups   []failureGroup
 	others   int // groups of causes other than the sentinels
@@ -366,14 +415,14 @@ func (f *deliveryFailures) add(sid SocketID, err error) {
 	}
 }
 
-// errs returns one error per group, out of total selected recipients.
-func (f *deliveryFailures) errs(total int) []error {
+// errs returns one error per group, out of total selected recipients of operation.
+func (f *deliveryFailures) errs(operation string, total int) []error {
 	out := make([]error, 0, len(f.groups)+1)
 	for _, g := range f.groups {
-		out = append(out, fmt.Errorf("socketio: broadcast: %d of %d recipients failed (for example %q): %w", g.count, total, g.samples, g.first))
+		out = append(out, fmt.Errorf("socketio: %s: %d of %d recipients failed (for example %q): %w", operation, g.count, total, g.samples, g.first))
 	}
 	if g := f.overflow; g != nil {
-		out = append(out, fmt.Errorf("socketio: broadcast: %d of %d recipients failed with further causes (for example %q): %w", g.count, total, g.samples, g.first))
+		out = append(out, fmt.Errorf("socketio: %s: %d of %d recipients failed with further causes (for example %q): %w", operation, g.count, total, g.samples, g.first))
 	}
 	return out
 }

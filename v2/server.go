@@ -9,8 +9,8 @@
 // and AckEvent handle the events of the clients, send events and wait for acknowledgements;
 // Namespace.OnRaw handles events without a schema and Namespace.OnError the failures.
 // Socket.Join puts a socket into a room, and Event.EmitTo sends to the rooms that Namespace.To
-// selects. The operations on a client return ErrNotImplemented, and no hook is called. The v1
-// server, with the reflection based API, is the repository-root module
+// selects. Options.Hooks observes all of that. The operations on a client return
+// ErrNotImplemented. The v1 server, with the reflection based API, is the repository-root module
 // github.com/sshaplygin/go-socket.io.
 package socketio
 
@@ -20,7 +20,6 @@ import (
 	"fmt"
 	"log/slog"
 	"net/http"
-	"strings"
 	"sync"
 	"time"
 
@@ -41,6 +40,7 @@ type Server struct {
 	limits parser.Limits
 	carry  int // the largest message that the engine writes, with its type byte
 	log    *slog.Logger
+	hooks  *Hooks // every field is set
 	engine *engineio.Server
 
 	ctx    context.Context // of adapter factories; cancelled when shutdown begins
@@ -57,6 +57,7 @@ type Server struct {
 	teardown sync.Once
 	finished chan struct{} // closed once teardown has closed the adapters
 	userCode userCode
+	logging  userCode // the workers that only write the record of the end of a socket
 }
 
 // creation is a namespace being created or, once ready is closed, its outcome: nsp when
@@ -80,10 +81,15 @@ func NewServer(opts Options) (*Server, error) {
 		o.Adapter = memoryAdapterFactory
 	}
 	if o.Logger == nil {
-		o.Logger = o.Engine.Logger
+		o.Logger = o.Engine.Logger // nil too means logger.Log, in both layers
 	}
-	engine := o.Engine
+	engine := o.Engine // a copy: the caller can use its options for another server
 	engine.Logger = o.Logger
+	if engine.PayloadPreviewBytes > 0 {
+		p := newPreviews(o.PreviewExclude, engine.PayloadRedactor)
+		engine.PayloadRedactor = p.redact
+		engine.Hooks = engineio.ChainHooks(engine.Hooks, p.hooks())
+	}
 	s := &Server{
 		opts: o,
 		limits: parser.Limits{
@@ -97,6 +103,7 @@ func NewServer(opts Options) (*Server, error) {
 		idle:       make(chan struct{}),
 		finished:   make(chan struct{}),
 	}
+	s.hooks = ChainHooks(o.Hooks, LoggingHooks(s.log))
 	s.ctx, s.cancel = context.WithCancel(context.Background())
 	go s.accept()
 	return s, nil
@@ -208,9 +215,7 @@ func (s *Server) Namespace(ctx context.Context, name string) (*Namespace, error)
 	if s == nil || s.namespaces == nil {
 		return nil, ErrNamespaceClosed
 	}
-	if !strings.HasPrefix(name, "/") {
-		name = "/" + name
-	}
+	name = namespaceName(name)
 	ended := ctx.Err()
 	c := s.creation(name, ended == nil)
 	if c == nil {
@@ -386,7 +391,7 @@ func (s *Server) begin() []*session {
 // the other sessions and the handlers do. It waits for the creations of namespaces in
 // progress, whose context it cancels, including the close of an adapter that was returned
 // late, for the middleware, the OnConnect calls and the event handlers whose context it
-// cancels, and for every OnDisconnect call. Then it closes the adapters of the registered
+// cancels, and for every OnDisconnect call and Hooks function that is due. Then it closes the adapters of the registered
 // namespaces and waits for that. A client that waits for its CONNECT ack gets no answer and
 // connects again as well.
 //
@@ -426,6 +431,7 @@ func (s *Server) Shutdown(ctx context.Context) error {
 	if ended := wait(ctx, s.userCode.returned()); err == nil {
 		err = ended
 	}
+	_ = wait(ctx, s.logging.returned()) // a record that is late is no failure
 	if ended := wait(ctx, s.finish()); err == nil {
 		err = ended
 	}
@@ -530,13 +536,16 @@ var _ http.Handler = (*Server)(nil)
 // the path of the request. Clients use the path /socket.io/ by default.
 //
 // Once shutdown has begun, and on a nil or zero Server, a request that would open a session
-// is answered 503 Service Unavailable. The requests of the open sessions are still served,
+// is answered 503 Service Unavailable. The Engine.IO hooks and records have it as a rejected
+// handshake, except on a nil or zero Server. The requests of the open sessions are still served,
 // so that polling clients receive what is queued.
 func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
-	served := s != nil && s.namespaces != nil
-	if !served || r.Method != http.MethodOptions && r.URL.Query().Get("sid") == "" && s.ending() {
+	if s == nil || s.namespaces == nil {
 		http.Error(w, "server shutting down", http.StatusServiceUnavailable)
 		return
+	}
+	if s.ending() {
+		_ = s.engine.Close() // begin may not have come to it yet; a closed one refuses a handshake
 	}
 	s.engine.ServeHTTP(w, r)
 }

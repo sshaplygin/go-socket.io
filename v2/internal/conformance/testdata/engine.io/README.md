@@ -11,15 +11,18 @@ on `engineio.Server`, from `v2/`:
 make conformance-deps conformance
 ```
 
+The [Socket.IO v5 suite](../socket.io-protocol/README.md) runs with the modules and the changes
+of this directory, too.
+
 `node-imports.js`, `reporter.cjs` and `package.json` are ours. They differ from the official ones as follows:
 
-- The suite addresses `localhost:3000`; requests go to `ENGINE_IO_HOST`, a free port.
+- The suites address `localhost:3000`; requests go to `ENGINE_IO_HOST`, a free port.
 - A refused WebSocket handshake does not throw when the test has no `error` listener, as in a
   browser; any other error does. The Go server refuses a second WebSocket of an upgraded session with HTTP 400,
   where the Node server completes the handshake and closes the connection.
-- The `CLOSE` that the suite sends together with a poll, on another TCP connection, leaves
+- The `CLOSE` that a suite sends together with a poll, on another TCP connection, leaves
   5 ms later: the test expects the poll to arrive first.
-- Two tests may run up to six times, because their outcome depends on time or order the
+- Two tests of each suite may run up to six times, because their outcome depends on time or order the
   server does not control: a poll within a millisecond or two of the ping timeout, and a
   poll on another TCP connection just after the `UPGRADE`. The output has a `retry` line with
   the error of each failed attempt. Every other test runs once.

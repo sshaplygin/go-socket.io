@@ -11,9 +11,8 @@ accepts Engine.IO sessions over polling and websocket, connects their clients to
 namespaces it has created and shuts down. The application can authenticate a client, accept
 or reject it and learn of its end, handle its events with typed handlers, send events, wait for
 acknowledgements, broadcast to rooms, read the handshake of a socket and store data with it,
-handle the errors and close the connection of a client. The hooks and the client are missing; the
-operations on a client return
-`ErrNotImplemented`. The working v1 server and client are the module at the
+handle the errors, close the connection of a client and observe all of it with hooks. The client
+is missing; its operations return `ErrNotImplemented`. The working v1 server and client are the module at the
 repository root, `github.com/sshaplygin/go-socket.io`: see the [v1 README](../README.md).
 
 This is a maintained fork of the archived `googollee/go-socket.io`. The plan for v2 is in

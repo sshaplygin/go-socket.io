@@ -114,7 +114,7 @@ package fails when a library goroutine remains after cleanup, as
 | S2 | S1b | `OnError` with its table except the row on `Data` of a socket, the log levels, `PlainAck`, `AckError`, `ConnectError` with `data` | `dispatch.go`, `codec.go`, `event.go`, `connect.go`, `errors.go`, `namespace.go`, `parser/json.go` (the decode error is wrapped), `server.go`, `options.go`, `logger/logger.go` (godoc), new `errors_test.go`, `ack_test.go`, `dispatch_test.go`, new `internal/conformance/events_test.go` and `errors_test.go`, the server and the README of its fixture | none | 504/1709 |
 | S3 | S1b | `Handshake`, `RemoteHeader`, `RemoteAddr`, `LocalAddr`, `URL`, `SetData`, `Data` with its row of the `OnError` table, `Rooms`, `LeaveAll`, `Socket.To`, `RoomLen`, `Sockets`, full `Snapshot` | new `handshake.go`, `data.go`, `rooms.go`, `handshake_test.go`, `data_test.go`, `rooms_test.go`; `local.go`, `adapter.go` and `namespace.go` (godoc), `broadcast_test.go` | `Snapshot` only as a placeholder to replace | 328/873 |
 | S4 | S1b | `Socket.Close` and the drain (2.0), final `Shutdown`/`Close`, `Server.Count`, R3, R7 and R9 of `TestNamespaceReadiness`; `engineio.Lifecycle.SetCloseReason` (2.0) | `session.go`, `outbound.go`, `server.go`, `socket.go`, `readiness_test.go`, new `end_test.go` and `wire_test.go`; `engineio/conn.go`, `engineio/session/lifecycle.go` and `engineio/lifecycle_test.go` (`SetCloseReason` only); new `internal/conformance/end_test.go` | none | 240/923 |
-| S5 | S2, S3, S4, SN | official `socket.io-protocol` v5 suite; the Node script of 2.5, reconnection after a `Shutdown` restart included; the Go/Node handshake comparison; `BenchmarkEventDispatch/no-hooks` and the baseline | `internal/conformance/`, `bench_test.go`, `.github/workflows/ci.yaml` | `BenchmarkPollingDrain` | 0/700 |
+| S5 | S2, S3, S4, SN | official `socket.io-protocol` v5 suite; the Node script of 2.5, reconnection after a `Shutdown` restart included; the Go/Node handshake comparison; `BenchmarkEventDispatch/no-hooks` and the baseline; the namespace without a comma that the suite sends | `internal/conformance/`, `bench_test.go`, `.github/workflows/ci.yaml`, `Makefile` (comment); `parser/codec.go`, `parser/codec_test.go` and `parser/testdata/oracle/` (the comma only) | `BenchmarkPollingDrain` | 6/458 |
 
 SN and S5 are the server part of 2.5T.
 
@@ -136,9 +136,9 @@ SN and S5 are the server part of 2.5T.
 | Stage | After | Content | Owned files | POC source | Budget |
 | --- | --- | --- | --- | --- | --- |
 | 2D-E | S0E | instance loggers in Engine.IO: server, sessions, transports, packet codec, `client.Dialer` | `engineio/`, `logger/logger.go` (godoc, the bound of values) | none | 543/1816 |
-| 2D-R | S2, S3, S4, 2D-E | root precedence, `Namespace.Logger`, the logger gate of 2.4 on two servers and two Engine.IO clients, without its OTel wrapper part | `server.go` and `namespace.go` (logger only), new `logger_instance_test.go` | the precedence of `NewServer` | 40/350 |
+| 2D-R | S2, S3, S4, 2D-E | root precedence, `Namespace.Logger`, the logger gate of 2.4 on two servers and two Engine.IO clients, without its OTel wrapper part | `server.go` and `namespace.go` (logger only), godoc of `options.go` and `logger/logger.go`, new `logger_instance_test.go` | the precedence of `NewServer` | 26/496 |
 | 2.4E | 2D-E | the 11 Engine.IO hooks, `ChainHooks`, `LoggingHooks`, the redactor type, which gets the session and the direction of each packet and can leave a preview empty, `PacketInfo.Preview` and `Bytes` | `engineio/`, new `engineio/observe.go`, new `docs/OBSERVABILITY.md` (Engine.IO part) | `engineio/observe.go`, `observe_test.go`, the `Observer` of `session/observer.go`, the upgrade errors of `session.go` | 1795/4107 |
-| 2.4S | 2D-R, S5, 2.4E | the 16 Socket.IO hooks, `ChainHooks`, `LoggingHooks`, the Socket.IO redactor, `Options.PreviewExclude`, disconnect-reason constants, removal of the inline boundary records, the hooks and the record of a handshake refused with 503 after `Shutdown` began | `options.go`, new `hooks.go`, the fire points in every root file, `bench_test.go`, `docs/OBSERVABILITY.md` | the hook calls of `session.go`, `socket.go`, `dispatch.go`, `namespace.go` and `Hooks.withDefaults` | 500/1100 |
+| 2.4S | 2D-R, S5, 2.4E | the 16 Socket.IO hooks, `ChainHooks`, `LoggingHooks`, the Socket.IO redactor, `Options.PreviewExclude`, disconnect-reason constants, removal of the inline boundary records, the hooks and the record of a handshake refused with 503 after `Shutdown` began | `options.go`, new `hooks.go` and `preview.go`, the fire points in every root file, `bench_test.go`, new `hooks_test.go`, `hooks_live_test.go`, `observer_test.go` and `preview_test.go`, `docs/OBSERVABILITY.md`; in `engineio/` only the refusal of a handshake by a closed server | the hook calls of `session.go`, `socket.go`, `dispatch.go`, `namespace.go` and `Hooks.withDefaults` | 1099/1884 |
 | 2.4O-A | 2.4E | module, CI job and classifier entry, traces, metrics, `NewSlogHandler`; tests call the hooks directly | `contrib/otel/`, `Makefile`, `.github/`, the OpenTelemetry section of `docs/OBSERVABILITY.md` | `contrib/otel/`, `make contrib`, the `contrib-v2` job and its classifier entry | 858/993 |
 | 2.4O-B | 2.4S, 2.4O-A | the bridge on a live server, the OTel wrapper part of the logger gate, overhead benchmarks, `_examples/observability` with collector and `/metrics` | `_examples/observability/`, `contrib/otel/*_test.go`, `docs/OBSERVABILITY.md` | `_examples/observability/` | 200/300 |
 
@@ -157,7 +157,7 @@ they differ from this table, 5L-A wins.
 | Stage | After | Content | Owned files | Budget |
 | --- | --- | --- | --- | --- |
 | B1 | 5L-A, 2.4S | `Server.Observe`, `Server.Snapshot`, `Server.Namespaces`, `Socket.Snapshot`, the synchronization boundary around the functions of 2.3 *Membership and data have one path*, event arguments on request | new root `observer.go`; `server.go`, `namespace.go`, `socket.go`, `session.go`, `connect.go`, `dispatch.go`, `local.go`, `data.go`, `rooms.go` | 500/1000 |
-| B2 | 5L-A, 2.4S | `SocketCommander` of the memory adapter, `Namespace.Commands`, `LocalCommander`; `Socket.Flush`, `BroadcastOperator.SendPacket` | `adapter.go`, `adapter_memory_test.go`, `outbound.go`, new root `commands.go` | 300/650 |
+| B2 | 5L-A, 2.4S | `SocketCommander` of the memory adapter, `Namespace.Commands`, `LocalCommander`; `Socket.Flush`, `BroadcastOperator.SendPacket` | `adapter.go`, `adapter_memory_test.go`, `outbound.go`, new root `commands.go` and `commands_test.go`; in `socket.go`, `connect.go`, `session.go` and `namespace.go` only what `Flush` and a command need to know | 319/799 |
 | B3 | 5L-A, 2D-R, 2.4O-A | `MemoryAdapter`, the exported default factory that `Instrument` wraps; admin module: `Instrument`, `Start`, authentication, session store, read-only mode, `config` without the command features, `server_stats` without `namespaces`; module CI | new root `memory.go` (`MemoryAdapter` only) and `memory_test.go`, new `contrib/admin/`, `Makefile`, `.github/` | 600/1000 |
 | B4 | B1, B2, B3 | `namespaces` of `server_stats`; commands and their features in `config`; the exclusion of the admin namespace from previews; development mode: `all_sockets`, live updates, event arguments with redaction, bounded queues and views, synchronization after an overflow; `Admin.Close` | `contrib/admin/` | 650/1250 |
 | B5 | B4, 2.4O-B | `_examples/admin` with the pinned UI, browser tests, `docs/ADMIN_UI.md`, `contrib/admin/README.md`, the `CLAUDE.md` rows and the README link of item 6, benchmarks | `_examples/admin/`, `contrib/admin/browsertest/`, new `contrib/admin/bench_test.go`, `docs/`, `Makefile`, `.github/` | 250/700 |
@@ -645,7 +645,8 @@ The server calls `AddAll`, `Del`, `DelAll` and `SocketRooms` under the lock of t
 the reader too: these four neither block, on I/O for example, nor call `LocalSockets`.
 `LocalSockets` takes that lock, so an adapter holds no lock that one of the four needs while
 it calls `Deliver` or `Snapshot`: a broadcast that waits for the socket and a join that holds
-it would deadlock. The server makes no call of its own after
+it would deadlock. The same holds for `LocalCommander`, through which an adapter applies the
+commands of Stage 5. The server makes no call of its own after
 `Close`; a handler that outlives `Shutdown` may still broadcast or query, so every method
 returns after `Close`, with an error or a result, and never panics.
 Conformance tests cover these semantics and concurrent join/leave/broadcast: those of the
@@ -986,8 +987,8 @@ nsp.OnRaw(func(ctx context.Context, s *socketio.Socket, e socketio.RawEvent) err
     - *CONNECT_ERROR from a client.* Only a server sends it: it closes the session with
       `parse error` in every state but a drain, as in Node.
 - **Disconnect reasons.** `OnDisconnect` and the 2.4 `Disconnect` hook get one of these;
-  2.4S adds the constants. The first cause wins. The hook fires only for a socket whose
-  CONNECT ack was queued, so that it pairs with a successful `ConnectEnd`; `OnDisconnect` also
+  the `DisconnectReason...` constants name them. The first cause wins. The hook fires only for a
+  socket whose CONNECT ack was queued, so that it pairs with a successful `ConnectEnd`; `OnDisconnect` also
   runs for some sockets without one (*Callbacks*). A client sees *a lost transport* as
   `transport close`, or as `transport error` on polling when no poll was waiting at the
   close, because its next poll is answered with HTTP 400.
@@ -1716,7 +1717,8 @@ records described by the [v1 logger contract](../logger/logger.go).
 gate are Engine.IO dialers. 2.3C adds the cases of the Go client to the same tests: its
 logger, its dial failures and its `OnError` levels.
 A handshake that the root refuses with 503 after `Shutdown` began has the hooks and the
-record of every other rejected handshake.
+record of every other rejected handshake: the root closes its Engine.IO server, which refuses the
+handshake with the reason `server closed`. A standalone Engine.IO server does so after `Close`.
 
 Every hook must have an exercised fire point and a corresponding log
 record; the coverage test verifies both. The Engine.IO hook types are defined in
@@ -1834,6 +1836,9 @@ of each packet and is called in the order of the packets of one session and dire
 Socket.IO redactor keeps the namespace of the last envelope for each. Engine.IO knows no
 namespace, so 2.4E defines the redactor only. `admin.Instrument` adds the admin namespace, whose
 `session` event carries a credential.
+A Socket.IO server needs only `PayloadPreviewBytes`: the redactor is its own. That of the
+application, when it sets `Engine.PayloadRedactor`, gets every packet too, and shows nothing that
+the Socket.IO redactor hides. An envelope whose namespace cannot be told is hidden.
 Keep preview collection disabled when no redactor is configured; enabling TRACE
 alone never enables v2 payload capture; v1 never logs payloads.
 
@@ -1863,7 +1868,9 @@ Instance logger contract (wave 2D): resolve Socket.IO Logger > Engine Logger >
 logger. Nil fallback follows the current `slog.Default()`. Propagate the selected
 logger through sessions, namespaces, codecs, transports and pre-session dial
 failures. Stateless codecs may return errors for their owner to log once.
-`Namespace.Logger()` supplies adapter/contrib diagnostics. Copy inherited options;
+`Namespace.Logger()` returns the selected logger, passed through `logger.Wrap`, for
+adapter/contrib diagnostics, also to the factory that creates the adapter; it is nil only for a
+nil or zero `Namespace`. Copy inherited options;
 do not mutate caller options, shared transports or the application's default logger.
 A record holds the `sid`, as a correlation key, although it lets its holder act for an
 open polling session; it holds no other credential, and its string and error values are
@@ -1887,11 +1894,10 @@ records not emitted by v1, with these keys:
 | engineio | `engineio: upgrade start`, `engineio: upgrade end` | DEBUG | `sid`, `from`, `to`, `err` |
 | engineio | `engineio: packet` | TRACE | `sid`, `dir` (`in`, `out`), `pkt_type`, `frame`, `bytes`, `payload` |
 | engineio | `engineio: ping`, `engineio: pong` | TRACE | `sid` |
-| socketio | `socketio: connection accepted` | DEBUG | `sid`, `remote_addr` |
 | socketio | `socketio: event` | TRACE | `sid`, `nsp`, `event`, `ack_id`, `handler_found`, `duration`, `err` |
 | socketio | `socketio: ack` | TRACE | `sid`, `nsp`, `ack_id`, `dir` |
 | socketio | `socketio: emit` | TRACE | `sid`, `nsp`, `event`, `ack_id` |
-| socketio | `socketio: broadcast` | TRACE | `nsp`, `room`, `event`, `recipients` |
+| socketio | `socketio: broadcast` | TRACE | `nsp`, `event`, `recipients` |
 | socketio | `socketio: handler error` | WARN | `sid`, `nsp`, `event`, `err` |
 | socketio | `socketio: unhandled error` | WARN | `sid`, `err`, `nsp` when it is known |
 | socketio | `socketio: packet dropped` | DEBUG | `sid`, `nsp`, `type` |
@@ -1905,17 +1911,25 @@ transport refuses, a CONNECT to an unknown namespace, for which v1 logs only
 `socketio: connect without handler`, an unknown event without `OnRaw`, which v1 dropped
 silently when the socket had no per-socket middleware (`Conn.Use`), a `Data` value that
 cannot be encoded, and the `Data` of a `ConnectError` that is left out.
-Two v1 triggers are not logged in v2: a middleware or `OnConnect` rejection, which v1
-logs when no `OnError` is registered, and an emit's encoding error, which is returned
-to its caller. The [`logger` package documentation](../logger/logger.go) owns the levels
+Two v1 triggers have no `socketio: unhandled error` in v2: a middleware or `OnConnect`
+rejection, which v1 logs when no `OnError` is registered and which v2 has only in the `err` of the
+boundary record `socketio: namespace connect` at DEBUG, and an emit's encoding error, which is
+returned to its caller. The [`logger` package documentation](../logger/logger.go) owns the levels
 of the v1 records. Both v2 records log WARN unless an
 `OnError` handler receives the error (the namespace's on the server, 2.3S; the client's,
 2.3C; the table in 2.3 *v1 continuity*, *Callbacks*), which then lowers them to at most
 DEBUG. No `Hooks` field, chained or not
 (including `LoggingHooks`, the OTel bridge and `contrib/admin`), counts as a registered
 error handler.
-On top of these it adds `rtt` on pong, `rooms`, `except` and `local` on broadcast, and
-`socketio: adapter publish` / `socketio: adapter receive` start/end lines at `TRACE`.
+On top of these it adds `rtt` on pong, `rooms`, `except` and `local` on broadcast, `result` on
+event, `event`, `rtt` and `err` on ack, and
+`socketio: adapter publish` / `socketio: adapter receive` start/end lines at `TRACE`. The
+hooks that the table leaves out have `socketio: namespace connect start`, `socketio: event start`,
+`socketio: broadcast start` and `socketio: message queued` at `TRACE`, the boundary records
+`socketio: namespace connect` and `socketio: disconnect` at DEBUG, and for `WriteBufferFull` the
+`socketio: unhandled error` of the overflow. A new connection has no record of its own in this
+layer: `engineio: session open` has the session ID and the address. [OBSERVABILITY.md](OBSERVABILITY.md#records) has all
+keys.
 Broadcast `recipients` means successful local enqueues; also log `published`.
 `TestHooksCoverEveryHookPoint` (root) reflects over both structs, runs one scenario
 (handshake, upgrade, ping, connect with auth, event with ack, emit with ack,
@@ -1990,8 +2004,8 @@ event names to `_unknown` and dynamic namespaces to their registered pattern
 before creating metric attributes; raw names may remain in logs/spans. A received event is
 registered when `HandlerFound` is true. No hook says so of a sent one: without
 `WithEventAllowList` the first 200 names keep theirs. v2 has no dynamic namespaces. A CONNECT
-to a namespace that does not exist, which `ConnectEnd` gets with the error text
-`Invalid namespace`, counts under `_unknown`, and so does a close reason that is none of the
+to a namespace that does not exist, which `ConnectEnd` gets with
+`ErrUnknownNamespace`, counts under `_unknown`, and so does a close reason that is none of the
 documented ones. Session
 duration uses final transport; it does not represent duration per transport.
 

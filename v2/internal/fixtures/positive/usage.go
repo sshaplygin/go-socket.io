@@ -180,6 +180,43 @@ func SocketState(ctx context.Context, n *sio.Namespace, s *sio.Socket) error {
 	return s.LeaveAll()
 }
 
+// Commands covers the commands of an adapter, the flow control of a sender and the broadcast of
+// a packet.
+func Commands(ctx context.Context, n *sio.Namespace, s *sio.Socket) error {
+	if c := n.Commands(); c != nil {
+		assertType[sio.SocketCommander](c)
+		all := sio.BroadcastOptions{}
+		joined, err := c.SocketsJoin(ctx, all, []sio.Room{"room"})
+		if err != nil {
+			return err
+		}
+		assertType[sio.CommandResult](sio.CommandResult{LocalSockets: joined.LocalSockets, Published: joined.Published})
+		if _, err := c.SocketsLeave(ctx, all, []sio.Room{"room"}); err != nil {
+			return err
+		}
+		if _, err := c.DisconnectSockets(ctx, all, true); err != nil {
+			return err
+		}
+	}
+	if local, ok := n.LocalSockets().(sio.LocalCommander); ok {
+		if err := local.Join(s.ID(), []sio.Room{"room"}); err != nil {
+			return err
+		}
+		if err := local.Leave(s.ID(), []sio.Room{"room"}); err != nil {
+			return err
+		}
+		if err := local.Disconnect(s.ID(), false); err != nil {
+			return err
+		}
+	}
+	result, err := n.To("room").SendPacket(ctx, parser.Packet{Type: parser.Event, Data: json.RawMessage(`["message",1,2,3]`)})
+	if err != nil {
+		return err
+	}
+	assertType[sio.BroadcastResult](result)
+	return s.Flush(ctx)
+}
+
 // assertType proves assignability to the explicitly supplied result type. Like
 // the rest of this fixture it is compiled, never executed.
 func assertType[T any](T) {}

@@ -66,6 +66,7 @@ func ComposeContracts(l, audit *slog.Logger) sio.Options {
 	})
 	return sio.Options{
 		Logger: l, Adapter: externaladapter.New, Hooks: sio.ChainHooks(SocketHooks, sio.LoggingHooks(audit)),
+		PreviewExclude: []string{"/admin"},
 		Engine: engineio.Options{
 			Logger: l, Hooks: engineio.ChainHooks(EngineHooks, engineio.LoggingHooks(audit)),
 			PayloadPreviewBytes: 128, PayloadRedactor: RedactMessages,
@@ -92,10 +93,28 @@ func Observed(d engineio.Direction, upgrade error, reason string) string {
 	case engineio.RejectBadEIO, engineio.RejectBadTransport, engineio.RejectChecker, engineio.RejectUnknownSID,
 		engineio.RejectBadHandshakeMethod, engineio.RejectAccept, engineio.RejectNoHijacker, engineio.RejectInit,
 		engineio.RejectBadUpgrade, engineio.RejectBadMethod, engineio.RejectFlush, engineio.RejectFlushAgain,
-		engineio.RejectContentType, engineio.RejectTooLarge, engineio.RejectPost:
+		engineio.RejectContentType, engineio.RejectTooLarge, engineio.RejectPost, engineio.RejectServerClosed:
 		return reason
 	}
 	return d.String()
+}
+
+// ObservedSocket maps what the hooks of the Socket.IO layer get to the label of a metric.
+func ObservedSocket(connect, publish error, reason string) string {
+	switch {
+	case errors.Is(connect, sio.ErrUnknownNamespace):
+		return sio.ConnectResultUnknownNamespace
+	case publish != nil:
+		return sio.AdapterResultError
+	}
+	switch reason {
+	case sio.DisconnectReasonTransportClose, sio.DisconnectReasonTransportError, sio.DisconnectReasonPingTimeout,
+		sio.DisconnectReasonParseError, sio.DisconnectReasonShutdown, sio.DisconnectReasonClientDisconnect,
+		sio.DisconnectReasonServerDisconnect, sio.DisconnectReasonConnectTimeout,
+		sio.DisconnectReasonWriteBufferFull, sio.DisconnectReasonHandlerQueueFull:
+		return reason
+	}
+	return sio.AdapterResultOK
 }
 
 // Lifecycle covers the optional interfaces of an engineio.Conn.

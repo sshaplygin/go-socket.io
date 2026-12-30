@@ -71,8 +71,9 @@ func NewServer(opts *Options) *Server {
 	return s
 }
 
-// Close closes server. Accept returns io.EOF from then on. Every session not yet
-// returned by Accept, and every session whose handshake completes later, is closed
+// Close closes server. Accept returns io.EOF from then on, and a request that would open a
+// session is answered 503 Service Unavailable. Every session not yet
+// returned by Accept, and every session whose handshake has begun and completes later, is closed
 // and removed; sessions already accepted stay open. Close can be called several times,
 // also at the same time: a call that finds another one at work on the waiting session
 // does not wait for it.
@@ -130,8 +131,15 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	if sid == "" && r.Method != http.MethodOptions {
 		var started handshake
 		hs = &started
+		closed := isClosed(s.closed) // before the hook, whose Close comes to a handshake that has begun
 		s.startHandshake(hs, r, reqTransport)
 		defer func() { hs.end(hs.stage, errPanicked) }() // no effect unless something panics
+
+		if closed {
+			http.Error(w, "server shutting down", http.StatusServiceUnavailable)
+			s.refuse(hs, r, RejectServerClosed, nil)
+			return
+		}
 	}
 
 	if query.Get("EIO") != protocolVersion {

@@ -92,6 +92,7 @@ const (
 	RejectContentType        = "content type"
 	RejectTooLarge           = "too large"
 	RejectPost               = "post"
+	RejectServerClosed       = "server closed"
 )
 
 // The results of an upgrade that failed.

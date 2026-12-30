@@ -7,6 +7,7 @@ import (
 	"log/slog"
 	"sync"
 	"sync/atomic"
+	"time"
 
 	"github.com/sshaplygin/go-socket.io/v2/parser"
 )
@@ -15,8 +16,16 @@ var errHandlerQueueFull = errors.New("socketio: handler queue full")
 
 // inbound is an EVENT that waits for the worker of its socket.
 type inbound struct {
-	packet parser.Packet
-	size   int // of the payload and the attachments, towards Options.HandlerQueueBytes
+	packet  parser.Packet
+	size    int // of the payload and the attachments, towards Options.HandlerQueueBytes
+	arrived time.Time
+	name    string // of a discarded event, whose packet has only the ID left
+}
+
+// discard keeps of e what its hooks get: many ended sockets, whose handlers run on, can wait for
+// their worker.
+func (e *inbound) discard() {
+	*e = inbound{packet: parser.Packet{ID: e.packet.ID}, arrived: e.arrived, name: clip(eventName(e.packet.Data), loggedName)}
 }
 
 // receive takes an EVENT or ACK for the socket. It runs on the reader and waits for nothing:
@@ -27,7 +36,7 @@ func (s *Socket) receive(p parser.Packet) {
 		s.resolve(p)
 		return
 	}
-	e := inbound{packet: p, size: len(p.Data)}
+	e := inbound{packet: p, size: len(p.Data), arrived: time.Now()}
 	for _, b := range p.Attachments {
 		e.size += len(b)
 	}
@@ -38,7 +47,7 @@ func (s *Socket) receive(p parser.Packet) {
 	if connected && !full {
 		s.queue = append(s.queue, e)
 		s.queued += e.size
-		s.wake()
+		s.wake(true)
 	}
 	s.mu.Unlock()
 	switch {
@@ -49,15 +58,49 @@ func (s *Socket) receive(p parser.Packet) {
 	}
 }
 
-// wake starts the worker unless it runs. mu is held.
-func (s *Socket) wake() {
-	if s.working {
+// wake starts the worker unless it runs or ConnectEnd has not returned, after which
+// startWorker makes up for it. app tells whether the worker runs code of the application, other
+// than its log handler. mu is held.
+func (s *Socket) wake(app bool) {
+	if s.working || !s.reported {
 		return
 	}
-	s.working = true
-	s.nsp.srv.userCode.enter()
+	s.working, s.logsOnly = true, !app
+	s.workers().enter()
 	go s.work(nil)
 }
+
+// workers returns the count that the worker of s is in.
+func (s *Socket) workers() *userCode {
+	if s.logsOnly {
+		return &s.nsp.srv.logging
+	}
+	return &s.nsp.srv.userCode
+}
+
+// startWorker lets the worker run, now that ConnectEnd has returned: no event and no Disconnect
+// is reported before it. What has arrived meanwhile starts the worker here, also the end of the
+// socket, which release then has not counted.
+func (s *Socket) startWorker() {
+	crowded := false
+	s.mu.Lock()
+	s.reported = true
+	switch {
+	case !s.acked:
+	case s.ended:
+		s.wake(s.watched())
+		crowded = s.ses.outlives(s)
+	case len(s.queue) > 0:
+		s.wake(true)
+	}
+	s.mu.Unlock()
+	if crowded {
+		s.ses.fail(reasonHandlerQueueFull, s.nsp.name, errEndedSockets)
+	}
+}
+
+// watched reports whether the application is told of the end of s.
+func (s *Socket) watched() bool { return s.calls.onDisconnect != nil || s.nsp.srv.opts.Hooks != nil }
 
 // task is what the worker does next.
 type task int
@@ -65,47 +108,62 @@ type task int
 const (
 	rest          task = iota // the worker has ended
 	runEvent                  // call the handler of the event
+	skipEvent                 // report the event, which the end of the socket has discarded
+	reportEnd                 // call the Disconnect hook
 	runDisconnect             // call OnDisconnect
 )
 
 // next decides what the worker does. An event that it returns has started: Disconnect can
 // return before the first line of the handler runs, but no event starts after that.
-func (s *Socket) next() (task, parser.Packet) {
+func (s *Socket) next() (task, inbound) {
 	s.mu.Lock()
-	switch {
-	case !s.ended && len(s.queue) > 0:
+	if len(s.queue) > 0 {
 		e := s.queue[0]
 		s.queue[0] = inbound{} // the array lives on
 		s.queue = s.queue[1:]
 		s.queued -= e.size
+		todo := runEvent
+		if s.ended {
+			todo = skipEvent
+		}
 		s.mu.Unlock()
-		return runEvent, e.packet
-	case s.ended && s.calls.onDisconnect != nil && !s.parted:
-		s.parted = true
-		s.mu.Unlock()
-		return runDisconnect, parser.Packet{}
+		return todo, e
+	}
+	if s.ended {
+		todo := rest
+		switch {
+		case s.parted < reportEnd:
+			todo = reportEnd
+		case s.parted < runDisconnect && s.calls.onDisconnect != nil:
+			todo = runDisconnect
+		}
+		if todo != rest {
+			s.parted = todo
+			s.mu.Unlock()
+			return todo, inbound{}
+		}
 	}
 	s.working = false
 	s.queue = nil
-	ended := s.ended
+	outlived, workers := s.outlived, s.workers()
 	s.mu.Unlock()
-	if ended {
+	if outlived {
 		s.ses.workerReturned()
 	}
-	s.nsp.srv.userCode.leave()
-	return rest, parser.Packet{}
+	workers.leave()
+	return rest, inbound{}
 }
 
 // work is the worker of a socket whose CONNECT ack was queued: the one goroutine that runs
 // code of the application for it. It handles the events one after another in the order of
-// arrival, then, when the socket has ended, runs OnDisconnect, after which nothing of the
-// application runs for the socket. It ends when nothing is left to do, so an idle socket has
-// no goroutine and no queue.
+// arrival. When the socket has ended, it reports the discarded events and the end to the hooks
+// and runs OnDisconnect, after which nothing of the application runs for the socket. It ends
+// when nothing is left to do, so an idle socket has no goroutine and no queue.
 //
 // Code of the application can end the goroutine with runtime.Goexit wherever it runs: in a
-// handler, in OnDisconnect, and in OnError, the Error method or the log handler that conclude
-// calls. Another goroutine then goes on, first with what is left to do for current, the event
-// that was handled.
+// handler, in OnDisconnect, in a hook, and in OnError, the Error method or the log handler that
+// conclude calls. Another goroutine then goes on, first with what is left to do for current,
+// the event that was handled.
 func (s *Socket) work(current *call) {
 	rested := false
 	defer func() {
@@ -123,14 +181,22 @@ func (s *Socket) work(current *call) {
 		current = nil
 	}
 	for {
-		todo, p := s.next()
+		todo, e := s.next()
 		switch todo {
 		case runEvent:
-			c, args := s.newCall(p)
+			c, args := s.newCall(e)
 			current = c
+			s.report(c)
 			c.outcome = s.dispatch(c, args)
 			s.conclude(c)
 			current = nil
+		case skipEvent:
+			current = s.discarded(e)
+			s.report(current)
+			s.conclude(current)
+			current = nil
+		case reportEnd:
+			s.nsp.srv.hooks.Disconnect(context.WithoutCancel(s.ctx), s.info(), s.reason, s.lived)
 		case runDisconnect:
 			s.calls.onDisconnect(context.WithoutCancel(s.ctx), s, s.reason)
 		default:
@@ -144,7 +210,12 @@ func (s *Socket) work(current *call) {
 // many times the bytes of the packet, and a typed handler needs them no longer once they are
 // decoded.
 type call struct {
-	name    string
+	info    EventInfo
+	arrived time.Time
+	hook    context.Context // that EventStart returned
+	ctx     context.Context // of the application code: that of the socket with the values of hook
+	handler handler         // of the descriptor, nil without one
+	raw     RawHandler
 	ack     *responder // nil when the client asked for no acknowledgement
 	outcome outcome    // that of runtime.Goexit until the handler has returned
 	step    step       // of conclude: the last one that has started
@@ -156,18 +227,63 @@ type step int
 const (
 	running step = iota
 	answering
+	observing // the EventEnd hook
 	reporting // to OnError
 	logging
 )
 
-func (s *Socket) newCall(p parser.Packet) (*call, parser.Arguments) {
-	name, args, _ := parser.EventArguments(p) // no error: the assembler has accepted p
-	c := &call{name: name, outcome: outcome{failure: handlerFailed, err: errCallbackExited}}
-	if p.ID != nil {
-		c.ack = &responder{s: s, id: *p.ID}
+// newCall looks the handler of e up, when the event starts, because it can be registered on a
+// live namespace.
+func (s *Socket) newCall(e inbound) (*call, parser.Arguments) {
+	name, args, _ := parser.EventArguments(e.packet) // no error: the assembler has accepted it
+	c := &call{
+		info: EventInfo{Socket: s.info(), Event: name}, arrived: e.arrived, hook: s.ctx, ctx: s.ctx,
+		outcome: outcome{failure: handlerFailed, err: errCallbackExited},
+	}
+	c.handler, c.raw = s.nsp.handler(name)
+	c.info.HandlerFound = c.handler != nil
+	if id := e.packet.ID; id != nil {
+		c.info.AckID, c.info.NeedAck = *id, true
+		c.ack = &responder{s: s, id: *id}
 	}
 	return c, args
 }
+
+// discarded returns the call for the hooks of e, which the end of the socket has discarded. Only
+// the EventEnd hook is left of its steps.
+func (s *Socket) discarded(e inbound) *call {
+	h, _ := s.nsp.handler(e.name)
+	c := &call{
+		info: EventInfo{Socket: s.info(), Event: e.name, HandlerFound: h != nil}, arrived: e.arrived, hook: s.ctx, ctx: s.ctx,
+		outcome: outcome{failure: neverStarted, err: ErrSocketClosed}, step: answering,
+	}
+	if id := e.packet.ID; id != nil {
+		c.info.AckID, c.info.NeedAck = *id, true
+	}
+	return c
+}
+
+// report calls the EventStart hook for c.
+func (s *Socket) report(c *call) {
+	c.hook = s.nsp.srv.hooks.EventStart(s.ctx, c.info)
+	c.ctx = withValues(s.ctx, c.hook)
+}
+
+// withValues returns a context with the values of observed, which a Start hook returned for life,
+// and the end of life. It is life when the hook returned that.
+func withValues(life, observed context.Context) context.Context {
+	if observed == life {
+		return life
+	}
+	return observedContext{life, observed}
+}
+
+type observedContext struct {
+	context.Context
+	values context.Context
+}
+
+func (c observedContext) Value(key any) any { return c.values.Value(key) }
 
 // handler runs a typed handler. acked tells whether the client wants the result: when it does
 // not, the result is not encoded.
@@ -189,7 +305,27 @@ const (
 	invalidPayload
 	unknownEvent
 	invalidResult // the result of the handler has no encoding, or one over a limit
+	neverStarted  // the socket had ended
 )
+
+// concerns reports whether the failure is one for OnError and the log. That the socket had ended
+// is none.
+func (f failure) concerns() bool { return f != succeeded && f != neverStarted }
+
+// result returns the EventResult.Result of the failure.
+func (f failure) result() string {
+	switch f {
+	case succeeded:
+		return EventResultOK
+	case invalidPayload:
+		return EventResultDecodeError
+	case unknownEvent:
+		return EventResultNoHandler
+	case neverStarted:
+		return EventResultClosed
+	}
+	return EventResultError
+}
 
 // reply returns the acknowledgement of the failure.
 func (f failure) reply() parser.Arguments {
@@ -202,38 +338,42 @@ func (f failure) reply() parser.Arguments {
 	return failureReply(codeInternal, "internal error")
 }
 
-// dispatch calls the handler of c: the one of the descriptor, else OnRaw. Both are looked up
-// here, when the event starts, because they can be registered on a live namespace.
+// dispatch calls the handler of c: the one of the descriptor, else OnRaw.
 func (s *Socket) dispatch(c *call, args parser.Arguments) outcome {
-	h, raw := s.nsp.handler(c.name)
 	switch {
-	case h != nil:
-		return h(s.ctx, s, args, c.ack != nil)
-	case raw != nil:
-		e := RawEvent{Name: c.name, Args: args}
+	case c.handler != nil:
+		return c.handler(c.ctx, s, args, c.ack != nil)
+	case c.raw != nil:
+		e := RawEvent{Name: c.info.Event, Args: args}
 		if c.ack != nil {
 			e.Ack = c.ack
 		}
-		if err := raw(s.ctx, s, e); err != nil {
+		if err := c.raw(c.ctx, s, e); err != nil {
 			return failed(err)
 		}
 		return outcome{}
 	}
-	return outcome{failure: unknownEvent, err: fmt.Errorf("socketio: no handler for the event %q", clip(c.name, loggedName))}
+	return outcome{failure: unknownEvent, err: fmt.Errorf("socketio: no handler for the event %q", clip(c.info.Event, loggedName))}
 }
 
-// conclude does what follows the handler of c: it answers, and gives a failure to OnError and
-// to the log. A step has started before code of the application runs in it, so when that ends
-// the goroutine, the next call of conclude goes on behind it: no step is repeated or left out.
+// conclude does what follows the handler of c: it answers, calls the EventEnd hook, and gives a
+// failure to OnError and to the log. A step has started before code of the application runs in
+// it, so when that ends the goroutine, the next call of conclude goes on behind it: no step is
+// repeated or left out.
 func (s *Socket) conclude(c *call) {
 	for c.step < logging {
 		c.step++
 		switch c.step {
 		case answering:
 			s.answer(c)
+		case observing:
+			s.nsp.srv.hooks.EventEnd(c.hook, c.info, EventResult{
+				Result: c.outcome.failure.result(), Err: c.outcome.err,
+				AckQueued: c.ack != nil && c.ack.queued.Load(), Duration: time.Since(c.arrived),
+			})
 		case reporting:
-			if c.outcome.failure != succeeded && s.calls.onError != nil {
-				s.calls.onError(s.ctx, s, c.outcome.err)
+			if c.outcome.failure.concerns() && s.calls.onError != nil {
+				s.calls.onError(c.ctx, s, c.outcome.err)
 			}
 		case logging:
 			s.logFailure(c)
@@ -256,7 +396,7 @@ func (s *Socket) answer(c *call) {
 			return
 		}
 		if c.outcome.failure == succeeded {
-			c.outcome = unencoded(c.name, err)
+			c.outcome = unencoded(c.info.Event, err)
 		} // else the AckError is over a limit
 	}
 	if c.outcome.failure == succeeded {
@@ -270,25 +410,21 @@ func (s *Socket) answer(c *call) {
 // logFailure logs the failure of c, at DEBUG when OnError has got it.
 func (s *Socket) logFailure(c *call) {
 	o := c.outcome
-	if o.failure == succeeded {
+	if !o.failure.concerns() {
 		return
 	}
 	level := slog.LevelWarn
 	if s.calls.onError != nil {
 		level = slog.LevelDebug
 	}
-	var text any = o.err
-	var private *payloadError // also in the error of a handler that returns that of its EmitWithAck
-	if errors.As(o.err, &private) {
-		text = private.logged()
-	}
+	text := loggedError(o.err)
 	args := []any{"sid", s.ses.conn.ID(), "nsp", clip(s.nsp.name, loggedName)}
 	message := "socketio: unhandled error"
 	if o.failure == handlerFailed {
 		message = "socketio: handler error"
-		args = append(args, "event", clip(c.name, loggedName))
+		args = append(args, "event", clip(c.info.Event, loggedName))
 	}
-	s.nsp.srv.log.Log(context.Background(), level, message, append(args, "err", text)...)
+	s.nsp.srv.log.Log(c.ctx, level, message, append(args, "err", text)...)
 }
 
 var errAnswered = errors.New("socketio: the event has been acknowledged")
@@ -298,6 +434,7 @@ type responder struct {
 	s        *Socket
 	id       uint64
 	answered atomic.Bool
+	queued   atomic.Bool // the answer
 }
 
 // Respond implements RawAck. An answer that cannot be encoded leaves the event unanswered.
@@ -324,7 +461,9 @@ func (r *responder) send(g group) error {
 	if !r.answered.CompareAndSwap(false, true) {
 		return errAnswered
 	}
-	return r.s.send(g)
+	err := r.s.submit(g, 0, nil)
+	r.queued.Store(err == nil)
+	return err
 }
 
 // resolve completes the request that p answers. A late, repeated or unknown ID completes
@@ -352,8 +491,8 @@ func (s *Socket) settleAck(id uint64, answer *parser.Packet) bool {
 	return true
 }
 
-// userCode counts the goroutines that run code of the application: the CONNECT tasks and the
-// workers. Its lock is innermost.
+// userCode counts the goroutines that run code of the application: the CONNECT tasks, the
+// reports of refused CONNECTs and the workers. Its lock is innermost.
 type userCode struct {
 	mu   sync.Mutex
 	n    int

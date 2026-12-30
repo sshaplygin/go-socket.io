@@ -73,6 +73,27 @@ func TestNamespaceNormalization(t *testing.T) {
 	}
 }
 
+// TestNamespaceWithoutComma: a namespace that ends the envelope needs no comma, which Encode
+// writes always. A packet that needs data is still rejected, and what follows the name is part
+// of it.
+func TestNamespaceWithoutComma(t *testing.T) {
+	for wire, want := range map[string]Packet{
+		"0/admin":        {Type: Connect, Namespace: "/admin"},
+		"1/admin":        {Type: Disconnect, Namespace: "/admin"},
+		"0/":             {Type: Connect, Namespace: "/"},
+		`0/admin{"a":1}`: {Type: Connect, Namespace: `/admin{"a":1}`},
+	} {
+		if p, err := Decode([]byte(wire), nil, Limits{}); err != nil || !reflect.DeepEqual(p, want) {
+			t.Errorf("Decode(%s) = %#v, %v", wire, p, err)
+		}
+	}
+	for _, wire := range []string{"2/room", "3/room", "4/room", `2/room["x"]`, "0/a\n", "0/a\x00"} {
+		if p, err := Decode([]byte(wire), nil, Limits{}); !errors.Is(err, ErrInvalid) {
+			t.Errorf("Decode(%q) = %#v, %v", wire, p, err)
+		}
+	}
+}
+
 func TestMalformed(t *testing.T) {
 	cases := []string{"", "7", "0null", "0[]", "1{}", "2", "3", "4", "2[]", "2[true]", `2["connect"]`, `2["disconnecting"]`, `3{}`, `4[]`, `2["x"]garbage`, "5-[]", `50-["x"]`, `5+1-["x"]`, `51.0-["x"]`, `51e0-["x"]`, `599999999999999999999999-["x"]`, `51-["x",{"_placeholder":true,"num":1}]`, `51-["x",{"_placeholder":true,"num":0.5}]`, `51-["x",{"_placeholder":true,"num":"0"}]`, `51-["x",{"_placeholder":true}]`, `51-["x",{"_placeholder":true,"num":-1}]`, `2/room`, `39007199254740992[]`, `3999999999999999999999[]`, `2["x",`, "2[\"\xff\"]", "1/a\n,", "2/room,[null]"}
 	for _, body := range cases {

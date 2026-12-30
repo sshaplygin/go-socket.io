@@ -24,6 +24,7 @@ const (
 var (
 	errTooManyConnects = errors.New("too many concurrent connects")
 	errConnectWait     = errors.New("socketio: CONNECT not started within ConnectTimeout")
+	errRefusedConnects = errors.New("socketio: the hooks of too many refused CONNECTs still run")
 	errCallbackExited  = errors.New("the callback ended its goroutine")
 )
 
@@ -46,8 +47,7 @@ const (
 )
 
 // connect starts the CONNECT task of p, queues it or refuses it. It runs on the reader and
-// waits for no callback. The answer of a namespace without callbacks is queued when it
-// returns.
+// waits for no callback and no hook. Without either, the answer is queued when it returns.
 //
 // A session holds at most one CONNECT for each namespace: a socket in sockets, whose task
 // may still run, or an entry of waiting (session.lookup). Only the reader adds a CONNECT, and
@@ -66,7 +66,7 @@ func (ses *session) connect(p parser.Packet) error {
 		return nil
 	}
 	if n == nil {
-		ses.refuse(p.Namespace, errInvalidNamespace)
+		ses.refuse(p.Namespace, ErrUnknownNamespace)
 		return nil
 	}
 	w := &waitingConnect{nsp: n, auth: p.Data}
@@ -81,9 +81,9 @@ func (ses *session) connect(p parser.Packet) error {
 	case errors.Is(err, errTooManyConnects):
 		ses.refuse(n.name, err)
 	case err != nil:
-		ses.fail(reasonWriteBufferFull, n.name, err)
+		ses.overflow(SocketInfo{SID: ses.conn.ID(), Namespace: n.name})
 	case s == nil: // it waits, or the session has ended
-	case s.calls.middleware == nil && s.calls.onConnect == nil:
+	case s.calls.middleware == nil && s.calls.onConnect == nil && ses.srv.opts.Hooks == nil:
 		s.connect()
 	default:
 		go s.connect()
@@ -202,7 +202,7 @@ func (ses *session) vacate(s *Socket) {
 	ses.mu.Unlock()
 	switch {
 	case err != nil:
-		ses.fail(reasonWriteBufferFull, w.nsp.name, err)
+		ses.overflow(SocketInfo{SID: ses.conn.ID(), Namespace: w.nsp.name})
 	case next != nil:
 		go next.connect()
 	}
@@ -230,16 +230,46 @@ func (ses *session) overdue(w *waitingConnect) {
 	}
 }
 
-// refuse answers a CONNECT that gets no task and logs it.
+// refuse answers a CONNECT that gets no task, logs it and reports it to the hooks. They run on a
+// goroutine of their own, at most maxWaiting for a session, not on the reader.
 func (ses *session) refuse(nsp string, cause error) {
+	srv, info := ses.srv, SocketInfo{SID: ses.conn.ID(), Namespace: nsp}
+	ses.mu.Lock()
+	if ses.state != sessionOpen {
+		ses.mu.Unlock()
+		return
+	}
+	ses.refused++
+	crowded := ses.refused > maxWaiting
+	srv.userCode.enter() // before the answer, for a Shutdown that comes behind it
+	ses.mu.Unlock()
+	returned := func() {
+		ses.mu.Lock()
+		ses.refused--
+		ses.mu.Unlock()
+		srv.userCode.leave()
+	}
+
 	answer, _ := rejection(nsp, cause.Error(), nil)
-	err := ses.out.push(answer)
-	switch {
-	case err == nil:
-		ses.srv.log.Warn("socketio: unhandled error",
-			"sid", ses.conn.ID(), "nsp", clip(nsp, loggedName), "err", cause)
-	case !errors.Is(err, ErrSocketClosed): // else the session drains or has ended
-		ses.fail(reasonWriteBufferFull, nsp, err)
+	if err := ses.out.push(answer); err != nil {
+		returned()
+		if !errors.Is(err, ErrSocketClosed) { // else the session drains or has ended
+			if errors.Is(cause, ErrUnknownNamespace) {
+				info.Namespace = "" // the client has chosen it, and metrics have it
+			}
+			ses.overflow(info)
+		}
+		return
+	}
+	go func() {
+		defer returned()
+		start, ctx := time.Now(), ses.ctx
+		defer func() { srv.hooks.ConnectEnd(ctx, info, cause, time.Since(start)) }()
+		ctx = srv.hooks.ConnectStart(ctx, info)
+	}()
+	srv.log.WarnContext(ses.ctx, "socketio: unhandled error", "sid", info.SID, "nsp", clip(nsp, loggedName), "err", cause)
+	if crowded {
+		ses.fail(reasonHandlerQueueFull, nsp, errRefusedConnects)
 	}
 }
 
@@ -276,35 +306,30 @@ func (s *Socket) rejection(cause error) (answer group, omitted error) {
 	return full, nil
 }
 
-// connect runs the CONNECT task: the middleware, OnConnect, the answer, OnError and, for a
-// socket that ended while an OnConnect ran that returned nil, OnDisconnect. The task ends with
-// the answer or without one (Socket.finish), at the deadline at the latest; its slot stays in
-// use until its steps are done.
+// connect runs the CONNECT task: the ConnectStart hook, the middleware, OnConnect, the answer, the
+// ConnectEnd hook, OnError and, for a socket that ended while an OnConnect ran that returned nil,
+// OnDisconnect. The task ends with the answer or without one (Socket.finish), at the deadline at
+// the latest; its slot stays in use until its steps are done.
+//
+// The worker of the socket starts behind ConnectEnd, so that hook is the first one of the socket.
 func (s *Socket) connect() {
-	if s.calls.middleware == nil && s.calls.onConnect == nil {
-		if s.advance(true) {
-			s.open()
-		}
-		s.ses.vacate(s)
-		return
-	}
-	ctx, cancel := context.WithTimeout(s.ctx, s.nsp.srv.opts.ConnectTimeout)
-	stop := context.AfterFunc(ctx, func() { s.expire(ctx) })
-	t := &connectTask{s: s, ctx: ctx, err: errCallbackExited}
+	t := &connectTask{s: s, hook: s.ctx, ctx: s.ctx, err: errCallbackExited}
 	t.steps = []func(){
-		t.callbacks,
-		func() { s.expire(ctx) },
-		t.phrase, t.answer, t.logOmitted, t.report, t.leave,
-		func() { stop(); cancel(); s.ses.vacate(s) },
+		func() { t.hook = s.nsp.srv.hooks.ConnectStart(s.ctx, s.info()) },
+		t.limit, t.callbacks,
+		func() { s.expire(t.ctx) },
+		t.phrase, t.answer, t.end, s.startWorker, t.logOmitted, t.report, t.leave, t.free,
 	}
 	t.run()
 }
 
-// connectTask is a CONNECT task with callbacks.
+// connectTask is a CONNECT task.
 type connectTask struct {
 	s     *Socket
-	ctx   context.Context
-	steps []func() // that have not started
+	hook  context.Context // that ConnectStart returned
+	ctx   context.Context // of the callbacks: that of the socket with the values of hook and the deadline
+	stop  func()          // of the deadline, nil without callbacks
+	steps []func()        // that have not started
 
 	called   bool  // OnConnect has started
 	err      error // of the callbacks; errCallbackExited until they have returned
@@ -336,8 +361,48 @@ func (t *connectTask) run() {
 	returned = true
 }
 
+// limit starts the deadline of the callbacks, if there are any.
+func (t *connectTask) limit() {
+	s := t.s
+	if s.calls.middleware == nil && s.calls.onConnect == nil {
+		return
+	}
+	ctx, cancel := context.WithTimeout(withValues(s.ctx, t.hook), s.nsp.srv.opts.ConnectTimeout)
+	stop := context.AfterFunc(ctx, func() { s.expire(ctx) })
+	t.ctx, t.stop = ctx, func() { stop(); cancel() }
+}
+
+// free ends the deadline and gives the slot back.
+func (t *connectTask) free() {
+	if t.stop != nil {
+		t.stop()
+	}
+	t.s.ses.vacate(t.s)
+}
+
+// end calls the ConnectEnd hook.
+func (t *connectTask) end() {
+	t.s.nsp.srv.hooks.ConnectEnd(t.hook, t.s.info(), t.result(), time.Since(t.s.created))
+}
+
+// result returns why the client got no CONNECT ack, or nil.
+func (t *connectTask) result() error {
+	t.s.mu.Lock()
+	acked, reason := t.s.acked, t.s.reason
+	t.s.mu.Unlock()
+	switch {
+	case acked:
+		return nil
+	case t.rejected:
+		return t.err
+	case reason == reasonConnectTimeout:
+		return context.DeadlineExceeded
+	}
+	return fmt.Errorf("%w: %s", ErrSocketClosed, reason)
+}
+
 // callbacks calls the middleware and OnConnect until one fails. When the task ends meanwhile,
-// only the last step is left.
+// only the ConnectEnd hook and the last step are left.
 func (t *connectTask) callbacks() {
 	s := t.s
 	for _, m := range s.calls.middleware {
@@ -347,12 +412,12 @@ func (t *connectTask) callbacks() {
 		}
 		s.expire(t.ctx)
 		if !s.advance(false) {
-			t.steps = t.steps[len(t.steps)-1:]
+			t.steps = []func(){t.end, t.free}
 			return
 		}
 	}
 	if !s.advance(true) {
-		t.steps = t.steps[len(t.steps)-1:]
+		t.steps = []func(){t.end, t.free}
 		return
 	}
 	if s.calls.onConnect != nil {
@@ -383,7 +448,7 @@ func (t *connectTask) answer() {
 
 func (t *connectTask) logOmitted() {
 	if t.rejected && t.omitted != nil {
-		t.s.nsp.srv.log.Warn("socketio: unhandled error",
+		t.s.nsp.srv.log.WarnContext(t.ctx, "socketio: unhandled error",
 			"sid", t.s.ses.conn.ID(), "nsp", clip(t.s.nsp.name, loggedName), "err", t.omitted)
 	}
 }
@@ -493,8 +558,12 @@ func (s *Socket) open() {
 	s.mu.Lock()
 	if !s.ended {
 		if s.ses.answer(s, append([]group{ack}, s.held...)) {
-			s.acked = true
+			s.acked, s.since = true, time.Now()
 			s.held = nil
+			for _, written := range s.flushes {
+				s.ses.out.flush(written)
+			}
+			s.flushes = nil
 			if s.leaving != stay {
 				crowded = s.finish(reasonServerDisconnect, s.farewell())
 			}

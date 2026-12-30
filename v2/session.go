@@ -18,15 +18,15 @@ import (
 // The reasons for which this layer ends a socket (docs/ROADMAP.md, 2.3 Disconnect
 // reasons). The sockets of a session that Engine.IO ended get its engineio.CloseReason.
 const (
-	reasonTransportClose   = string(engineio.CloseTransportClose)
-	reasonTransportError   = string(engineio.CloseTransportError)
-	reasonParseError       = string(engineio.CloseParseError)
-	reasonShutdown         = string(engineio.CloseServerShuttingDown)
-	reasonWriteBufferFull  = "write buffer full"
-	reasonHandlerQueueFull = "handler queue full"
-	reasonConnectTimeout   = "connect timeout"
-	reasonServerDisconnect = "server namespace disconnect"
-	reasonClientDisconnect = "client namespace disconnect"
+	reasonTransportClose   = DisconnectReasonTransportClose
+	reasonTransportError   = DisconnectReasonTransportError
+	reasonParseError       = DisconnectReasonParseError
+	reasonShutdown         = DisconnectReasonShutdown
+	reasonWriteBufferFull  = DisconnectReasonWriteBufferFull
+	reasonHandlerQueueFull = DisconnectReasonHandlerQueueFull
+	reasonConnectTimeout   = DisconnectReasonConnectTimeout
+	reasonServerDisconnect = DisconnectReasonServerDisconnect
+	reasonClientDisconnect = DisconnectReasonClientDisconnect
 )
 
 // Violations of the state of a namespace (docs/ROADMAP.md, 2.3 Packets by state).
@@ -36,9 +36,6 @@ var (
 	errNotConnected  = errors.New("socketio: DISCONNECT for a namespace that is not connected")
 	errConnectError  = errors.New("socketio: CONNECT_ERROR from a client")
 )
-
-// errInvalidNamespace answers a CONNECT to an unknown namespace with the text of Node.
-var errInvalidNamespace = errors.New("Invalid namespace") //nolint:staticcheck // the wire text of Node
 
 // loggedName bounds the bytes of a namespace name that the peer chose in a log record.
 const loggedName = 256
@@ -72,8 +69,9 @@ const (
 // under these locks, except the four adapter methods that the Adapter documentation names,
 // which run under Socket.mu.
 //
-// A log handler is the only code of the application that runs on the reader. One that blocks
-// delays the heartbeat of its session (Options.Logger).
+// A log handler, also in LoggingHooks, and the WriteBufferFull hook of a session that has ended are
+// the only code of the application that runs on the reader. A log handler that blocks delays the
+// heartbeat of its session (Options.Logger).
 type session struct {
 	srv    *Server
 	conn   engineConn // its HandshakeRequest is the request that opened the session
@@ -96,7 +94,8 @@ type session struct {
 	tasks     map[*Socket]struct{} // at most Options.MaxConcurrentConnects
 	authBytes int                  // of waiting and of the pending sockets, at most Options.HandlerQueueBytes
 
-	outlived int // sockets that have ended and whose worker has not
+	outlived int // sockets that have ended and whose worker, which runs code of the application, has not
+	refused  int // CONNECT_ERRORs without a task whose hooks run
 }
 
 // maxOutlived bounds session.outlived while the session is open. Without it a client could
@@ -148,7 +147,7 @@ func (ses *session) end(reason string) bool {
 	defer close(ses.done)
 	defer ses.srv.forget(ses)
 	if err := ses.conn.CloseWithReason(engineReason(reason)); err != nil {
-		ses.srv.log.Debug("socketio: session close failed", "sid", ses.conn.ID(), "err", err)
+		ses.srv.log.DebugContext(ses.conn.LifetimeContext(), "socketio: session close failed", "sid", ses.conn.ID(), "err", err)
 	}
 	return own
 }
@@ -234,7 +233,8 @@ func (ses *session) endSockets() {
 }
 
 // fail ends the session because of err, which concerns the namespace nsp ("" when it is not
-// known), and logs err unless the session had already ended.
+// known), and logs err unless the session had already ended. An overflow of the outbound queue
+// has a hook instead (overflow).
 func (ses *session) fail(reason, nsp string, err error) {
 	if !ses.end(reason) {
 		return
@@ -243,7 +243,16 @@ func (ses *session) fail(reason, nsp string, err error) {
 	if nsp != "" {
 		args = append(args, "nsp", clip(nsp, loggedName))
 	}
-	ses.srv.log.Warn("socketio: unhandled error", append(args, "err", err)...)
+	ses.srv.log.WarnContext(ses.conn.LifetimeContext(), "socketio: unhandled error", append(args, "err", err)...)
+}
+
+// overflow ends the session because its outbound queue is full, and calls the WriteBufferFull
+// hook, whose record is that of the error, unless the session had already ended. s has the
+// socket or the namespace whose packet did not fit.
+func (ses *session) overflow(s SocketInfo) {
+	if ses.end(reasonWriteBufferFull) {
+		ses.srv.hooks.WriteBufferFull(ses.conn.LifetimeContext(), s)
+	}
 }
 
 // release frees the namespace of s, which ends, returns what a pending s has reserved and
@@ -254,16 +263,13 @@ func (ses *session) fail(reason, nsp string, err error) {
 // The end of the session comes before the farewell: a pending CONNECT then gets no answer, and
 // a connected socket a DISCONNECT only when Socket.Close ends the session.
 //
-// It counts s in outlived when its worker runs, and reports whether that is one too many for
-// an open session, which the caller then ends. The bound does not cut a drain short.
+// It counts s in outlived when its worker runs, and reports whether that is one too many
+// (counts), for which the caller ends the session.
 func (ses *session) release(s *Socket, farewell *group) (crowded bool) {
 	ses.mu.Lock()
 	defer ses.mu.Unlock()
 	delete(ses.sockets, s.nsp.name)
-	if s.working {
-		ses.outlived++
-		crowded = ses.state == sessionOpen && ses.outlived > maxOutlived
-	}
+	crowded = ses.counts(s)
 	var groups []group
 	if farewell != nil && (ses.state == sessionOpen || ses.farewells && s.acked) {
 		groups = append(groups, *farewell)
@@ -277,7 +283,26 @@ func (ses *session) release(s *Socket, farewell *group) (crowded bool) {
 	return crowded
 }
 
-// workerReturned takes a socket that release has counted out of outlived.
+// counts counts s, which ends or has ended, in outlived when its worker runs code of the
+// application, and reports whether that is one too many for an open session. The bound does not
+// cut a drain short. The locks of s and ses are held.
+func (ses *session) counts(s *Socket) (crowded bool) {
+	if !s.working || s.logsOnly {
+		return false
+	}
+	s.outlived = true
+	ses.outlived++
+	return ses.state == sessionOpen && ses.outlived > maxOutlived
+}
+
+// outlives is counts for a socket that release has found without a worker. The lock of s is held.
+func (ses *session) outlives(s *Socket) (crowded bool) {
+	ses.mu.Lock()
+	defer ses.mu.Unlock()
+	return ses.counts(s)
+}
+
+// workerReturned takes a socket that counts has counted out of outlived.
 func (ses *session) workerReturned() {
 	ses.mu.Lock()
 	defer ses.mu.Unlock()
@@ -407,7 +432,7 @@ func (ses *session) endReason() string {
 
 // dropped logs a packet that has no receiver.
 func (ses *session) dropped(p parser.Packet) {
-	ses.srv.log.Debug("socketio: packet dropped",
+	ses.srv.log.DebugContext(ses.conn.LifetimeContext(), "socketio: packet dropped",
 		"sid", ses.conn.ID(), "nsp", clip(p.Namespace, loggedName), "type", p.Type.String())
 }
 
@@ -433,10 +458,10 @@ func (ses *session) write() {
 // writeQueued writes queued groups and returns their budget. On polling it writes the
 // groups that are queued when the client polls, up to pollingBody, in the response to that
 // poll. On websocket it writes one group.
-func (ses *session) writeQueued() error {
+func (ses *session) writeQueued() (err error) {
 	var groups []group
-	defer func() { ses.out.done(groups) }()
-	_, err := ses.conn.WriteBatch(func() []payload.Packet {
+	defer func() { ses.out.done(groups, err == nil) }()
+	_, err = ses.conn.WriteBatch(func() []payload.Packet {
 		groups = ses.out.take(pollingBody)
 		return messages(groups)
 	})

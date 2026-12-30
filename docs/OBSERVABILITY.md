@@ -257,7 +257,21 @@ A slow hook holds what a slow callback in its place would: `ConnectStart` and `C
 hooks of more than 64 refused CONNECTs of a session run at the same time, or those of more than 64
 ended sockets, the session ends with `handler queue full`. Only a hook that has started and not
 returned counts, so hooks that return at once end no session, however much a client sends in one go.
-`Server.Shutdown` waits for the hooks as for handlers, until its `ctx` ends; `Server.Close` does not.
+
+**The end of the server.** A nil error of `Server.Shutdown` means that the hooks of the connections
+have returned: every `HandshakeStart` has had its `HandshakeEnd`, every `SessionOpen` its
+`SessionClose`, every `UpgradeStart` its `UpgradeEnd`, every `ConnectStart` its `ConnectEnd` and
+`Disconnect`, every `EventStart` its `EventEnd`, and a `WriteBufferFull` is over. An exporter can
+be shut down then. `Shutdown` waits for these hooks as for handlers, until its `ctx` ends, and called
+from one of them it returns only then. `Server.Close` does not wait. `Shutdown` does not wait for
+
+- `PacketRead`, `PacketWrite`, `PingSent`, `PongReceived` and the `RequestRejected` of a request that is
+  no handshake;
+- a handshake that comes after `Shutdown` began and is refused with 503. `http.Server.Shutdown`, called
+  after it, waits for the requests;
+- the hooks that the application or an adapter calls on a goroutine of its own: those of an emit or a
+  broadcast outside of a handler, and those of an adapter;
+- the record of the end of a session, when `Options.Engine.Hooks` is nil.
 
 **What a hook may do.** It can call the server and its sockets, for example `Socket.Rooms`,
 `Socket.Disconnect` or `Event.Emit`, which calls the hooks again. `Event.Emit` only queues, so it is

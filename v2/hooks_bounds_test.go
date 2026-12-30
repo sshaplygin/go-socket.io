@@ -5,12 +5,18 @@ import (
 	"fmt"
 	"log/slog"
 	"net/http"
+	"net/http/httptest"
+	"net/url"
 	"runtime"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
 	"github.com/stretchr/testify/require"
+
+	"github.com/sshaplygin/go-socket.io/v2/engineio"
+	"github.com/sshaplygin/go-socket.io/v2/engineio/transport/websocket"
 )
 
 // oneProcessor lets a goroutine that the reader starts run only when the reader waits.
@@ -134,4 +140,136 @@ func TestDiscardedEventMemory(t *testing.T) {
 			h.open()
 		})
 	}
+}
+
+// TestShutdownWaitsForHooks: a nil error of Shutdown means that every hook that the server calls on a
+// goroutine of its own has returned, and that every start has had its end.
+func TestShutdownWaitsForHooks(t *testing.T) {
+	ended, cancel := context.WithCancel(bg)
+	cancel()
+	event := func(f *fixture, _ func(func())) {
+		p := f.dial(nil)
+		f.connect(p, "/")
+		p.send(`2["e"]`)
+	}
+	connect := func(f *fixture, _ func(func())) { f.dial(nil).send("0") }
+	handshake := func(f *fixture, blocks func(func())) {
+		blocks(func() {
+			if resp, err := http.Get(f.url + "?EIO=4&transport=polling"); err == nil {
+				_ = resp.Body.Close()
+			}
+		})
+	}
+	// Each makes the server call the hook. What can wait for the hook runs in blocks.
+	for hook, reach := range map[string]func(f *fixture, blocks func(func())){
+		"HandshakeStart": handshake,
+		"HandshakeEnd":   handshake,
+		"SessionOpen":    handshake,
+		"UpgradeStart": func(f *fixture, blocks func(func())) {
+			u, err := url.Parse(f.url + "?EIO=4&transport=websocket&sid=" + f.poller().sid)
+			require.NoError(t, err)
+			blocks(func() {
+				if ws, err := websocket.Default.Dial(u, nil); err == nil {
+					_ = ws.Close()
+				}
+			})
+		},
+		"UpgradeEnd":   func(f *fixture, _ func(func())) { f.poller().upgrade(f) },
+		"SessionClose": func(f *fixture, _ func(func())) { _ = f.dial(nil).conn.Close() },
+		"ConnectStart": connect,
+		"ConnectEnd":   connect,
+		"EventStart":   event,
+		"EventEnd":     event,
+		"Disconnect": func(f *fixture, _ func(func())) {
+			p := f.dial(nil)
+			f.connect(p, "/")
+			p.send("1")
+		},
+		"WriteBufferFull": func(f *fixture, blocks func(func())) {
+			p := f.poller() // it does not poll, so the answers overflow the queue on the reader
+			blocks(func() {
+				resp, err := http.Post(p.url, "text/plain;charset=UTF-8", strings.NewReader("40/a,\x1e40/b,\x1e40/c,\x1e40/d,\x1e40/e,"))
+				if err == nil {
+					_ = resp.Body.Close()
+				}
+			})
+		},
+	} {
+		t.Run(hook, func(t *testing.T) {
+			h := newHold(t)
+			defer h.open() // before the end of the server
+			o := &observer{onCall: func(c hookCall) {
+				if c.hook == hook {
+					_ = h.run(c.ctx, nil)
+				}
+			}}
+			opts := Options{OutboundQueueGroups: 2}
+			o.watch(&opts)
+			f := start(t, opts)
+			f.namespace("/")
+			var blocked sync.WaitGroup
+			reach(f, func(call func()) { blocked.Go(call) })
+			receive(t, h.entered)
+			result := make(chan error, 1)
+			go func() { result <- f.srv.Shutdown(bg) }()
+			require.Eventually(t, func() bool {
+				for _, n := range []*userCode{&f.srv.userCode, f.srv.engaged} {
+					n.mu.Lock()
+					waited := n.none != nil
+					n.mu.Unlock()
+					if waited {
+						return true
+					}
+				}
+				return false
+			}, waitFor, time.Millisecond, "Shutdown waits for no hook")
+			require.ErrorIs(t, f.srv.Shutdown(ended), context.Canceled, "the hook runs")
+			require.Empty(t, result)
+			h.open()
+			require.NoError(t, receive(t, result))
+			require.NotEmpty(t, o.find(hook)) // the call is kept when it returns
+			o.balanced(t)
+			blocked.Wait()
+		})
+	}
+
+	// The handshakes that the server refuses meanwhile do not hold it, however long their hooks take.
+	t.Run("refused handshake", func(t *testing.T) {
+		h := newHold(t)
+		defer h.open()
+		opts := Options{Engine: engineio.Options{Hooks: &engineio.Hooks{
+			HandshakeStart: func(context.Context, *http.Request) context.Context { _ = h.run(bg, nil); return bg },
+		}}}
+		f := start(t, opts)
+		require.NoError(t, f.srv.Shutdown(bg))
+		answered := make(chan int, 1)
+		go func() {
+			w := httptest.NewRecorder()
+			f.srv.ServeHTTP(w, httptest.NewRequest(http.MethodGet, "/socket.io/?EIO=4&transport=polling", nil))
+			answered <- w.Code
+		}()
+		receive(t, h.entered)
+		require.NoError(t, f.srv.Shutdown(ended))
+		h.open()
+		require.Equal(t, http.StatusServiceUnavailable, receive(t, answered))
+		require.NoError(t, f.srv.Shutdown(ended))
+	})
+
+	// net/http recovers a panic on a request, which then has no HandshakeEnd.
+	t.Run("panic", func(t *testing.T) {
+		for _, hook := range []string{"HandshakeStart", "HandshakeEnd"} {
+			o := &observer{onCall: func(c hookCall) {
+				if c.hook == hook {
+					panic(http.ErrAbortHandler)
+				}
+			}}
+			opts := Options{}
+			o.watch(&opts)
+			f := start(t, opts)
+			require.Panics(t, func() {
+				f.srv.ServeHTTP(httptest.NewRecorder(), httptest.NewRequest(http.MethodGet, "/socket.io/?EIO=3", nil))
+			})
+			require.NoError(t, f.srv.Shutdown(ended))
+		}
+	})
 }

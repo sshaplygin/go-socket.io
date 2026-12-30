@@ -252,8 +252,11 @@ func (ses *session) fail(reason, nsp string, err error) {
 
 // overflow ends the session because its outbound queue is full, and calls the WriteBufferFull
 // hook, whose record is that of the error, unless the session had already ended. s has the
-// socket or the namespace whose packet did not fit.
+// socket or the namespace whose packet did not fit. Shutdown can find the session ended before the
+// hook starts, so the hook is counted before.
 func (ses *session) overflow(s SocketInfo) {
+	ses.srv.userCode.enter()
+	defer ses.srv.userCode.leave()
 	if ses.end(reasonWriteBufferFull) {
 		ses.srv.hooks.WriteBufferFull(ses.conn.LifetimeContext(), s)
 	}

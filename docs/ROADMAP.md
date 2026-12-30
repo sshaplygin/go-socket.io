@@ -272,7 +272,8 @@ Lifecycle contract, implemented in 2.1/2.3 and instrumented in 2.4:
 - `Shutdown(ctx)` rejects new handshakes/events, cancels socket/handler contexts and
   pending acks, drains already queued outbound messages until the deadline, then
   closes transports and owned adapter workers. It is idempotent; `Close()` aborts
-  immediately. `Shutdown` waits for the running middleware, handlers and callbacks, and it
+  immediately. `Shutdown` waits for the running middleware, handlers and callbacks and for the
+  hooks that docs/OBSERVABILITY.md names (*The end of the server*), and it
   returns at its deadline also when one of them or an `Adapter.Close` does not return: that
   `Adapter.Close` goes on in the background and the caller of `Shutdown` does not get its
   result; a later `Shutdown` or `Close` waits for it and does. Each `Adapter.Close` has a

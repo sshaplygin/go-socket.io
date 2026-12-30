@@ -30,7 +30,7 @@ type network struct {
 }
 
 // serve returns a network with srv behind net/http.
-func serve(t *testing.T, srv *socketio.Server) *network {
+func serve(t testing.TB, srv *socketio.Server) *network {
 	n := &network{conns: make(chan net.Conn), closed: make(chan struct{})}
 	h := &http.Server{Handler: srv}
 	go func() { _ = h.Serve(n) }()

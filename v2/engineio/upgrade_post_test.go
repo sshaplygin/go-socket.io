@@ -91,3 +91,39 @@ func TestUpgradeDuringPost(t *testing.T) {
 		}
 	}
 }
+
+// TestFailedUpgradesLeaveOneNoop: however many upgrades of a session have failed after their probe,
+// one NOOP waits for the next poll, and it answers the polls of the upgrade that runs then.
+func TestFailedUpgradesLeaveOneNoop(t *testing.T) {
+	var log hookLog
+	f := newGuardFixture(t, &engineio.Options{Hooks: log.hooks(), PingInterval: time.Hour})
+	conn := f.openPolling(t)
+	noops := func() (n int) {
+		for _, s := range engineGoroutines(nil) {
+			if strings.Contains(s, "session.(*Session).sendNoops(") {
+				n++
+			}
+		}
+		return n
+	}
+	for i := range 5 {
+		ws, err := f.dial(t, conn.ID(), nil)
+		require.NoError(t, err)
+		sendProbe(t, ws)
+		writePacket(t, ws, packet.NOOP, "") // instead of UPGRADE
+		require.Equal(t, "error", log.wait(t, "UpgradeEnd", i+1)[i].result)
+		require.Eventually(t, func() bool { return noops() == 1 }, 5*time.Second, time.Millisecond)
+	}
+	ws, err := f.dial(t, conn.ID(), nil)
+	require.NoError(t, err)
+	sendProbe(t, ws)
+	waitGoroutine(t, "the upgrade waits for UPGRADE", func(s string) bool { return strings.Contains(s, "session.(*Session).awaitUpgrade(") })
+	for range 3 {
+		status, body := request(t, http.MethodGet, f.url+"/?EIO=4&transport=polling&sid="+conn.ID(), "", nil)
+		require.Equal(t, http.StatusOK, status)
+		require.Equal(t, "6", body)
+	}
+	writePacket(t, ws, packet.UPGRADE, "")
+	require.Equal(t, "ok", log.wait(t, "UpgradeEnd", 6)[5].result)
+	require.Eventually(t, func() bool { return noops() == 0 }, 5*time.Second, time.Millisecond)
+}

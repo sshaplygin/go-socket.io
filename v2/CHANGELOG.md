@@ -640,6 +640,8 @@ are recorded in Git commits and PRs; see the [contribution policy](../CONTRIBUTI
 
 ### Fixed
 
+- However many upgrades of a polling session fail after their probe, one goroutine with one `NOOP`
+  waits for the next poll. Before, each of them left one until that poll or the end of the session.
 - The `NOOP`s that answer the polls of a connection which an upgrade has paused, or whose request has
   reached its deadline, no longer pile up behind a slow `PacketWrite`: such a poll ends when the hook
   has had its `NOOP`.

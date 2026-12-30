@@ -85,6 +85,11 @@ type Session struct {
 	// so Close closes this channel instead of the candidate and leaves that to the upgrade.
 	pausing chan struct{}
 
+	// One goroutine answers the polls of all upgrades of the session with NOOP, because after a failed
+	// one it can still wait for a poll. See sendNoops.
+	noopStop  chan struct{} // closed at the end of the latest upgrade
+	noopsSent bool          // the goroutine runs
+
 	// The upgrade reservation, taken by internal.ReserveUpgrade before the connection of
 	// an upgrade is accepted, so that at most one upgrade runs. It is returned when the
 	// upgrade does not switch the session, and kept when it does.
@@ -898,7 +903,7 @@ func (s *Session) probed(t string, conn transport.Conn, expire *time.Timer) erro
 
 	stopNoops := make(chan struct{})
 	defer close(stopNoops)
-	go s.sendNoops(old, name, stopNoops)
+	s.startNoops(old, name, stopNoops)
 
 	// Check for upgrade packet from the client.
 	ft, pt, r, err = s.awaitUpgrade(conn, closed, expire)
@@ -956,14 +961,36 @@ func (s *Session) probed(t string, conn transport.Conn, expire *time.Timer) erro
 // checks for a pending poll every 100 ms.
 const noopInterval = 100 * time.Millisecond
 
+// startNoops makes the goroutine of sendNoops, and starts it unless it still runs for an upgrade
+// that has failed, answer the polls of old until stop is closed.
+func (s *Session) startNoops(old transport.Conn, name string, stop chan struct{}) {
+	s.upgradeLocker.Lock()
+	runs := s.noopsSent
+	s.noopStop, s.noopsSent = stop, true
+	s.upgradeLocker.Unlock()
+	if !runs {
+		go s.sendNoops(old, name)
+	}
+}
+
+// noopsStopped ends the goroutine of sendNoops, unless another upgrade than that of stop runs.
+func (s *Session) noopsStopped(stop chan struct{}) bool {
+	s.upgradeLocker.Lock()
+	defer s.upgradeLocker.Unlock()
+	if s.noopStop == stop {
+		s.noopsSent = false
+	}
+	return !s.noopsSent
+}
+
 // sendNoops answers the polls of old, the connection an upgrade replaces, with NOOP
-// until stop is closed: the client waits for its pending poll to end before it pauses
+// until the upgrade has ended: the client waits for its pending poll to end before it pauses
 // polling and sends UPGRADE. Each NOOP waits for a poll, so a poll that arrives while
 // one waits is answered at once, and the next NOOP follows at least noopInterval
-// later, as on the Node server. After stop a NOOP already waiting still answers the
+// later, as on the Node server. After the upgrade a NOOP already waiting still answers the
 // next poll, unless UPGRADE paused old or the session closed it, which fail it; that
 // failure is expected.
-func (s *Session) sendNoops(old transport.Conn, name string, stop <-chan struct{}) {
+func (s *Session) sendNoops(old transport.Conn, name string) {
 	for {
 		w, err := s.writer(old, name, frame.String, packet.NOOP)
 		if err == nil {
@@ -971,15 +998,26 @@ func (s *Session) sendNoops(old transport.Conn, name string, stop <-chan struct{
 		}
 		s.out.Load().deliver(false)
 		if err != nil {
+			s.upgradeLocker.Lock()
+			s.noopsSent = false
+			s.upgradeLocker.Unlock()
 			s.logger().DebugContext(s.LifetimeContext(), "engineio: upgrade noop failed", "err", err)
 			return
 		}
 		pace := time.NewTimer(noopInterval)
-		select {
-		case <-stop:
-			pace.Stop()
-			return
-		case <-pace.C:
+		for paced := false; !paced; {
+			s.upgradeLocker.RLock()
+			stop := s.noopStop
+			s.upgradeLocker.RUnlock()
+			select {
+			case <-stop:
+				if s.noopsStopped(stop) {
+					pace.Stop()
+					return
+				}
+			case <-pace.C:
+				paced = true
+			}
 		}
 	}
 }

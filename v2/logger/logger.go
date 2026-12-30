@@ -6,8 +6,12 @@
 //
 // Log writes to whatever slog.Default() is when a record is logged. Level is the
 // library log level described below. To route library records, pass a logger as
-// engineio.Options.Logger or as Logger of the engineio/client Dialer, or call
-// slog.SetDefault; assigning Log bypasses Wrap.
+// Logger of the Options of the Socket.IO server, as engineio.Options.Logger or as
+// Logger of the engineio/client Dialer, or call slog.SetDefault; assigning Log
+// bypasses Wrap.
+//
+// A Socket.IO server uses its Options.Logger for itself, its Engine.IO server and
+// Namespace.Logger, else the Logger of its Options.Engine, else Log.
 //
 // The records of an Engine.IO server, its sessions and its polling connections
 // go to the logger of the server, and those of a dial and the client it returns

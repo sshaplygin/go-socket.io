@@ -12,9 +12,14 @@ import (
 // Options configures a Server. The field names are the contract; the defaults and
 // units on the fields are the starting values of roadmap 2.3 (Resource limits). In every budget field zero selects the bounded
 // default noted on the field, never "unlimited"; a negative value is rejected by
-// Normalize. Logger, Hooks and Adapter keep their zero value (nil) as "not set": a
-// nil Logger is resolved by the instance logger policy of roadmap 2.4, nil Hooks
+// Normalize. Logger, Hooks and Adapter keep their zero value (nil) as "not set"; nil Hooks
 // means no observer.
+//
+// Logger receives the records of the server and of its Engine.IO server, sessions and
+// connections, and Namespace.Logger returns it. When it is nil, Engine.Logger does; when both
+// are nil, logger.Log, which writes to the slog.Default() of the time of the record.
+// Engine.Logger is not used beside Logger. A logger chooses the sink only: package logger owns the
+// level and says what a record can hold.
 //
 // A nil Adapter selects the in-memory adapter, which reaches the sockets of this server
 // only. Server.Namespace calls the factory for each namespace it creates, and the server

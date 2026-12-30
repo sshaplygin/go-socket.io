@@ -10,6 +10,9 @@ are recorded in Git commits and PRs; see the [contribution policy](../CONTRIBUTI
 
 ### Added
 
+- `Namespace.Logger` (roadmap 2D-R) returns the logger of the server, for the records of an
+  adapter or another extension, also in the `AdapterFactory`. It is `Options.Logger`, else
+  `Options.Engine.Logger`, else `logger.Log`; the root and its Engine.IO server use the same one.
 - The state of a socket (roadmap 2.3, stage S3). `Socket.Handshake` returns a copy of the
   request that opened the connection, which an upgrade does not change, and the `auth` payload;
   `RemoteHeader` and `URL` return its header and URL, `RemoteAddr` and `LocalAddr` the addresses

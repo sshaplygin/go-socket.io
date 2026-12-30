@@ -80,9 +80,9 @@ func NewServer(opts Options) (*Server, error) {
 		o.Adapter = memoryAdapterFactory
 	}
 	if o.Logger == nil {
-		o.Logger = o.Engine.Logger
+		o.Logger = o.Engine.Logger // nil too means logger.Log, in both layers
 	}
-	engine := o.Engine
+	engine := o.Engine // a copy: the caller can use its options for another server
 	engine.Logger = o.Logger
 	s := &Server{
 		opts: o,

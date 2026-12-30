@@ -185,7 +185,8 @@ func TestShutdownAfterExit(t *testing.T) {
 				require.NoError(t, f.shutdown())
 				receive(t, reached)
 				require.NoError(t, f.shutdown(), "again")
-				require.Zero(t, f.srv.Count())
+				// The goroutine that the code ended removes its session after it has left the count.
+				require.Eventually(t, func() bool { return f.srv.Count() == 0 }, waitFor, time.Millisecond)
 			})
 		}
 	}
@@ -392,6 +393,8 @@ func TestShutdownLateSession(t *testing.T) {
 			}
 			return srv
 		}
+		// The goroutine that the code ended removes its session after the report of the close.
+		noSession := func(srv *Server) func() bool { return func() bool { return srv.Count() == 0 } }
 		bubble := func(name string, test func(t *testing.T)) {
 			t.Run(where+" "+name, func(t *testing.T) { synctest.Test(t, test) })
 		}
@@ -428,12 +431,12 @@ func TestShutdownLateSession(t *testing.T) {
 			srv := late(t, runtime.Goexit)
 			require.NoError(t, srv.Shutdown(bg))
 			require.NoError(t, srv.Close())
-			require.Zero(t, srv.Count())
+			require.Eventually(t, noSession(srv), waitFor, time.Millisecond)
 		})
 		bubble("exits in Close", func(t *testing.T) {
 			srv := late(t, runtime.Goexit)
 			require.NoError(t, srv.Close())
-			require.Zero(t, srv.Count())
+			require.Eventually(t, noSession(srv), waitFor, time.Millisecond)
 			require.NoError(t, srv.Shutdown(bg))
 		})
 	}

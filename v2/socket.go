@@ -58,7 +58,8 @@ type Socket struct {
 
 	// The worker (work), of an acked socket only. The queue exists while it runs.
 	reported bool      // ConnectEnd has returned, so the worker can run
-	working  bool      // the worker runs
+	working  bool      // the worker runs, or its goroutine is about to start
+	running  bool      // and its goroutine has started (started)
 	logsOnly bool      // and only writes the record of the end: the application has no hooks and no OnDisconnect
 	outlived bool      // it is counted in session.outlived
 	parted   task      // what the worker has started for the end: rest, reportEnd or runDisconnect

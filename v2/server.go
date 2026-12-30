@@ -59,7 +59,8 @@ type Server struct {
 	teardown sync.Once
 	finished chan struct{} // closed once teardown has closed the adapters
 	userCode userCode
-	logging  userCode // the workers that only write the record of the end of a socket
+	logging  userCode  // the workers that only write the record of the end of a socket
+	engaged  *userCode // the handshakes and the sessions whose last Engine.IO hook has not returned
 }
 
 // creation is a namespace being created or, once ready is closed, its outcome: nsp when
@@ -87,6 +88,8 @@ func NewServer(opts Options) (*Server, error) {
 	}
 	engine := o.Engine // a copy: the caller can use its options for another server
 	engine.Logger = o.Logger
+	engaged := &userCode{}
+	engine.Hooks = countedHooks(engine.Hooks, engaged)
 	if engine.PayloadPreviewBytes > 0 {
 		p := newPreviews(o.PreviewExclude, engine.PayloadRedactor)
 		engine.PayloadRedactor = p.redact
@@ -104,6 +107,7 @@ func NewServer(opts Options) (*Server, error) {
 		namespaces: make(map[string]*creation),
 		idle:       make(chan struct{}),
 		finished:   make(chan struct{}),
+		engaged:    engaged,
 	}
 	s.hooks = ChainHooks(o.Hooks, LoggingHooks(s.log))
 	s.ctx, s.cancel = context.WithCancel(context.Background())
@@ -439,9 +443,12 @@ func (s *Server) begin() (open []*session, refused <-chan struct{}) {
 // the other sessions and the handlers do. It waits for the creations of namespaces in
 // progress, whose context it cancels, including the close of an adapter that was returned
 // late, for the middleware, the OnConnect calls and the event handlers whose context it
-// cancels, for every OnDisconnect call and Hooks function that is due, and for the SessionClose
-// hooks of Engine.IO and the log handler, which the close of a session calls. Then it closes the
-// adapters of the registered namespaces and waits for that. A client that waits for its CONNECT ack gets no answer and
+// cancels, for every OnDisconnect call that is due, for the log handler that the close of a
+// connection calls, and for the functions of Hooks and of
+// Engine.Hooks that report a handshake, a session, an upgrade, a CONNECT, an event or an end:
+// each start has had its end when Shutdown returns nil. docs/OBSERVABILITY.md names the hooks that
+// it does not wait for, such as those of a packet. Then it closes the adapters of the registered
+// namespaces and waits for that. A client that waits for its CONNECT ack gets no answer and
 // connects again as well.
 //
 // When ctx ends first, it ends the remaining sessions, discarding their queues, starts to
@@ -452,9 +459,10 @@ func (s *Server) begin() (open []*session, refused <-chan struct{}) {
 // adapter closed. When nothing is queued, no creation and no callback is running and no
 // adapter of the application is left to close, a ctx that has ended is not an error, on a
 // repeated call either: a call with a ctx that has already ended starts to close the
-// connections and does not report that it has not waited for them. Over polling a queue is written when the client polls. Called from a
-// middleware, a callback or an event handler, Shutdown waits for that function, so it returns
-// when ctx ends.
+// connections and does not report that it has not waited for them and their hooks. Over polling
+// a queue is written when the client polls. Called from a
+// middleware, a callback, an event handler or one of these hooks, Shutdown waits for that
+// function, so it returns when ctx ends.
 //
 // A nil error means that the queues were written to the connections, not that the clients
 // have received them. Over websocket a close frame and a FIN follow the last message, and the
@@ -494,6 +502,9 @@ func (s *Server) Shutdown(ctx context.Context) error {
 	if ended := wait(ctx, s.userCode.returned()); err == nil {
 		err = ended
 	}
+	if ended := wait(ctx, s.engaged.returned()); err == nil && !late {
+		err = ended
+	}
 	_ = wait(ctx, s.logging.returned()) // a record that is late is no failure
 	if ended := wait(ctx, s.finish()); err == nil {
 		err = ended
@@ -502,7 +513,7 @@ func (s *Server) Shutdown(ctx context.Context) error {
 }
 
 // Close ends the server as Shutdown does, but discards what is queued and does not wait for
-// adapter factories, middleware, callbacks and handlers that are running: their context is cancelled,
+// adapter factories, middleware, callbacks, handlers and hooks that are running: their context is cancelled,
 // and an adapter that a factory returns later is closed then. It ends every socket, one that
 // another goroutine is ending included: its context is cancelled and it is in no room. Then it
 // closes the adapters of the registered namespaces and returns after both, with the errors of
@@ -621,6 +632,57 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	}
 	if s.ending() {
 		_ = s.engine.Close() // begin may not have come to it yet; a closed one refuses a handshake
+		r = r.WithContext(context.WithValue(r.Context(), refusedHandshake{}, true))
 	}
 	s.engine.ServeHTTP(w, r)
+}
+
+// refusedHandshake is the key of a true value in the context of a request that the server refuses if
+// it is a handshake.
+type refusedHandshake struct{}
+
+// countedHooks returns the Engine.IO hooks h of the application with a count of what Shutdown waits
+// for: a handshake is in it from before its HandshakeStart, and stays in it as a session until
+// its SessionClose has returned. An upgrade needs no count of its own, because the hook of the
+// close follows that of its end. A handshake that a server which shuts down refuses is not in
+// it, or a crowd of clients that connect again would hold Shutdown.
+func countedHooks(h *engineio.Hooks, n *userCode) *engineio.Hooks {
+	if h == nil {
+		return nil
+	}
+	refused := func(ctx context.Context) bool { return ctx.Value(refusedHandshake{}) != nil }
+	c := *h
+	c.HandshakeStart = func(ctx context.Context, r *http.Request) context.Context {
+		late, started := refused(ctx), false
+		if !late {
+			n.enter()
+		}
+		defer func() {
+			if !started && !late { // a panic of the hook, after which there is no HandshakeEnd
+				n.leave()
+			}
+		}()
+		if h.HandshakeStart != nil {
+			ctx = h.HandshakeStart(ctx, r)
+		}
+		if started = true; late { // the hook can return a context without the value
+			ctx = context.WithValue(ctx, refusedHandshake{}, true)
+		}
+		return ctx
+	}
+	c.HandshakeEnd = func(ctx context.Context, s engineio.SessionInfo, r engineio.HandshakeResult) {
+		if r.Result != engineio.HandshakeResultOK && !refused(ctx) { // else SessionOpen follows
+			defer n.leave()
+		}
+		if h.HandshakeEnd != nil {
+			h.HandshakeEnd(ctx, s, r)
+		}
+	}
+	c.SessionClose = func(ctx context.Context, s engineio.SessionInfo, reason engineio.CloseReason, err error, d time.Duration) {
+		defer n.leave()
+		if h.SessionClose != nil {
+			h.SessionClose(ctx, s, reason, err, d)
+		}
+	}
+	return &c
 }

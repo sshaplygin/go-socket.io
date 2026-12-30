@@ -1206,8 +1206,6 @@ func TestHandlerContext(t *testing.T) {
 	})
 }
 
-// TestHandlerExit: code of the application that ends its goroutine with runtime.Goexit, as
-// testing.T.FailNow does, has failed. The worker of the socket goes on.
 // TestDiscardedEventMemory: an ended socket whose handler runs on keeps nothing of the events that
 // waited but what the hooks get, whatever the client has made large.
 func TestDiscardedEventMemory(t *testing.T) {
@@ -1240,6 +1238,8 @@ func TestDiscardedEventMemory(t *testing.T) {
 	}
 }
 
+// TestHandlerExit: code of the application that ends its goroutine with runtime.Goexit, as
+// testing.T.FailNow does, has failed. The worker of the socket goes on.
 func TestHandlerExit(t *testing.T) {
 	f := start(t, Options{})
 	n := f.namespace("/")

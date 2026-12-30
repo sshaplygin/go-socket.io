@@ -53,7 +53,8 @@ are recorded in Git commits and PRs; see the [contribution policy](../CONTRIBUTI
   The middleware and handlers get the values of the context that the Start hook returned.
   `ChainHooks` combines hooks, `LoggingHooks` writes the records of `docs/OBSERVABILITY.md`, which
   every server has, and `Namespace.Hooks` returns the hooks of the server with every field set, for
-  the adapters of other modules. `Server.Shutdown` waits for the hooks as for handlers.
+  the adapters of other modules. `Server.Shutdown` waits for the hooks of both layers that report a
+  connection, from its handshake to its end, as for handlers.
 - `engineio.RejectServerClosed`: a handshake that comes after `engineio.Server.Close`, or after
   `Shutdown` or `Close` of a Socket.IO server began, is answered 503 before its `RequestChecker`,
   and has the hooks and the record of a rejected handshake, with the result `closed`.

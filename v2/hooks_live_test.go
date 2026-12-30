@@ -164,6 +164,7 @@ func TestHooksCoverEveryHookPoint(t *testing.T) {
 		full := of[SocketInfo](o.find("WriteBufferFull")[0])
 		require.NotEmpty(t, full.SocketID)
 		require.Equal(t, "/", full.Namespace)
+		require.NoError(t, o.find("WriteBufferFull")[0].ctx.Err())
 	})
 
 	// The application code of each hook and record calls the socket it is told of.
@@ -328,14 +329,16 @@ func TestHooksCoverEveryHookPoint(t *testing.T) {
 		o.balanced(t)
 	})
 
-	// The ends of a CONNECT without an ack. OnDisconnect runs for some, the Disconnect hook for none.
+	// The ends of a CONNECT without an ack while a callback runs. OnDisconnect runs for some, when
+	// that is OnConnect, and the Disconnect hook for none.
 	t.Run("without an ack", func(t *testing.T) {
-		for name, c := range map[string]struct {
+		type end struct {
 			end  func(f *fixture, p *peer, s *Socket, h *hold)
 			err  error
 			text string
-			left bool // OnDisconnect runs
-		}{
+			left bool // OnDisconnect runs after OnConnect
+		}
+		ends := map[string]end{
 			"rejected":    {func(_ *fixture, _ *peer, _ *Socket, h *hold) { h.let(errPrivate) }, errPrivate, "private", false},
 			"client left": {func(f *fixture, p *peer, s *Socket, h *hold) { p.send("1"); f.endedFor(s, leftFirst); h.let(nil) }, ErrSocketClosed, "socketio: socket closed: " + leftFirst, true},
 			"deadline":    {func(f *fixture, _ *peer, s *Socket, h *hold) { f.endedFor(s, reasonConnectTimeout); h.let(nil) }, context.DeadlineExceeded, "context deadline exceeded", true},
@@ -344,34 +347,54 @@ func TestHooksCoverEveryHookPoint(t *testing.T) {
 				receive(f.t, s.Context().Done())
 				h.let(nil)
 			}, ErrSocketClosed, "socketio: socket closed: transport close", true},
-		} {
-			t.Run(name, func(t *testing.T) {
-				o := &observer{}
-				opts := Options{ConnectTimeout: time.Hour}
-				if name == "deadline" {
-					opts.ConnectTimeout = 50 * time.Millisecond
-				}
-				o.watch(&opts)
-				f := start(t, opts)
-				n := f.namespace("/")
-				h := newHold(t)
+			// After OnConnect the client gets the ack.
+			"Disconnect": {func(f *fixture, _ *peer, s *Socket, h *hold) { require.NoError(f.t, s.Disconnect()); h.let(nil) }, ErrSocketClosed, "socketio: socket closed: " + reasonServerDisconnect, false},
+		}
+		// run reports false when the deadline has passed before the callback started.
+		run := func(t *testing.T, in string, c end, timeout time.Duration) bool {
+			o := &observer{}
+			opts := Options{ConnectTimeout: timeout}
+			o.watch(&opts)
+			f := start(t, opts)
+			n := f.namespace("/")
+			h := newHold(t)
+			if in == "middleware" {
+				f.use(n, h.middleware)
+			} else {
 				f.onConnect(n, h.run)
-				ended := f.onDisconnect(n)
-				p := f.dial(nil)
-				p.send("0")
-				s := receive(t, h.entered)
-				c.end(f, p, s, h)
-				if c.left {
-					require.Equal(t, "/ "+s.endedFor(), receive(t, ended))
+			}
+			left := f.onDisconnect(n)
+			p := f.dial(nil)
+			p.send("0")
+			s, _ := h.nextOr(p)
+			if s == nil {
+				return false
+			}
+			c.end(f, p, s, h)
+			if c.left && in == "OnConnect" {
+				require.Equal(t, "/ "+s.endedFor(), receive(t, left))
+			}
+			got := o.wait(t, "ConnectEnd", 1)[0]
+			require.ErrorIs(t, of[error](got), c.err)
+			require.NoError(t, f.srv.Shutdown(bg))
+			require.Equal(t, []string{"ConnectStart", "ConnectEnd " + c.text}, o.story(s.ID()))
+			left.none(t)
+			o.balanced(t)
+			return true
+		}
+		for _, in := range []string{"middleware", "OnConnect"} {
+			for name, c := range ends {
+				if name == "Disconnect" && in == "OnConnect" {
+					continue
 				}
-				got := o.wait(t, "ConnectEnd", 1)[0]
-				require.ErrorIs(t, of[error](got), c.err)
-				require.Equal(t, []string{"ConnectStart", "ConnectEnd " + c.text}, o.story(s.ID()))
-				require.NoError(t, f.srv.Shutdown(bg))
-				require.Empty(t, o.find("Disconnect"))
-				ended.none(t)
-				o.balanced(t)
-			})
+				t.Run(in+"/"+name, func(t *testing.T) {
+					if name == "deadline" {
+						atDeadline(t, 50*time.Millisecond, func(t *testing.T, timeout time.Duration) bool { return run(t, in, c, timeout) })
+						return
+					}
+					require.True(t, run(t, in, c, time.Hour))
+				})
+			}
 		}
 	})
 
@@ -424,6 +447,16 @@ func TestHooksCoverEveryHookPoint(t *testing.T) {
 
 	// A hook that ends its goroutine loses no other step.
 	t.Run("Goexit", func(t *testing.T) {
+		t.Run("refused CONNECT", func(t *testing.T) {
+			ended := make(chan error, 1)
+			f := start(t, Options{Hooks: &Hooks{
+				ConnectStart: func(context.Context, SocketInfo) context.Context { runtime.Goexit(); return nil },
+				ConnectEnd:   func(_ context.Context, _ SocketInfo, err error, _ time.Duration) { ended <- err },
+			}})
+			f.dial(nil).alive()
+			require.Equal(t, ErrUnknownNamespace, receive(t, ended))
+			f.idle()
+		})
 		for _, hook := range []string{"ConnectStart", "ConnectEnd", "EventStart", "EventEnd", "Disconnect"} {
 			t.Run(hook, func(t *testing.T) {
 				o := &observer{}
@@ -565,10 +598,13 @@ func TestMessageQueuedCountsOnce(t *testing.T) {
 			_, err = n.To().Except(s.ID()).SendPacket(ctx, event(`["raw",1,2]`))
 			require.NoError(t, err)
 			require.NoError(t, n.LocalSockets().Deliver(ctx, s.ID(), event(`["delivered"]`)))
-			short, cancel := context.WithTimeout(ctx, time.Millisecond)
+			asking, cancel := context.WithCancel(ctx)
 			defer cancel()
-			_, err = s.RequestAck(short, event(`["asked"]`))
-			require.ErrorIs(t, err, context.DeadlineExceeded)
+			asked := make(chan error, 1)
+			go func() { _, err := s.RequestAck(asking, event(`["asked"]`)); asked <- err }()
+			require.Eventually(t, func() bool { return count()["asked"] == 1 }, waitFor, time.Millisecond)
+			cancel()
+			require.ErrorIs(t, receive(t, asked), context.Canceled)
 			p.send(`21["ok","v"]`) // its answer is no event
 			o.wait(t, "EventEnd", 1)
 			// None of these is queued.
@@ -597,6 +633,179 @@ func TestMessageQueuedCountsOnce(t *testing.T) {
 	}
 }
 
+// TestHookOrder: when the hooks of an event, of an emit and of a socket come, and with which times.
+func TestHookOrder(t *testing.T) {
+	const pause = 20 * time.Millisecond
+	o := &observer{}
+	opts := Options{}
+	o.watch(&opts)
+	f := start(t, opts)
+	n := f.namespace("/")
+	connecting := newHold(t)
+	f.onConnect(n, connecting.run)
+	require.NoError(t, news.Handle(n, func(context.Context, *Socket, string) error { return nil }))
+	h := newHold(t)
+	f.raw(n, func(ctx context.Context, s *Socket, _ RawEvent) error {
+		_ = h.run(ctx, s)
+		return errPrivate
+	})
+	ends := make(chan int, 1)
+	require.NoError(t, n.OnError(func(context.Context, *Socket, error) { ends <- len(o.find("EventEnd")) }))
+
+	p := f.dial(nil)
+	p.send("0")
+	connecting.next()
+	called := time.Now()
+	time.Sleep(pause) // it makes the two times below differ, whatever the machine does
+	released := time.Now()
+	connecting.let(nil)
+	p.next()
+	s := f.socket(f.session(p.conn.ID()), "/")
+	require.GreaterOrEqual(t, of[time.Duration](o.wait(t, "ConnectEnd", 1)[0]), released.Sub(called))
+
+	// OnError follows EventEnd. A client chose the name of an event that OnRaw gets.
+	p.send(`2["chosen by the client"]`)
+	h.next()
+	h.let(nil)
+	require.Equal(t, 1, receive(t, ends))
+	e := o.find("EventEnd")[0]
+	require.False(t, of[EventInfo](e).HandlerFound)
+	require.Equal(t, EventResultError, of[EventResult](e).Result)
+
+	// Emit is an attempt and precedes the queue.
+	require.NoError(t, news.Emit(bg, s, "v"))
+	calls := o.all()
+	require.Equal(t, "Emit", calls[len(calls)-2].hook)
+	require.Equal(t, "MessageQueued", calls[len(calls)-1].hook)
+
+	// A discarded event has the time since its arrival, the end of the socket that since the ack.
+	p.send(`2["runs"]`)
+	h.next()
+	p.send(`2["news","v"]`)
+	f.waitingEvents(s, 1)
+	arrived := time.Now()
+	time.Sleep(pause)
+	left := time.Now()
+	require.NoError(t, s.Disconnect())
+	h.let(nil)
+	discarded := of[EventResult](o.wait(t, "EventEnd", 3)[2])
+	require.Equal(t, EventResultClosed, discarded.Result)
+	require.GreaterOrEqual(t, discarded.Duration, left.Sub(arrived))
+	lived := of[time.Duration](o.wait(t, "Disconnect", 1)[0])
+	require.GreaterOrEqual(t, lived, left.Sub(arrived))
+	require.LessOrEqual(t, lived, time.Since(released))
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	require.False(t, s.since.Before(released), "the time counts from the ack")
+}
+
+// TestAckNotQueued: a handler can return nil when its acknowledgement can no longer be queued.
+func TestAckNotQueued(t *testing.T) {
+	o, log := &observer{}, newSink(logger.LevelTrace)
+	opts := Options{Logger: slog.New(log)}
+	o.watch(&opts)
+	f := start(t, opts)
+	n := f.namespace("/")
+	require.NoError(t, NewAckEvent[string, string]("leave").Handle(n, func(_ context.Context, s *Socket, v string) (string, error) {
+		return v, s.Disconnect()
+	}))
+	p := f.dial(nil)
+	f.connect(p, "/")
+	p.send(`27["leave","v"]`)
+	require.Equal(t, "1", p.next())
+	o.wait(t, "Disconnect", 1)
+	end := o.find("EventEnd")
+	require.Len(t, end, 1)
+	require.True(t, of[EventInfo](end[0]).NeedAck)
+	require.Equal(t, EventResultOK, of[EventResult](end[0]).Result)
+	require.False(t, of[EventResult](end[0]).AckQueued)
+	log.wait(t, "socketio: event", "ack_id", "7", "result", "ok")
+	require.Empty(t, log.find("socketio: ack"))
+	p.alive()
+}
+
+// TestBoundaryRecords: a logger at DEBUG gets the start and the end of a socket, and the records that
+// the server writes without a hook have the context of the session.
+func TestBoundaryRecords(t *testing.T) {
+	type key struct{}
+	log := newSink(slog.LevelDebug)
+	var mu sync.Mutex
+	seen := map[string]any{} // the value of the session in the context, by message and error
+	h := callingHandler{func(ctx context.Context, attrs map[string]string) {
+		mu.Lock()
+		defer mu.Unlock()
+		seen[attrs["msg"]+attrs["err"]] = ctx.Value(key{})
+	}}
+	opts := Options{Logger: slog.New(fanout{log, h})}
+	opts.Engine.Hooks = &engineio.Hooks{SessionOpen: func(ctx context.Context, _ engineio.SessionInfo) context.Context {
+		return context.WithValue(ctx, key{}, "session")
+	}}
+	f := start(t, opts)
+	f.namespace("/")
+	f.use(f.namespace("/b"), func(context.Context, *Socket, json.RawMessage) error {
+		return &ConnectError{Message: "no", Data: json.RawMessage("{")}
+	})
+	p := f.dial(nil)
+	f.connect(p, "/")
+	p.send(`399[]`) // answers nothing
+	p.send("0/b,")
+	require.Equal(t, `4/b,{"message":"no"}`, p.next())
+	p.send("1")
+	log.wait(t, "socketio: disconnect", "reason", leftFirst)
+	require.Len(t, log.find("socketio: namespace connect", "nsp", "/", "err", ""), 1)
+	p.send(`4{"message":"a"}`) // only a server sends it
+	require.Equal(t, "closed", p.next())
+	log.wait(t, "socketio: unhandled error", "err", errConnectError.Error())
+	require.NoError(t, f.srv.Shutdown(bg))
+	// A connection that does not close is a failure that no caller needs.
+	newSession(f.srv, unclosable{ctx: context.WithValue(bg, key{}, "session")}).end(reasonShutdown)
+	require.Len(t, log.find("socketio: session close failed", "sid", "unclosable", "err", "private"), 1)
+	mu.Lock()
+	defer mu.Unlock()
+	omitted := false
+	for record, value := range seen {
+		if strings.HasPrefix(record, "socketio: ") {
+			require.Equal(t, "session", value, record)
+		}
+		omitted = omitted || strings.HasPrefix(record, "socketio: unhandled errorsocketio: the data of a ConnectError")
+	}
+	require.True(t, omitted)
+	require.Contains(t, seen, "socketio: packet dropped")
+	require.Contains(t, seen, "socketio: unhandled error"+errConnectError.Error())
+
+	quiet := newSink(slog.LevelInfo)
+	srv, err := NewServer(Options{Logger: slog.New(quiet)})
+	require.NoError(t, err)
+	newSession(srv, unclosable{ctx: bg}).end(reasonShutdown)
+	require.NoError(t, srv.Close())
+	require.Empty(t, quiet.records(), "at DEBUG")
+}
+
+// unclosable is an engineConn that has not ended and whose close fails.
+type unclosable struct {
+	engineConn
+	ctx context.Context
+}
+
+func (c unclosable) LifetimeContext() context.Context { return c.ctx }
+func (unclosable) ID() string                         { return "unclosable" }
+func (unclosable) CloseReason() string                { return "" }
+func (unclosable) CloseWithReason(string) error       { return errPrivate }
+
+// fanout gives a record to both handlers.
+type fanout struct{ a, b slog.Handler }
+
+func (h fanout) Enabled(ctx context.Context, l slog.Level) bool { return h.a.Enabled(ctx, l) }
+func (h fanout) Handle(ctx context.Context, r slog.Record) error {
+	return errors.Join(h.a.Handle(ctx, r), h.b.Handle(ctx, r))
+}
+func (h fanout) WithAttrs(attrs []slog.Attr) slog.Handler {
+	return fanout{h.a.WithAttrs(attrs), h.b.WithAttrs(attrs)}
+}
+func (h fanout) WithGroup(name string) slog.Handler {
+	return fanout{h.a.WithGroup(name), h.b.WithGroup(name)}
+}
+
 // TestAdapterSpanLifecycle: the hooks of an adapter have one end each, also on a failure, and
 // their contexts are those of the broadcast.
 func TestAdapterSpanLifecycle(t *testing.T) {
@@ -622,6 +831,10 @@ func TestAdapterSpanLifecycle(t *testing.T) {
 	queued := o.find("MessageQueued")
 	require.Len(t, queued, 1)
 	require.NotNil(t, queued[0].ctx.Value(startKey("AdapterReceiveStart")))
+	rooms := n.To("a", "b").Except("c")
+	_, err := news.EmitTo(bg, rooms, "v")
+	require.NoError(t, err)
+	require.Equal(t, BroadcastInfo{Namespace: "/", Event: "news", Rooms: []Room{"a", "b"}, Except: []Room{"c"}}, of[BroadcastInfo](o.find("BroadcastStart")[3]))
 	info, result := of[BroadcastInfo](o.find("BroadcastEnd")[0]), of[BroadcastResult](o.find("BroadcastEnd")[0])
 	require.Equal(t, BroadcastInfo{Namespace: "/", Event: "cast", Local: true}, BroadcastInfo{Namespace: info.Namespace, Event: info.Event, Local: info.Local})
 	require.Equal(t, BroadcastResult{LocalRecipients: 1, Published: true}, result)
@@ -634,7 +847,7 @@ func TestAdapterSpanLifecycle(t *testing.T) {
 		_, _ = news.EmitTo(bg, n.To(), "v")
 	}()
 	receive(t, done)
-	require.Error(t, of[error](o.find("BroadcastEnd")[3]))
+	require.Error(t, of[error](o.find("BroadcastEnd")[4]))
 	require.NoError(t, f.srv.Shutdown(bg))
 	o.balanced(t)
 }
@@ -729,6 +942,24 @@ func TestEmitWithAckEndsOnDisconnect(t *testing.T) {
 		require.Equal(t, ErrSocketClosed, news.Emit(bg, none, "v"))
 		require.NoError(t, f.srv.Shutdown(bg))
 		o.balanced(t)
+	})
+
+	// The caller waits until its own context ends, not that of the hook.
+	t.Run("context of EmitStart", func(t *testing.T) {
+		f := start(t, Options{Hooks: &Hooks{EmitStart: func(ctx context.Context, _ EmitInfo) context.Context {
+			ctx, cancel := context.WithCancel(ctx)
+			cancel()
+			return ctx
+		}}})
+		f.namespace("/")
+		p := f.dial(nil)
+		s := f.connect(p, "/")
+		result := make(chan error, 1)
+		go func() { _, err := ask.EmitWithAck(bg, s, "v"); result <- err }()
+		id := strings.TrimSuffix(strings.TrimPrefix(p.next(), "2"), `["ask","v"]`)
+		f.waitStack("(*Socket).await", "select")
+		p.send("3" + id + "[null,1]")
+		require.NoError(t, receive(t, result))
 	})
 
 	// The answer is decoded by code of the application.

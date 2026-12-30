@@ -153,13 +153,17 @@
 // Text that a peer or the application chose can appear in transport, which holds the
 // name as the client sent it in the handshake start and request rejected records; in the
 // sid of a rejected request; in remote_addr; in the reason that the application gives to
-// CloseWithReason; in the name of an event; and in err. An error can quote the fragment of a
+// CloseWithReason; in nsp when a client asks for a namespace that does not exist, up to a
+// brace, with which a payload behind a forgotten comma begins; in the name of an event; and in err. An error can quote the fragment of a
 // payload or of a header that does not parse, such as a number of the OPEN packet or a
 // header line without a colon; the reason of a websocket close frame; the status line
 // of a server that refuses a client; names in its TLS certificate; and whatever the
-// error of a RequestChecker, of an event handler or of a transport of the application says,
-// such as an acknowledgement error that a client sent and the handler returned. The err of an
-// event whose payload does not decode has the position and the Go type and no value.
+// error of a RequestChecker, of an event handler or of a transport of the application says.
+// The err of an event or an acknowledgement whose payload does not decode has the position and
+// the Go type and no value. The code and the message of the failure with which a client answers
+// an emit are text of that client and are in err: in the record "socketio: ack" at LevelTrace
+// and, when the handler of an event returns that failure, in "socketio: event" and, at WARN,
+// "socketio: handler error".
 //
 // sid is a correlation key. While a session is open on polling, whoever knows its sid
 // can read and send for it, and upgrade it, unless a RequestChecker prevents that.

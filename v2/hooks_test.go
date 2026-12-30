@@ -135,9 +135,14 @@ func TestNilHooks(t *testing.T) {
 			}
 		}
 	}
+	before, unwanted := slog.Default(), &lines{}
+	defer slog.SetDefault(before)
+	slog.SetDefault(slog.New(unwanted))
 	var none *sio.Namespace
 	callAll(t, none.Hooks())
 	callAll(t, new(sio.Namespace).Hooks())
+	slog.SetDefault(before)
+	require.NotContains(t, unwanted.all(), "socketio: ", "a nil and a zero Namespace have no logger")
 	for name, hooks := range map[string]*sio.Hooks{"nil": nil, "empty": {}, "some": some} {
 		t.Run(name, func(t *testing.T) {
 			emits = 0
@@ -255,9 +260,9 @@ func TestLoggingHooks(t *testing.T) {
 		log.got = nil
 		long := strings.Repeat("é", 1000)
 		h.EventStart(ctx, sio.EventInfo{Socket: sio.SocketInfo{SID: "s", Namespace: "/" + long}, Event: long})
-		h.BroadcastStart(ctx, sio.BroadcastInfo{Namespace: "/", Rooms: []sio.Room{sio.Room(long), "second"}})
+		h.BroadcastStart(ctx, sio.BroadcastInfo{Namespace: "/", Event: long, Rooms: []sio.Room{sio.Room(long), "second"}})
 		require.Contains(t, log.got[0], " nsp=/"+strings.Repeat("é", 127)+" event="+strings.Repeat("é", 128)+" handler_found")
-		require.Contains(t, log.got[1], " rooms="+strings.Repeat("é", 510)+"... local")
+		require.Contains(t, log.got[1], " event="+strings.Repeat("é", 128)+" rooms="+strings.Repeat("é", 510)+"... local")
 	})
 
 	t.Run("no payload", func(t *testing.T) {

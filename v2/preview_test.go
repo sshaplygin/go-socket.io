@@ -151,6 +151,8 @@ func TestPreviewRedactor(t *testing.T) {
 	for _, hidden := range []string{
 		`0/x,`, `1/x,`, `2/x,["e"]`, `3/x,7[]`, `51-/x,["e"]`, `4/x,{"message":"m"}`, // excluded
 		``, `7`, `x`, `2/x["e"]`, `0/y`, `5/y,["e"]`, `5-/y,["e"]`, `51/y,["e"]`, `51`, // no namespace can be told
+		` 0{"token":"T"}`, `-0/y,{"token":"T"}`, `/0/y,["e"]`, // no type of a packet
+		`4/y{"token":"T"},{"message":"m"}`, // the answer to 0/y{"token":"T"}
 	} {
 		for _, dir := range []engineio.Direction{in, out} {
 			require.Equal(t, "2", message("a", dir, frame.String, "2"))

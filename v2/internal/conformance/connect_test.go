@@ -225,7 +225,8 @@ func TestNodeClientConnect(t *testing.T) {
 		},
 		{
 			// The first CONNECT is answered when the second one arrives, which closes the
-			// session. After the reconnection each namespace sends one.
+			// session. After the reconnection each namespace sends one. The close comes after
+			// the upgrade: during it, the client may not notice (README, "Not covered").
 			name: "two CONNECTs without a middleware",
 			setup: func(s *goServer) {
 				s.onConnect("/", nil)
@@ -248,7 +249,7 @@ func TestNodeClientConnect(t *testing.T) {
 		{
 			// A client that calls connect() again in a connect handler does this after each
 			// reconnection, and is connected only once it stops (docs/V2_PROTOCOL.md). Its
-			// CONNECTs wait for the last transport.
+			// CONNECTs wait for the last transport (README, "Not covered").
 			name: "two CONNECTs in each connect handler",
 			setup: func(s *goServer) {
 				s.namespace("/")
@@ -268,8 +269,8 @@ func TestNodeClientConnect(t *testing.T) {
 		},
 		{
 			// /b connects over the last transport, so the server has upgraded when the queue
-			// overflows. The message alone is larger than the queue: the speed of the
-			// connection does not matter.
+			// overflows (README, "Not covered"). The message alone is larger than the queue: the
+			// speed of the connection does not matter.
 			name:    "outbound overflow",
 			options: socketio.Options{OutboundQueueBytes: 64 << 10},
 			setup: func(s *goServer) {

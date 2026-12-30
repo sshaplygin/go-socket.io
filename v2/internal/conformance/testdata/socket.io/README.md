@@ -2,7 +2,8 @@
 
 Cases of `socket.io-client` 4.8.4 against `socketio.Server`, over polling, over websocket and
 with the upgrade. The same cases run against `socket.io` 4.8.4 where the Go server behaves as
-Node, so the expected events are those of Node. The versions are exact. From `v2/`:
+Node, so the expected events are those of Node. The versions are exact, and other installed
+versions fail the test. From `v2/`:
 
 ```sh
 make conformance-deps conformance
@@ -21,6 +22,8 @@ A stage adds a file `<name>_test.go` with the build tag `conformance` and one te
 `runNodeCases`.
 
 A script is the body of an async function. It ends when it has awaited what the case is about.
+A failed assertion or a `throw` fails the case with its message; that is how a script checks a
+value that is not a recorded event, such as the result of an acknowledgement.
 
 | Name | Use |
 | --- | --- |
@@ -28,20 +31,47 @@ A script is the body of an async function. It ends when it has awaited what the 
 | `connected(socket)` | waits until the socket is connected |
 | `next(emitter, event)` | waits for the next `event` |
 | `upgraded()` | waits until the session is open and has its last transport |
-| `call(step)` | runs `steps[step]` of the Go server and waits for its end |
+| `call(step)` | runs `steps[step]` of the Go server and waits for its end; several can run at a time |
+| `assert` | `node:assert/strict` |
 | `manager` | the `Manager` |
 
-Recorded events are `connect`, `disconnect <reason>`, `connect_error <message>` and
-`event <arguments>` of the client, and `middleware <auth>`, `connect` (the start of
-`OnConnect`) and `disconnect <reason>` of the server.
+Recorded events of the client are `connect`, `disconnect <reason>`, `event <arguments>` and
+`connect_error <message> <data>`, without the data if there is none and with ` (active)` if the
+client tries again by itself. Those of the server are `middleware <auth>`, `connect` (the start
+of `OnConnect`) and `disconnect <reason>`.
 
-Rules that keep a case independent of the speed of the machine:
+## Order of the events of the server
 
-- Wait for an event or a `call`, never for a time. A step that needs the server to be on the
-  last transport follows a CONNECT that was sent after `upgraded()`.
-- After the script the client closes its connection if a socket is still active, so a connected
-  socket ends with `transport close` on the server. If none is active, nothing is closed: the
-  process ends by itself unless the client tries to connect again.
-- With the upgrade, a client that never upgraded fails the case.
-- A case fails after 20 s, or after 200 events, with the events that arrived and the
-  expected ones. Node or its modules missing is a failure too.
+The server has one socket for each CONNECT, and a case lists the events of each socket. The
+order inside a socket is exact. The order of the list has no meaning: the server calls the
+callbacks of two sockets from different goroutines, and no text of `docs/ROADMAP.md` 2.3 orders
+them, with one exception. A CONNECT that replaces a pending one waits for the callbacks of the
+pending one. A case about this sets `replaced`, and then the events of the two sockets must not
+mix. If a case needs another order between two sockets, its script waits for the event that
+makes it.
+
+## End of a case
+
+After the script the client goes on in two steps:
+
+1. It waits until the server has recorded the events that the case expects.
+2. It waits until no event has arrived for 200 ms, and then closes its connection.
+
+The 200 ms are a time, but they cannot fail a correct server: they only bound how late a packet
+that should not have been sent is still noticed. If the sockets of the client have all given
+up, the client has closed the connection itself, and nothing can arrive any more.
+
+A connected socket therefore ends with `transport close` on the server. A case also fails when
+the client never upgraded although it should, after 20 s, and after 1 MiB of output, which
+bounds the memory of a client that gets events without end. The message has the events up to
+then, the steps that have not returned and the end of the stderr of the process. Node missing
+is a failure too.
+
+Apart from the 200 ms, wait for an event or a `call`, never for a time.
+
+## Not covered
+
+A close by the server while the client moves from polling to websocket. The client can miss it:
+it then stays connected, without a `disconnect`, until its own ping timeout
+(`docs/V2_PROTOCOL.md`). A case in which the server closes the session therefore waits first:
+what makes the server close follows `upgraded()`, or a CONNECT that was sent after it.

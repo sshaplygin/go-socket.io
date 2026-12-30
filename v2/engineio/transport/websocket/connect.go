@@ -160,7 +160,7 @@ func (c *conn) RemoteAddr() net.Addr {
 }
 
 func (c *conn) SetReadDeadline(t time.Time) error {
-	return c.mc.raw.SetReadDeadline(t)
+	return c.mc.setReadDeadline(t)
 }
 
 func (c *conn) SetWriteDeadline(t time.Time) error {
@@ -175,8 +175,10 @@ func (c *conn) ServeHTTP(http.ResponseWriter, *http.Request) {}
 // closing or losing the TCP connection, rather than this side or an error of the peer.
 func (c *conn) PeerClosed() bool { return c.mc.peerClosed.Load() }
 
-// Close closes the connection. Only the first call closes the underlying
-// connection and reports its error; later calls report the same result.
+// Close ends the connection and does not wait for the peer: the reads and writes fail from now
+// on, and the peer gets a close frame and the end of the TCP connection, whose socket is closed
+// at most two seconds later. A connection that has failed or cannot be half-closed is closed at
+// once. Only the first call that does this reports the error; later calls report the same result.
 func (c *conn) Close() error {
 	return c.mc.Close()
 }

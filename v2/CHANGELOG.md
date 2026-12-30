@@ -259,6 +259,9 @@ are recorded in Git commits and PRs; see the [contribution policy](../CONTRIBUTI
 
 ### Changed
 
+- `engineio/transport/websocket`: `Close` ends an open connection with a close frame without a
+  status and a FIN, as the Node server does, and closes the socket when the peer has closed its
+  end, at most two seconds later. Before, it closed the socket at once.
 - A `PONG` counts only as the answer to a `PING` that was written (roadmap 2.4E). A polling
   client that sends `PONG`s and never polls loses its session with `ping timeout`; before, it
   kept the session and each `pingInterval` added a goroutine that waited to send a `PING`.
@@ -489,6 +492,15 @@ are recorded in Git commits and PRs; see the [contribution policy](../CONTRIBUTI
 
 ### Fixed
 
+- A client that moves from polling to websocket notices at once that the server closes the
+  session. The websocket connection stays open for its `UPGRADE`, for at most
+  `Options.UpgradeTimeout`; before, `socket.io-client` could read the close of it first, give the
+  upgrade up and stay connected until its own ping timeout.
+- A POST that arrives while the server has not answered another one ends the session with
+  `transport error`, as on the Node server. Before, it was only refused: a `PONG` in it was lost,
+  and the session sent no `PING` and ended after `PingTimeout`.
+- On macOS a Node client that was sending could miss that the server closed the websocket
+  connection, and stayed connected until its ping timeout.
 - `websocket.Transport.Dial` leaves the fragment of a URL out of the request; before, a server
   read it as a part of the last query parameter and answered 400.
 - `polling.Transport.Dial` returns a nil `transport.Conn` with its error; before, it was a nil

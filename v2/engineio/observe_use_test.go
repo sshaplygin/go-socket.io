@@ -60,7 +60,7 @@ func (f *guardFixture) live(t *testing.T, inited <-chan engineio.Conn) {
 	stopPolls := f.poll(t, conn)
 	defer stopPolls()
 	wg.Go(func() { _ = writeText(conn, "to the client") })
-	wg.Go(func() { request(t, http.MethodPost, pollURL, "4one\x1e4two", nil) })
+	wg.Go(func() { f.post(t, pollURL, "4one\x1e4two") })
 	wait(2)
 
 	ws, err := f.dial(t, conn.ID(), nil)
@@ -109,6 +109,13 @@ func readMessages(conn engineio.Conn, read chan<- struct{}) {
 	}
 }
 
+// post sends body once the POST before it has been answered, as a client does.
+func (f *guardFixture) post(t *testing.T, url, body string) {
+	f.posting.Lock()
+	defer f.posting.Unlock()
+	request(t, http.MethodPost, url, body, nil)
+}
+
 // poll polls the session of conn and answers its PINGs until it ends or the caller calls stop,
 // which returns when no request is left. That needs an answer to the last poll: from the close of
 // the session or, during an upgrade, a NOOP.
@@ -125,7 +132,7 @@ func (f *guardFixture) poll(t *testing.T, conn engineio.Conn) (stop func()) {
 			}
 			for p := range strings.SplitSeq(body, "\x1e") {
 				if p == "2" {
-					request(t, http.MethodPost, u, "3", nil)
+					f.post(t, u, "3")
 				}
 			}
 		}

@@ -38,6 +38,8 @@ type guardFixture struct {
 	srv *engineio.Server
 	url string
 	rec *logtest.Recorder
+
+	posting sync.Mutex // held for a POST of live and poll: a client sends one at a time
 }
 
 type trackingListener struct {

@@ -24,6 +24,11 @@ import (
 // text is that of the Node server.
 var errPollOverlap = errors.New("overlap from client")
 
+// errPostOverlap ends the session of a client that sends a POST while the server still has
+// another one, as on the Node server, whose text it is: the packets of the refused POST are lost,
+// and among them can be the PONG that the session waits for.
+var errPostOverlap = errors.New("data request overlap from client")
+
 type serverConn struct {
 	*payload.Payload
 	transport    *Transport
@@ -262,7 +267,15 @@ func (c *serverConn) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			if errors.Is(err, payload.ErrTooLarge) {
 				reason = internal.RejectTooLarge
 			}
+			overlap := errors.Is(err, payload.ErrOverlap)
+			if overlap {
+				_ = c.Payload.Fail("read", errPostOverlap)
+			}
 			c.onRejected(r, reason, err)
+			if overlap {
+				internal.WriteError(w, http.StatusBadRequest, internal.CodeBadRequest)
+				return
+			}
 			http.Error(w, err.Error(), postStatus(err))
 			return
 		}

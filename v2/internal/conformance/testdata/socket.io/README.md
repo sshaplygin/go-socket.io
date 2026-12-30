@@ -74,10 +74,3 @@ then, the steps that have not returned and the end of the stderr of the process.
 is a failure too.
 
 Apart from the 200 ms, wait for an event or a `call`, never for a time.
-
-## Not covered
-
-A close by the server while the client moves from polling to websocket. The client can miss it:
-it then stays connected, without a `disconnect`, until its own ping timeout
-(`docs/V2_PROTOCOL.md`). A case in which the server closes the session therefore waits first:
-what makes the server close follows `upgraded()`, or a CONNECT that was sent after it.

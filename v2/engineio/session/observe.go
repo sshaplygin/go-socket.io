@@ -152,6 +152,7 @@ type upgradeStep struct {
 // The failures of an upgrade that no transport error explains.
 var (
 	errUpgradeClosed  = errors.New("session closed during the upgrade")
+	errUpgradeLeft    = errors.New("session closed before UPGRADE") // internal: conn is still open
 	errUpgradePacket  = errors.New("unexpected packet during the upgrade")
 	errUpgradeSource  = errors.New("the transport cannot be upgraded from")
 	errUpgradeExpired = expiredError{}

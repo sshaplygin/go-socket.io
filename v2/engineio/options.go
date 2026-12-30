@@ -21,7 +21,8 @@ type Options struct {
 
 	// UpgradeTimeout bounds an upgrade: the probe and UPGRADE must both arrive within it
 	// of the accept of the upgrade's websocket connection. When it expires that
-	// connection is closed and the session stays on polling. Zero means 10 s, the
+	// connection is closed and the session stays on polling. It also bounds how long the
+	// connection outlives a session that closes between the two. Zero means 10 s, the
 	// upgradeTimeout of the Node server; Normalize rejects a negative value and NewServer
 	// treats it as zero.
 	UpgradeTimeout time.Duration

@@ -84,10 +84,65 @@ func TestSessionUpgradePausesOnUpgradePacket(t *testing.T) {
 	require.Equal(t, 0, old.resumed)
 }
 
+// TestSessionCloseDuringUpgrade: a session that ends between the answer to the probe and UPGRADE
+// ends at once, with its polling connection, but the candidate stays open for a client that is
+// pausing polling: it sends UPGRADE next, and only after that it notices the close of the
+// candidate. The candidate is closed when UPGRADE arrives, when the client leaves or at the end
+// of the upgrade window. Before the answer to the probe it is closed with the session.
+func TestSessionCloseDuringUpgrade(t *testing.T) {
+	open := func(t *testing.T, c *peerConn) {
+		t.Helper()
+		select {
+		case <-c.done:
+			t.Fatal("the candidate is closed with the session")
+		default:
+		}
+	}
+	for name, tc := range map[string]struct {
+		window time.Duration
+		end    func(t *testing.T, next *peerConn)
+	}{
+		"UPGRADE": {time.Hour, func(t *testing.T, next *peerConn) {
+			open(t, next)
+			next.send(t, packet.UPGRADE)
+		}},
+		"another packet": {time.Hour, func(t *testing.T, next *peerConn) {
+			open(t, next)
+			next.send(t, packet.MESSAGE)
+		}},
+		"no packet": {100 * time.Millisecond, func(*testing.T, *peerConn) {}},
+	} {
+		t.Run(name, func(t *testing.T) {
+			old, next := pausablePeer{newPeerConn()}, newPeerConn()
+			s := newTestSession(t, old, "polling")
+			require.True(t, s.reserveUpgrade(tc.window))
+			done := make(chan struct{})
+			go func() { defer close(done); s.upgrading("websocket", next) }()
+			probe(t, next)
+			require.Equal(t, packet.NOOP, old.receive(t).pt) // the upgrade waits for UPGRADE from now on
+			require.NoError(t, s.Close())
+			require.NoError(t, s.Close(), "a second close changes nothing")
+			old.waitClosed(t)
+			<-done // the session does not wait for the client
+			tc.end(t, next)
+			next.waitClosed(t)
+			require.Equal(t, "polling", s.Transport())
+			require.False(t, s.reserveUpgrade(time.Hour))
+		})
+	}
+	t.Run("before the probe", func(t *testing.T) {
+		next := newPeerConn()
+		s := newTestSession(t, pausablePeer{newPeerConn()}, "polling")
+		s.Upgrade("websocket", next)
+		require.NoError(t, s.Close())
+		next.waitClosed(t)
+	})
+}
+
 // TestSessionPingTimeoutDuringUpgrade: a ping timeout between the probe and UPGRADE
-// closes the session once, closes the websocket candidate that waits for UPGRADE, and
-// the session is not switched to it. The upgrade starts before the heartbeat here, so
-// the probe is answered before the timeout can fire.
+// closes the session once, and the session is not switched to the websocket candidate that
+// waits for UPGRADE. The upgrade starts before the heartbeat here, so the probe is answered
+// before the timeout can fire.
 func TestSessionPingTimeoutDuringUpgrade(t *testing.T) {
 	rec := logtest.NewRecorder()
 	old := pausablePeer{newPeerConn()}
@@ -103,9 +158,10 @@ func TestSessionPingTimeoutDuringUpgrade(t *testing.T) {
 	probe(t, next)
 
 	go func() { _ = s.InitSession() }() // starts the heartbeat; nobody answers its PING
-	next.waitClosed(t)
-	<-done
 	old.waitClosed(t)
+	<-done
+	next.send(t, packet.UPGRADE)
+	next.waitClosed(t)
 	require.Equal(t, "polling", s.Transport())
 	require.Equal(t, "ping timeout", closeRecord(t, rec)["reason"])
 }

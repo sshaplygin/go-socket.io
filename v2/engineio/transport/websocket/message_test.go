@@ -571,11 +571,97 @@ func TestCloseDuringDrainKeepsFrameDeliverable(t *testing.T) {
 	}
 }
 
-// Without a close frame to protect, Close closes the socket at once.
-func TestCloseWithoutFrameClosesAtOnce(t *testing.T) {
+// TestCloseTellsThePeer: Close ends the read and the write in progress at once, and the peer reads
+// a close frame and the end of the connection although it has sent data that nobody reads, which
+// would turn a plain close into a reset. After a write that was cut there is no frame. The socket
+// is closed when the peer has closed its end, or after closeTimeout.
+func TestCloseTellsThePeer(t *testing.T) {
+	start := func(t *testing.T) (*messageConn, *net.TCPConn, *closeRecorder) {
+		s, p := tcpPair(t)
+		rec := &closeRecorder{TCPConn: s, closed: make(chan struct{})}
+		c, err := newMessageConn(rec, nil, false, 1<<30, 0)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := p.SetDeadline(time.Now().Add(20 * time.Second)); err != nil {
+			t.Fatal(err)
+		}
+		return c, p, rec
+	}
+	socketClosed := func(t *testing.T, rec *closeRecorder) {
+		t.Helper()
+		select {
+		case <-rec.closed:
+		case <-time.After(20 * time.Second):
+			t.Fatal("Close left the socket open")
+		}
+	}
+	for _, unread := range []bool{false, true} {
+		t.Run(fmt.Sprintf("unread data %v", unread), func(t *testing.T) {
+			c, p, rec := start(t)
+			read := make(chan error, 1)
+			if unread {
+				if err := wsutil.WriteClientBinary(p, bytes.Repeat([]byte{1}, 64<<10)); err != nil {
+					t.Fatal(err)
+				}
+				read <- net.ErrClosed
+			} else {
+				go func() { _, _, err := c.readMessage(); read <- err }()
+			}
+			if err := c.Close(); err != nil {
+				t.Fatal(err)
+			}
+			if err := c.setReadDeadline(time.Now().Add(time.Hour)); !errors.Is(err, net.ErrClosed) {
+				t.Errorf("setReadDeadline after Close = %v; want net.ErrClosed", err)
+			}
+			if err := <-read; !errors.Is(err, net.ErrClosed) {
+				t.Errorf("readMessage = %v; want net.ErrClosed", err)
+			}
+			if err := c.writeMessage(ws.OpBinary, []byte("x")); !errors.Is(err, net.ErrClosed) {
+				t.Errorf("writeMessage after Close = %v; want net.ErrClosed", err)
+			}
+			f, err := readFrame(p)
+			if err != nil || f.Header.OpCode != ws.OpClose || len(f.Payload) != 0 {
+				t.Fatalf("frame %+v, %v; want a close frame without a status", f, err)
+			}
+			if _, err := readFrame(p); !errors.Is(err, io.EOF) {
+				t.Errorf("after the close frame: %v; want EOF", err)
+			}
+			if !unread {
+				_ = p.Close()
+			}
+			socketClosed(t, rec)
+			if err := c.Close(); err != nil {
+				t.Errorf("second Close = %v", err)
+			}
+		})
+	}
+	t.Run("stalled write", func(t *testing.T) {
+		c, p, rec := start(t)
+		written := make(chan error, 1)
+		go func() { written <- c.writeMessage(ws.OpBinary, make([]byte, 64<<20)) }()
+		if _, err := io.ReadFull(p, make([]byte, 1)); err != nil { // the write has begun
+			t.Fatal(err)
+		}
+		if err := c.Close(); err != nil {
+			t.Fatal(err)
+		}
+		if err := <-written; !errors.Is(err, net.ErrClosed) {
+			t.Errorf("writeMessage = %v; want net.ErrClosed", err)
+		}
+		n, err := io.Copy(io.Discard, p)
+		if err != nil || n >= 64<<20 {
+			t.Errorf("the peer read %d bytes, %v; want a part of the message and EOF", n, err)
+		}
+		socketClosed(t, rec)
+	})
+}
+
+// TestCloseWithoutHalfClose: a connection that cannot half-close is closed at once.
+func TestCloseWithoutHalfClose(t *testing.T) {
 	s, _ := tcpPair(t)
 	rec := &closeRecorder{TCPConn: s, closed: make(chan struct{})}
-	c, err := newMessageConn(rec, nil, false, 1024, 0)
+	c, err := newMessageConn(struct{ net.Conn }{rec}, nil, false, 1024, 0)
 	if err != nil {
 		t.Fatal(err)
 	}

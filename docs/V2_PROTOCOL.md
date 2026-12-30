@@ -101,6 +101,11 @@ described in [PROTOCOL.md](PROTOCOL.md#engineio-protocol-v3).
   Engine.IO packet gives `parse error`, a pong that cannot be written gives
   `transport close`, and a close frame that arrives while the server writes gives
   `transport close` or `transport error`, whichever Node notices first.
+- Close of a websocket connection by the server or the Go client: a close frame without a status,
+  as the Node server sends, then a FIN; the TCP connection stays open for at most one second to
+  drain what the peer still sends, because a close with unread data resets the connection, and on
+  macOS a peer that is sending can miss the reset. The frame is left out after a write that was
+  cut, and a connection that has failed is closed at once. `Close` does not wait for any of it.
 - Overlapping polls: one GET waits for packets at a time. A GET that arrives while
   another one waits is answered with HTTP 400 and closes the session with reason
   `transport error` (`overlap from client`), as on the Node server; the body has code 3, where
@@ -108,7 +113,9 @@ described in [PROTOCOL.md](PROTOCOL.md#engineio-protocol-v3).
   ends when the body is handed to the response, so the next GET of a client that has read
   the whole body is admitted even when the handler of the previous GET has not returned
   yet. The Node server likewise releases its poll request when it hands the body to the
-  response.
+  response. A POST that arrives while the server has not answered another one ends the session
+  in the same way (`data request overlap from client`), as on the Node server: its packets are
+  lost, and a lost `PONG` would leave the session without a heartbeat until `PingTimeout`.
 - End of a polling session, as on the Node server: a poll that waits when the session ends is
   answered with HTTP 200 and one last packet, `NOOP` when the client sent `CLOSE` and `CLOSE`
   otherwise (a close by the application, a ping timeout, a malformed POST, an overlapping
@@ -223,8 +230,14 @@ server->>server: close old conn
   the probe, its answer and `UPGRADE`, and the probe does not extend it. If anything else
   follows the probe or the timer expires, the upgrade fails: the websocket connection is
   closed and the session stays on polling, which was never paused. If the
-  session closes during the upgrade (for example on a ping timeout), the session ends with
-  both its polling connection and the websocket connection closed, and it is not switched.
+  session closes during the upgrade (for example on a ping timeout), it ends at once with its
+  polling connection and is not switched. The websocket connection is closed with it before the
+  answer to the probe. After it, the connection stays open until the client sends `UPGRADE` or
+  leaves, or the upgrade timer expires: a client that pauses polling and reads the close of the
+  websocket first gives the upgrade up and starts no further poll, so it would notice the end of
+  the session at its own ping timeout only. A client that polls again learns it from the answer.
+  The Node server waits for `UPGRADE` in the same way when the application closes the session and
+  no poll waits; after a transport error, a ping timeout and `io.close()` it does not wait.
   `UPGRADE` does not switch a session whose polling connection has failed, for example through
   an overlapping poll: the websocket connection is closed, and the application reads what was
   received in full, then the failure.
@@ -345,7 +358,7 @@ client against this server in CI, and against `socket.io` where both servers beh
 - `Socket.Join`, `Leave` and the selection of a broadcast work as in Node, the room of the
   socket ID included. A socket that has ended is in no room.
 - `Server.Shutdown` and `Server.Close` send no DISCONNECT: the client sees a lost transport
-  and reconnects, as with Node's `server.close()` (*Close during an upgrade* apart, below).
+  and reconnects, as with Node's `server.close()`.
   While `Shutdown` sends what is queued, a packet that arrives, a CONNECT included, is dropped
   without an answer. Over websocket it closes the TCP connection right after the last message:
   a client that is sending at that moment gets a reset and can lose messages it has not read
@@ -398,7 +411,7 @@ Differences from the Node server:
   a CONNECT, because it can cross a DISCONNECT of the server; Node closes the session. Before
   the first CONNECT both close it.
 - A CONNECT for a connected namespace closes the session. Every namespace of the client then
-  disconnects, reconnects and ends connected (*Close during an upgrade* apart), provided that
+  disconnects, reconnects and ends connected, provided that
   the client does not call `connect()` again in a `connect` handler: such a client reconnects
   without end, with Node too when each CONNECT arrives after the ack of the one before.
   `manager.socket("/b")` followed by `connect()` sends two CONNECTs in a row. Over websocket
@@ -447,21 +460,12 @@ Differences from the Node server:
 - The outbound queue is limited: `Options.OutboundQueueGroups` (1024 messages) and
   `OutboundQueueBytes` (8 MiB, attachments included), counted until a message is written. A
   message over a limit closes the session, whose client sees `transport close`, or
-  `transport error` over polling when no poll was waiting, and reconnects (*Close during an
-  upgrade* apart). Node has no limit.
+  `transport error` over polling when no poll was waiting, and reconnects. Node has no limit.
 - A client over polling that has sent a CONNECT and has not read its answer when the server
   closes the session, and has no poll waiting, gets `connect_error` `xhr poll error` before
   `disconnect`: its next poll fails, and its socket is not connected yet. A poll that waits
   carries the close, and there is no `connect_error`. Node sends what it has queued first, so
   its client usually reads the CONNECT ack instead.
-- *Close during an upgrade.* `socket.io-client` can miss that the server closes the session
-  while the client moves from polling to websocket. The client has begun to pause polling, its
-  last poll is already answered, and it reads the close of the websocket first: it gives up the
-  upgrade and starts no further poll. It then stays connected until its own ping timeout, 80 s
-  after the last `PING` with the default options, and only then disconnects and reconnects.
-  This limits every sentence of this section by which the server closes the session and the
-  client sees `transport close` or reconnects. The cases of `v2/internal/conformance` do not
-  cover it.
 - An outbound message is refused with `ErrMessageTooLarge`, and the session stays open, when
   it exceeds `MaxEventBytes`, or when its envelope with the type byte or one of its
   attachments exceeds `Engine.MaxPayload` (1 MiB), over polling too. Node has no limit.

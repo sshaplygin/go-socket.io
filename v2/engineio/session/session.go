@@ -80,7 +80,10 @@ type Session struct {
 	pingAgain bool        // pingTimer has fired meanwhile
 	pingAt    time.Time   // when the PING went to the connection; zero until then and after its PONG
 
-	candidate transport.Conn // the connection of a running upgrade; Close closes it
+	candidate transport.Conn // the connection of a running upgrade; Close closes it, see pausing
+	// Set when the upgrade answers the probe: from then on the client can be pausing polling,
+	// so Close closes this channel instead of the candidate and leaves that to the upgrade.
+	pausing chan struct{}
 
 	// The upgrade reservation, taken by internal.ReserveUpgrade before the connection of
 	// an upgrade is accepted, so that at most one upgrade runs. It is returned when the
@@ -187,9 +190,16 @@ func (s *Session) close(reason string) error {
 		report = !s.stepping
 		s.reported = report
 	}
-	s.closed = true
 	conn, candidate := s.conn, s.candidate
-	s.candidate = nil
+	if s.pausing == nil {
+		s.candidate = nil
+	} else {
+		candidate = nil // awaitUpgrade closes it
+		if !s.closed {
+			close(s.pausing)
+		}
+	}
+	s.closed = true
 	if s.pingTimer != nil {
 		s.pingTimer.Stop()
 	}
@@ -198,7 +208,7 @@ func (s *Session) close(reason string) error {
 	s.in.Load().end()
 	s.out.Load().end()
 
-	// An upgrade waiting on its connection ends with it, without switching.
+	// An upgrade waiting for the probe ends with its connection, without switching.
 	var candidateErr error
 	if candidate != nil {
 		candidateErr = candidate.Close()
@@ -773,8 +783,6 @@ func (s *Session) upgrade(t string, conn transport.Conn) error {
 	if !s.trackCandidate(conn) {
 		return &internal.FailedUpgrade{Result: internal.UpgradeClosed, Err: errUpgradeClosed}
 	}
-	defer s.untrackCandidate(conn) // on failure: return the reservation, then close conn
-
 	// The probe and UPGRADE must both arrive within the timeout of the accept of conn,
 	// which happens right before Upgrade starts this goroutine. When it expires, expire
 	// fails the upgrade as the deferred call does, as Node's upgradeTimeout does; closing
@@ -790,9 +798,12 @@ func (s *Session) upgrade(t string, conn transport.Conn) error {
 		expired.Store(true)
 		s.untrackCandidate(conn)
 	})
-	defer expire.Stop()
-
 	err := s.probed(t, conn, expire)
+	if err == errUpgradeLeft {
+		return &internal.FailedUpgrade{Result: internal.UpgradeClosed, Err: errUpgradeClosed}
+	}
+	expire.Stop()
+	s.untrackCandidate(conn) // on failure: return the reservation, then close conn
 	switch {
 	case err == nil:
 		return nil
@@ -833,6 +844,13 @@ func (s *Session) probed(t string, conn transport.Conn, expire *time.Timer) erro
 	}
 
 	// Sent a pong in reply.
+	closed := s.answerProbe(conn)
+	if closed == nil {
+		if err := r.Close(); err != nil {
+			debug("engineio: close reader failed", err)
+		}
+		return errUpgradeClosed // or errUpgradeExpired, which upgrade tells
+	}
 	w, err := s.writer(conn, t, ft, packet.PONG)
 	if err != nil {
 		debug("engineio: upgrade probe failed", err)
@@ -883,7 +901,10 @@ func (s *Session) probed(t string, conn transport.Conn, expire *time.Timer) erro
 	go s.sendNoops(old, name, stopNoops)
 
 	// Check for upgrade packet from the client.
-	ft, pt, r, err = conn.NextReader()
+	ft, pt, r, err = s.awaitUpgrade(conn, closed, expire)
+	if err == errUpgradeLeft {
+		return err
+	}
 	if err != nil {
 		debug("engineio: upgrade probe failed", err)
 		return err
@@ -983,7 +1004,7 @@ func (s *Session) switchTransport(t string, conn transport.Conn, log *slog.Logge
 	}
 	s.conn = conn
 	s.transport = t
-	s.candidate = nil
+	s.candidate, s.pausing = nil, nil
 	s.log.Store(log)
 	s.upgradeLocker.Unlock()
 	return true
@@ -1006,16 +1027,65 @@ func (s *Session) trackCandidate(conn transport.Conn) bool {
 	return !closed
 }
 
+// answerProbe tells that the client of conn, the connection of the running upgrade, now gets the
+// answer to its probe. The channel it returns is closed when the session closes; it is nil when
+// the upgrade has ended.
+func (s *Session) answerProbe(conn transport.Conn) <-chan struct{} {
+	s.upgradeLocker.Lock()
+	defer s.upgradeLocker.Unlock()
+	if s.closed || s.candidate != conn {
+		return nil
+	}
+	s.pausing = make(chan struct{})
+	return s.pausing
+}
+
+// awaitUpgrade returns the next packet of conn, after the answer to the probe. When the session
+// closes first, it returns errUpgradeLeft and conn stays open for the client until that packet or
+// the end of the upgrade window, expire.
+//
+// The client pauses polling after the answer: it waits for the end of its poll, starts no other
+// one and sends UPGRADE. If it reads the close of conn between, when the last poll has been
+// answered before the session closed, engine.io-client gives the upgrade up and does not poll
+// again, so it notices the close at its ping timeout only. If it reads the close after UPGRADE, or
+// the answer to another poll, it notices at once. The Node server waits for UPGRADE too, unless a
+// poll waits, which carries the close.
+func (s *Session) awaitUpgrade(conn transport.Conn, closed <-chan struct{}, expire *time.Timer) (frame.Type, packet.Type, io.ReadCloser, error) {
+	type result struct {
+		ft  frame.Type
+		pt  packet.Type
+		r   io.ReadCloser
+		err error
+	}
+	got := make(chan result)
+	go func() {
+		var res result
+		res.ft, res.pt, res.r, res.err = conn.NextReader()
+		select {
+		case got <- res:
+		case <-closed:
+			expire.Stop()
+			s.untrackCandidate(conn)
+		}
+	}()
+	select {
+	case res := <-got:
+		return res.ft, res.pt, res.r, res.err
+	case <-closed:
+		return 0, 0, nil, errUpgradeLeft
+	}
+}
+
 // untrackCandidate fails an upgrade that has not switched to conn: it returns the
 // upgrade reservation and then closes conn, so a client that sees the close can upgrade
 // again at once. It runs when the upgrade ends and when its window expires; only the
 // first call finds conn as the candidate. After a switch the reservation is kept, and
-// once the session is closed Close has closed conn.
+// when the session was closed before the answer to the probe, Close has closed conn.
 func (s *Session) untrackCandidate(conn transport.Conn) {
 	s.upgradeLocker.Lock()
 	failed := s.candidate == conn
 	if failed {
-		s.candidate = nil
+		s.candidate, s.pausing = nil, nil
 		s.upgradeReserved = false
 	}
 	s.upgradeLocker.Unlock()

@@ -149,13 +149,13 @@ func parseEnvelope(body []byte, l Limits) (Packet, int, error) {
 		pos = end + 1
 	}
 	if pos < len(body) && body[pos] == '/' {
-		end := bytes.IndexByte(body[pos:], ',')
-		if end < 0 {
-			return Packet{}, 0, ErrInvalid
+		// Without a comma the namespace is the rest, as in Node.
+		namespace, _, comma := bytes.Cut(body[pos:], []byte{','})
+		p.Namespace = string(namespace)
+		pos += len(namespace)
+		if comma {
+			pos++
 		}
-		end += pos
-		p.Namespace = string(body[pos:end])
-		pos = end + 1
 	}
 	start := pos
 	for pos < len(body) && body[pos] >= '0' && body[pos] <= '9' {

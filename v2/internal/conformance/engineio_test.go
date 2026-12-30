@@ -1,12 +1,15 @@
 //go:build conformance
 
-// Package conformance runs clients of Node against the Go server: the official Engine.IO v4
-// test suite against engineio, and cases of socket.io-client against the root package.
+// Package conformance runs clients of Node against the Go server: the official test suites of
+// Engine.IO v4 against engineio and of Socket.IO v5 against the root package, and cases of
+// socket.io-client against the root package.
 package conformance
 
 import (
 	"context"
+	"fmt"
 	"io"
+	"net"
 	"net/http/httptest"
 	"os/exec"
 	"strings"
@@ -18,16 +21,12 @@ import (
 )
 
 // engineIOTests is the number of tests of testdata/engine.io/test-suite.js.
-const engineIOTests = "25 passing"
+const engineIOTests = 25
 
 // TestEngineIOProtocol runs the Engine.IO v4 suite of the protocol specification, with the
 // options it expects, against an echo server.
 func TestEngineIOProtocol(t *testing.T) {
-	srv := engineio.NewServer(&engineio.Options{
-		PingInterval: 300 * time.Millisecond,
-		PingTimeout:  200 * time.Millisecond,
-		MaxPayload:   1e6,
-	})
+	srv := engineio.NewServer(suiteOptions())
 	go func() {
 		for {
 			conn, err := srv.Accept()
@@ -40,20 +39,35 @@ func TestEngineIOProtocol(t *testing.T) {
 	ts := httptest.NewServer(srv)
 	defer ts.Close()
 	defer func() { _ = srv.Close() }()
+	runSuite(t, "test-suite.js", engineIOTests, ts.Listener.Addr())
+}
 
+// suiteOptions are the options that both official suites expect.
+func suiteOptions() *engineio.Options {
+	return &engineio.Options{
+		PingInterval: 300 * time.Millisecond,
+		PingTimeout:  200 * time.Millisecond,
+		MaxPayload:   1e6,
+	}
+}
+
+// runSuite runs a mocha suite, a file relative to testdata/engine.io, against the server at
+// addr. It fails unless exactly the given number of tests pass and none fails or is skipped.
+func runSuite(t *testing.T, file string, tests int, addr net.Addr) {
+	t.Helper()
 	ctx, cancel := context.WithTimeout(context.Background(), time.Minute)
 	defer cancel()
 	cmd := exec.CommandContext(ctx, "node", "node_modules/mocha/bin/mocha.js",
-		"--require", "./node-imports.js", "--reporter", "./reporter.cjs", "--forbid-only", "--forbid-pending", "test-suite.js")
+		"--require", "./node-imports.js", "--reporter", "./reporter.cjs", "--forbid-only", "--forbid-pending", file)
 	cmd.Dir = "testdata/engine.io"
-	cmd.Env = append(cmd.Environ(), "ENGINE_IO_HOST="+ts.Listener.Addr().String())
+	cmd.Env = append(cmd.Environ(), "ENGINE_IO_HOST="+addr.String())
 	out, err := cmd.CombinedOutput()
 	t.Logf("%s", out)
 	if err != nil {
 		t.Fatalf("suite failed (npm ci installs its dependencies in %s): %v", cmd.Dir, err)
 	}
-	if !strings.Contains(string(out), engineIOTests) {
-		t.Fatalf("suite did not report %q", engineIOTests)
+	if want := fmt.Sprintf("\n  %d passing", tests); !strings.Contains(string(out), want) {
+		t.Fatalf("suite did not report %q", want)
 	}
 }
 

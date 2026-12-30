@@ -23,6 +23,23 @@ are recorded in Git commits and PRs; see the [contribution policy](../CONTRIBUTI
 - `Namespace.Logger` (roadmap 2D-R) returns the logger of the server, for the records of an
   adapter or another extension, also in the `AdapterFactory`. It is `Options.Logger`, else
   `Options.Engine.Logger`, else `logger.Log`; the root and its Engine.IO server use the same one.
+- The official Socket.IO v5 test suite (32 tests, `socketio/socket.io` at `867e752`) runs against
+  `Server` in `make conformance` and in CI (roadmap 2.3, stage S5). So do a `socket.io-client`
+  that goes through a `Shutdown` and a restart of the server without code of its own, and a
+  comparison of `RemoteSocket.Handshake` with that of `socket.io` 4.8.4 on `engine.io` 6.6.13.
+- `BenchmarkPollingDrain` and `BenchmarkEventDispatch/no-hooks`: one event of 64 characters with an
+  acknowledgement, from the message to the queued answer, without a transport and without the
+  start of the goroutine of the socket. It is the baseline for the hooks of stage 2.4S:
+  7509 ns/op (median of 10; 7461 to 7558), 12543 B/op and 101 allocs/op at `9ab5b8c1`. Apple M1
+  Max (10 cores), macOS 26.7.3 (Darwin 25.6.0), Go 1.26.0 darwin/arm64, GOMAXPROCS 10, with
+
+  ```sh
+  go test -run '^$' -bench '^BenchmarkEventDispatch$' -benchmem -count 10 .
+  ```
+
+  The machine was not idle: the load average was 10.6 before and 9.9 after, most of it system
+  services (`fseventsd` at 1.7 cores, XProtect). A second run a minute later gave a median of
+  7503 ns/op and the same bytes and allocations.
 - The state of a socket (roadmap 2.3, stage S3). `Socket.Handshake` returns a copy of the
   request that opened the connection, which an upgrade does not change, and the `auth` payload;
   `RemoteHeader` and `URL` return its header and URL, `RemoteAddr` and `LocalAddr` the addresses
@@ -541,6 +558,9 @@ are recorded in Git commits and PRs; see the [contribution policy](../CONTRIBUTI
 
 ### Fixed
 
+- A CONNECT or DISCONNECT whose namespace ends the packet without a comma, such as `0/random`, is
+  read as by Node. Before, it closed the connection as malformed. The official Socket.IO v5 test
+  suite sends such packets.
 - A client that moves from polling to websocket notices at once that the server closes the
   session. The websocket connection stays open for its `UPGRADE`, for at most
   `Options.UpgradeTimeout`; before, `socket.io-client` could read the close of it first, give the

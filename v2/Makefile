@@ -27,7 +27,8 @@ lint: vet
 	gofmt -s -l . | tee /dev/stderr | test -z "$$(cat)"
 	golangci-lint run ./...
 
-# The official Engine.IO v4 test suite and the cases of socket.io-client against the Go server
+# The official test suites of Engine.IO v4 and Socket.IO v5, the cases of socket.io-client and the
+# comparison of the handshake with that of socket.io, against the Go server
 # (internal/conformance/testdata/*/README.md). Needs Node and conformance-deps.
 .PHONY: conformance
 conformance:

@@ -1102,6 +1102,18 @@ func TestServerEnd(t *testing.T) {
 		require.NoError(t, f.srv.Shutdown(ctx), "nothing is left")
 	})
 
+	// It has given the queue up, and says so.
+	t.Run("an ended ctx with a queue", func(t *testing.T) {
+		f := start(t, Options{})
+		f.namespace("/")
+		_, s := f.connectPoller()
+		require.NoError(t, s.SendPacket(bg, event(`["never read"]`)))
+		ctx, cancel := context.WithCancel(bg)
+		cancel()
+		require.ErrorIs(t, f.srv.Shutdown(ctx), context.Canceled)
+		require.False(t, s.Connected())
+	})
+
 	t.Run("an ended ctx without a queue", func(t *testing.T) {
 		f := start(t, Options{})
 		f.namespace("/")

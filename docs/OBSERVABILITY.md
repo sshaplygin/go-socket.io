@@ -193,11 +193,11 @@ have none.
 
 | Hook | Called | Context |
 | --- | --- | --- |
-| `ConnectStart` | for a CONNECT whose task starts, before the first middleware, and for one that is refused, after the CONNECT_ERROR was queued | of the session |
-| `ConnectEnd` | when that CONNECT has its answer or ends without one, and the middleware or `OnConnect` that ran has returned; a nil error means that the CONNECT ack was queued, and only then the socket counts as connected | that `ConnectStart` returned |
+| `ConnectStart` | for a CONNECT whose task starts, before the first middleware, and for one that is refused, after the CONNECT_ERROR was queued | of the socket, or of the session for a refused CONNECT |
+| `ConnectEnd` | when that CONNECT has its answer or ends without one, and the middleware or `OnConnect` that ran has returned; a nil error means that the CONNECT ack was queued, and only then the socket counts as connected | that `ConnectStart` returned; it can be done, because the socket or the session can have ended |
 | `Disconnect` | once for each `ConnectEnd` without an error, with the reason and the time from the ack to the end, after the last `EventEnd` of the socket and before `Namespace.OnDisconnect` | of the socket, not cancelled |
-| `EventStart` | for each event that the socket has queued, when it is its turn, also when it has no handler, does not decode or is discarded because the socket has ended | of the socket |
-| `EventEnd` | after the handler has returned and its acknowledgement was queued, before `Namespace.OnError`; for a discarded event right after `EventStart`. The time is that since the arrival of the event | that `EventStart` returned |
+| `EventStart` | for each event that the socket has queued, when it is its turn, also when it has no handler, does not decode or is discarded because the socket has ended | of the socket, thus done for a discarded event |
+| `EventEnd` | after the handler has returned and its acknowledgement was queued, before `Namespace.OnError`; for a discarded event right after `EventStart`. The time is that since the arrival of the event | that `EventStart` returned; it can be done, because the socket can have ended |
 | `Emit` | for each `Event.Emit` to a socket and each `Socket.SendPacket`, before the event is queued: an attempt, also on a socket that has ended | of the caller |
 | `MessageQueued` | for each event that was queued for a socket of this server, whether by `Emit`, `EmitWithAck`, a broadcast or an adapter | of the caller; that of `EmitStart` or `BroadcastStart` when there is one |
 | `EmitStart` | for each `AckEvent.EmitWithAck` to a socket and each `Socket.RequestAck`, before the event is queued | of the caller |
@@ -279,7 +279,8 @@ no write to a session in the sense of [the Engine.IO hooks](#engineio-hooks) and
 too. A hook must return soon. It must not wait for a packet of the client, and must not panic: the
 server recovers no panic.
 
-**Context.** A Start hook must not return nil. The middleware and `OnConnect` get the values of the
+**Context.** A Start hook must not return nil. The context of a socket ends with it, so a hook that
+writes to a store with the context that it gets uses `context.WithoutCancel`. The middleware and `OnConnect` get the values of the
 context that `ConnectStart` returned, and the handler of an event, with `OnRaw` and `OnError`, those of
 `EventStart`, without its deadline or cancellation: the `ctx` of a handler ends with its socket and not
 before. `Socket.Context` and `OnDisconnect` have the values of the session only. The wait of
@@ -288,8 +289,10 @@ adapter gets the context that `BroadcastStart` returned, with its deadline.
 
 **Metadata.** What a hook gets is borrowed for the call: copy what you keep, the room lists above
 all. A client chooses the names of the events that it sends and of the namespace of a CONNECT, and
-such a name can be as long as `Options.MaxEventBytes` permits. An error can quote the payload of a
-client; the records leave it out.
+such a name can be as long as `Options.MaxEventBytes` permits.
+An error can quote the payload of a client: that of a payload that does not decode, whose value the
+records leave out, and the `AckError` with which a client answered `EmitWithAck`. Its code and message are
+text of the client, and the records have them.
 
 **Cardinality.** `SID`, `SocketID` and `AckID` have no place in the attributes of a metric. Neither
 has the name of an event for which `HandlerFound` is false, nor the namespace of a `ConnectEnd`
@@ -360,7 +363,8 @@ socket whose `Disconnect` is called never has `connect timeout`: it had no CONNE
   direction, or the logger of the server is enabled for TRACE. A `PacketRead` or `PacketWrite` of
   `LoggingHooks` in `Options.Hooks` counts as a hook, whatever the level of its logger.
 
-TRACE alone never puts a payload into a record.
+TRACE alone turns no preview on. Without one a record has of a payload the names of namespaces and
+events and the text of an acknowledgement failure ([Records](#records)), and nothing else.
 
 The redactor gets the whole payload with the session ID, the direction and the packet type, and
 returns what may be shown; the server cuts that at `PayloadPreviewBytes`. When it returns nothing,
@@ -437,8 +441,10 @@ a client has `context.Background()`.
 tells, and with `dir` `out` for an `EventEnd` with `AckQueued`; and `unhandled error` for
 `WriteBufferFull`, with `nsp` when the namespace exists. An event has `ack_id` when the client asked
 for an acknowledgement. `rooms` and `except` are names separated by commas, present when there are
-any. A name of a namespace or an event is cut to 256 bytes, and an `err` that comes from a payload
-has its position and Go type and no value of it. `namespace connect` has in `err` why a client was
+any. A name of a namespace or an event is cut to 256 bytes. The `err` of a payload that does not decode
+has its position and Go type and no value of it. When a client answers `EmitWithAck` with a failure,
+`err` has the code and the message that it chose: in `ack`, and, when the handler of an event returns
+that error, in `event` and in `handler error`, which is at WARN by default. `namespace connect` has in `err` why a client was
 rejected, also when a middleware or `OnConnect` did it.
 
 The server writes these without a hook: `socketio: unhandled error` at WARN for the other failures

@@ -406,6 +406,11 @@ are recorded in Git commits and PRs; see the [contribution policy](../CONTRIBUTI
 - A `PONG` counts only as the answer to a `PING` that was written (roadmap 2.4E). A polling
   client that sends `PONG`s and never polls loses its session with `ping timeout`; before, it
   kept the session and each `pingInterval` added a goroutine that waited to send a `PING`.
+- A polling handshake that ends without `OPEN`, because the deadline of its request has passed or its
+  session was closed, is answered with HTTP 400 and code 3, and has one `RequestRejected`, with the
+  reason `init`. Before, the answer after the deadline was a `NOOP` with status 200, so that the
+  client waited for its own timeout, and a session closed by `ConnInitor` had a second
+  `RequestRejected`, with `unknown sid`.
 - A polling handshake whose request ends before the `OPEN` packet is in its answer fails, and a
   session whose `ConnInitor` panics is closed, also on websocket; both leave the server. Before, such
   a polling session waited for ever for a poll that could not come.

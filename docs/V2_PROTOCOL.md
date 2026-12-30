@@ -34,8 +34,9 @@ described in [PROTOCOL.md](PROTOCOL.md#engineio-protocol-v3).
   caps the messages the server writes (see WebSocket framing below).
   A polling session is open once `OPEN` is in the answer to the request that opens it, because no
   other request can name the session before. When that request ends first (its context is done, the
-  write fails or `ConnInitor` panics), the handshake fails and the session leaves the server;
-  no session waits for a first poll without a bound. After `OPEN` the ping timeout bounds it.
+  write fails, `ConnInitor` panics or closes the session), the handshake fails and the session leaves
+  the server; no session waits for a first poll without a bound. The answer to such a request is
+  HTTP 400 with code 3, not a `NOOP` or `CLOSE`: `engine.io-client` would wait for `OPEN` after them. After `OPEN` the ping timeout bounds it.
 - Heartbeat: the server sends `PING` (`2`)
   `pingInterval` after the handshake and `pingInterval` after each `PONG` (`3`), as the Node
   server does, and closes the session with reason `ping timeout` when no `PONG` arrives within
@@ -268,7 +269,7 @@ server->>server: close old conn
   | 0 | `Transport unknown` | 400 | `transport` is not one of `Options.Transports` |
   | 1 | `Session ID unknown` | 400 | no session has the `sid`, or the session is closed but still registered and the request is a poll, a POST or a websocket request (the Node server deletes a closed client) |
   | 2 | `Bad handshake method` | 400 | a handshake (no `sid`) that is neither GET nor an OPTIONS preflight |
-  | 3 | `Bad request` | 400 | for an open session, a poll while another one waits, a transport change it cannot make or a websocket request while it is upgrading or already on websocket; a failed session start; a polling request that is not GET, POST or OPTIONS |
+  | 3 | `Bad request` | 400 | for an open session, a poll while another one waits, a transport change it cannot make or a websocket request while it is upgrading or already on websocket; a handshake that ends without `OPEN` in its answer; a polling request that is not GET, POST or OPTIONS |
   | 4 | `Forbidden` | 403 | `Options.RequestChecker` returned an error |
   | 5 | `Unsupported protocol version` | 400 | `EIO` is missing or not `4` |
 

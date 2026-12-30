@@ -256,6 +256,7 @@ func (s *Server) serveNew(w http.ResponseWriter, r *http.Request, hs *handshake,
 			s.forget(newSession.ID()) // unless it has been open, initFailed does this too
 		}
 	}()
+	internal.SetHandshake(conn, r)
 	s.connInitor(r, newSession)
 	newSession.ServeHTTP(w, r)
 	returned = true

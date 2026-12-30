@@ -295,6 +295,11 @@ func (p *Payload) FlushOut(w io.Writer) error {
 // If write error while FlushOut, it returns write error and closes the payload, unless the
 // body held only NOOPs, whose loss does not matter.
 func (p *Payload) FlushOutContext(ctx context.Context, w io.Writer) error {
+	return p.flushOut(ctx, w, false)
+}
+
+// flushOut is FlushOutContext, or internal.FlushOpen when opens is true.
+func (p *Payload) flushOut(ctx context.Context, w io.Writer, opens bool) error {
 	select {
 	case <-p.close:
 		return p.load()
@@ -335,6 +340,9 @@ func (p *Payload) FlushOutContext(ctx context.Context, w io.Writer) error {
 		paused, err := p.collect(ctx, f)
 		if err != nil {
 			return err
+		}
+		if paused && opens {
+			return newOpError("write", errNotOpened)
 		}
 		if paused {
 			admitNext()

@@ -1,6 +1,7 @@
 package payload
 
 import (
+	"context"
 	"errors"
 	"io"
 	"math"
@@ -47,6 +48,9 @@ type Payload struct {
 }
 
 func init() {
+	internal.FlushOpen = func(ctx context.Context, p io.Closer, w io.Writer) error {
+		return p.(*Payload).flushOut(ctx, w, true)
+	}
 	internal.SetPayloadSink = func(p io.Closer, sink internal.PacketSink) { p.(*Payload).sink = sink }
 }
 

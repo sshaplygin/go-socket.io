@@ -162,9 +162,9 @@ func TestSinkBeforeRequest(t *testing.T) {
 	}
 }
 
-// TestFirstPacketObserved: a packet that a session writes before any other, the CLOSE of one that
-// ends before OPEN has a writer, has its PacketWrite.
-func TestFirstPacketObserved(t *testing.T) {
+// TestCancelledHandshakeWritesNothing: a polling handshake whose client has gone before OPEN has a
+// writer sends no packet, so no PacketWrite reports one, and its poll is none of an ended session.
+func TestCancelledHandshakeWritesNothing(t *testing.T) {
 	var log hookLog
 	log.on = func(c hookCall) {
 		if c.name == "RequestRejected" && c.result == "unknown sid" {
@@ -174,11 +174,13 @@ func TestFirstPacketObserved(t *testing.T) {
 	srv := engineio.NewServer(&engineio.Options{Hooks: log.hooks(), Logger: slog.New(slog.DiscardHandler)})
 	defer func() { _ = srv.Close() }()
 	ctx, cancel := context.WithCancel(t.Context())
-	cancel() // the flush of the first poll ends the session
+	cancel() // the first poll ends the session
 	w := httptest.NewRecorder()
 	srv.ServeHTTP(w, httptest.NewRequest(http.MethodGet, "/?EIO=4&transport=polling", nil).WithContext(ctx))
-	require.Equal(t, "1", w.Body.String())
-	require.Equal(t, []string{"close text 0 polling"}, packets(log.wait(t, "PacketWrite", 1)))
+	require.Equal(t, http.StatusBadRequest, w.Code)
+	require.JSONEq(t, badRequest, w.Body.String())
+	require.Equal(t, engineio.HandshakeResultInit, log.wait(t, "HandshakeEnd", 1)[0].result)
+	require.Empty(t, log.find("PacketWrite"))
 }
 
 // enabledCall is a log handler that calls on in Enabled.

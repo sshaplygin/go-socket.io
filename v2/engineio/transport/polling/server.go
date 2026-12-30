@@ -46,6 +46,7 @@ type serverConn struct {
 	remoteAddr   Addr
 	url          url.URL
 
+	opens      atomic.Pointer[http.Request]                    // the request that opens the session, until it is served
 	onRejected func(r *http.Request, reason string, err error) // of the server
 	sink       internal.PacketSink                             // gets the packets written; nil without an observer
 }
@@ -215,6 +216,12 @@ func (p *progressWriter) Write(b []byte) (int, error) {
 }
 
 func (c *serverConn) ServeHTTP(w http.ResponseWriter, r *http.Request) {
+	if c.opens.CompareAndSwap(r, nil) {
+		c.SetHeaders(w, r)
+		c.servePoll(w, r, true)
+		return
+	}
+
 	// The session has ended but is still registered: the answer is that of an unknown sid,
 	// as on the Node server, which deletes a closed client.
 	if (r.Method == http.MethodGet || r.Method == http.MethodPost) && c.Payload.Closed() {
@@ -234,7 +241,7 @@ func (c *serverConn) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 
 	case http.MethodGet:
 		c.SetHeaders(w, r)
-		c.servePoll(w, r)
+		c.servePoll(w, r, false)
 
 	case http.MethodPost:
 		c.SetHeaders(w, r)
@@ -294,19 +301,28 @@ func (c *serverConn) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 // servePoll answers a poll with the packets of the session. A poll that waits when the
 // session ends is answered with a last packet: NOOP when the client sent CLOSE, CLOSE
 // otherwise; a client that has gone does not receive it. An overlapping poll and a cancelled
-// poll end the session.
-func (c *serverConn) servePoll(w http.ResponseWriter, r *http.Request) {
+// poll end the session. opens is true for the request that opens the session: without the OPEN
+// packet its answer is an error, whatever has ended the session.
+func (c *serverConn) servePoll(w http.ResponseWriter, r *http.Request, opens bool) {
 	w.Header().Set("Content-Type", contentType)
 
 	// FlushOutContext has returned, so the session writer no longer uses w. If it had
 	// already started the response, a second one would corrupt it.
 	pw := &progressWriter{w: w, c: c}
-	err := c.Payload.FlushOutContext(r.Context(), pw)
+	var err error
+	if opens {
+		err = internal.FlushOpen(r.Context(), c.Payload, pw)
+	} else {
+		err = c.Payload.FlushOutContext(r.Context(), pw)
+	}
 	switch {
 	case err == nil:
 
 	case pw.wrote:
 		c.log.DebugContext(r.Context(), "engineio: poll response failed after it was started", "err", err)
+
+	case opens:
+		internal.WriteError(w, http.StatusBadRequest, internal.CodeBadRequest)
 
 	case errors.Is(err, payload.ErrOverlap):
 		_ = c.Payload.Fail("write", errPollOverlap)

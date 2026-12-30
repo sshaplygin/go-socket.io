@@ -587,7 +587,7 @@ func waits(t *testing.T, srv *Server, f func()) (waiting bool, ended <-chan stru
 			return false, done
 		default:
 		}
-		if !srv.changes.boundary.TryRLock() { // only a writer that waits refuses a reader
+		if !srv.changes.boundary.TryRLock() { // a writer refuses a reader, also one that only has the lock
 			return true, done
 		}
 		srv.changes.boundary.RUnlock()
@@ -596,7 +596,8 @@ func waits(t *testing.T, srv *Server, f func()) (waiting bool, ended <-chan stru
 	return false, nil
 }
 
-// TestObserverBoundary stops a change while it runs: Observe and stop return after it.
+// TestObserverBoundary stops a change while it runs: Observe and stop return after it. A change reports
+// inside the boundary, which no writer can then have.
 func TestObserverBoundary(t *testing.T) {
 	t.Run("Observe", func(t *testing.T) {
 		var before atomic.Pointer[func()]
@@ -632,7 +633,15 @@ func TestObserverBoundary(t *testing.T) {
 			srv, _ := quietServer(t, Options{})
 			s := quietSockets(t, srv, 1)[0]
 			reporting, resume := make(chan struct{}), make(chan struct{})
-			stop, err := srv.Observe(Observer{Notify: func(Observation) { reporting <- struct{}{}; <-resume }})
+			var outside atomic.Bool
+			stop, err := srv.Observe(Observer{Notify: func(Observation) {
+				if srv.changes.boundary.TryLock() {
+					srv.changes.boundary.Unlock()
+					outside.Store(true)
+				}
+				reporting <- struct{}{}
+				<-resume
+			}})
 			require.NoError(t, err)
 			changed := make(chan struct{})
 			go func() { defer close(changed); change(s) }()
@@ -643,6 +652,9 @@ func TestObserverBoundary(t *testing.T) {
 			receive(t, changed)
 			if !waiting {
 				t.Error("stop has returned while Notify ran")
+			}
+			if outside.Load() {
+				t.Error("the change was reported outside the boundary")
 			}
 		})
 	}
@@ -672,6 +684,13 @@ func TestObserverStopOfOne(t *testing.T) {
 	second.stop()
 	change()
 	require.Empty(t, second.take(names))
+
+	// The newer one stops and the older one stays.
+	older, newer := watchServer(t, srv, true), watchServer(t, srv, true)
+	newer.stop()
+	change()
+	require.Empty(t, newer.take(names))
+	require.Equal(t, all, older.take(names))
 }
 
 // TestObserverWatermark: the changes count without an observer too, so that two snapshots with

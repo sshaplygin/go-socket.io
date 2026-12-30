@@ -78,7 +78,8 @@ func (p *previews) shows(m engineio.PacketPayload) bool {
 // showsEnvelope reports whether text, an envelope, can be shown: not when its namespace is
 // excluded, nor when it is the CONNECT of a client and has more than the namespace. It reads the
 // header as the parser does, without a check of the rest, and hides an envelope whose namespace
-// cannot be told.
+// cannot be told, also the CONNECT 0/name without a comma, which the parser takes: what follows
+// a forgotten comma can be credentials.
 func (p *previews) showsEnvelope(text []byte, dir engineio.Direction) bool {
 	if len(text) == 0 || text[0] < '0' || text[0] > '6' {
 		return false

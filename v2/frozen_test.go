@@ -33,6 +33,20 @@ func frozenGoFiles(t *testing.T) []string {
 	return append(files, "engineio/hooks.go", "engineio/options.go", "parser/value.go")
 }
 
+// ofUnexported reports whether recv is an unexported type, whose methods, such as Value of a
+// context.Context, are no declarations of the contract.
+func ofUnexported(recv *ast.FieldList) bool {
+	if recv == nil {
+		return false
+	}
+	t := recv.List[0].Type
+	if p, ok := t.(*ast.StarExpr); ok {
+		t = p.X
+	}
+	name, ok := t.(*ast.Ident)
+	return ok && !name.IsExported()
+}
+
 // anyUses returns one message per place of file where an exported declaration of the
 // contract uses a bare any or interface{} in a position a handler or hook signature
 // would: the parameters and results of an exported function or method, of an exported
@@ -72,7 +86,7 @@ func anyUses(fset *token.FileSet, file *ast.File) []string {
 	for _, decl := range file.Decls {
 		switch d := decl.(type) {
 		case *ast.FuncDecl:
-			if d.Name.IsExported() {
+			if d.Name.IsExported() && !ofUnexported(d.Recv) {
 				signature(d.Name.Name, d.Type)
 			}
 		case *ast.GenDecl:
@@ -163,6 +177,7 @@ func TestAnyUsesDetects(t *testing.T) {
 		{"interface method", "type A interface{ M(args any) }", 1},
 		{"exported function", "func F(v any) {}", 1},
 		{"exported method result", "type T struct{}\n\nfunc (T) M() any { return nil }", 1},
+		{"exported method of an unexported type", "type t struct{}\n\nfunc (*t) Value(key any) any { return nil }", 0},
 		{"clean func type", "type H func(context.Context, string) error", 0},
 		{"unexported field", "type Opts struct{ payload any }", 0},
 		{"unexported func type", "type h func(any)", 0},

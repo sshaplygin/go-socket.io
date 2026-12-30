@@ -119,10 +119,11 @@ func (l recorder) packet(ctx context.Context, s SessionInfo, dir Direction, p Pa
 }
 
 // rejectLevel is DEBUG for the requests that a client can send again and again for a session
-// that has ended or that it has just broken, and WARN for all others.
+// that has ended or that it has just broken, and for a handshake with a closed server, which every
+// client tries again. It is WARN for all others.
 func rejectLevel(reason string) slog.Level {
 	switch reason {
-	case RejectUnknownSID, RejectFlushAgain, RejectContentType, RejectTooLarge, RejectPost:
+	case RejectUnknownSID, RejectFlushAgain, RejectContentType, RejectTooLarge, RejectPost, RejectServerClosed:
 		return slog.LevelDebug
 	}
 	return slog.LevelWarn
@@ -270,6 +271,8 @@ func handshakeResult(reason string, err error) string {
 		return HandshakeResultChecker
 	case RejectNoHijacker:
 		return HandshakeResultNoHijacker
+	case RejectServerClosed:
+		return HandshakeResultClosed
 	}
 	switch {
 	case errors.Is(err, os.ErrDeadlineExceeded): // of the write of the 101 response or of OPEN

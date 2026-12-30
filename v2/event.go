@@ -140,6 +140,9 @@ func (e Event[T]) Emit(ctx context.Context, to Endpoint, v T) error {
 	if err != nil {
 		return err
 	}
+	if s, ok := to.(*Socket); ok {
+		return s.emit(ctx, e.name, p)
+	}
 	return to.SendPacket(ctx, p)
 }
 
@@ -161,7 +164,7 @@ func (e Event[T]) EmitTo(ctx context.Context, b BroadcastOperator, v T) (Broadca
 	if err != nil {
 		return BroadcastResult{}, err
 	}
-	return b.broadcast(ctx, p)
+	return b.broadcast(ctx, e.name, p)
 }
 
 // AckEvent describes an event with payload type T that is answered with a value of
@@ -241,18 +244,26 @@ func (e AckEvent[T, R]) HandleClient(c ClientRegistration, h func(context.Contex
 // Socket.RequestAck names the ends of the wait. A handler can call EmitWithAck. In
 // Namespace.OnConnect nothing answers: the client does not get the event before OnConnect has
 // returned, so the wait lasts until ctx ends.
-func (e AckEvent[T, R]) EmitWithAck(ctx context.Context, to Endpoint, v T) (R, error) {
-	var zero R
+func (e AckEvent[T, R]) EmitWithAck(ctx context.Context, to Endpoint, v T) (result R, err error) {
 	p, err := eventPacket(e.name, v, endpointLimits)
 	if err != nil {
-		return zero, err
+		return result, err
+	}
+	decode := func(args parser.Arguments) (err error) {
+		if e.plain {
+			result, err = decodePlainReply[R](args, endpointLimits)
+		} else {
+			result, err = decodeReply[R](args, endpointLimits)
+		}
+		return err
+	}
+	if s, ok := to.(*Socket); ok {
+		err = s.ask(ctx, e.name, p, decode) // its hooks also get a failure in the answer
+		return result, err
 	}
 	args, err := to.RequestAck(ctx, p)
 	if err != nil {
-		return zero, err
+		return result, err
 	}
-	if e.plain {
-		return decodePlainReply[R](args, endpointLimits)
-	}
-	return decodeReply[R](args, endpointLimits)
+	return result, decode(args)
 }

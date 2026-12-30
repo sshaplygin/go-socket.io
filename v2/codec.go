@@ -93,6 +93,32 @@ func eventPacket[T any](name string, v T, l parser.Limits) (parser.Packet, error
 	return parser.EventPacket("", nil, name, args)
 }
 
+// eventName returns the name in data, the payload of an EVENT, as parser.EventArguments does but
+// without reading the arguments behind it. It returns "" when data does not begin with one.
+func eventName(data []byte) string {
+	data, _ = bytes.CutPrefix(bytes.TrimLeft(data, jsonSpace), []byte("["))
+	data = bytes.TrimLeft(data, jsonSpace)
+	if len(data) == 0 || data[0] != '"' { // a number is a name too
+		if end := bytes.IndexAny(data, ",]"); end >= 0 {
+			return string(bytes.TrimRight(data[:end], jsonSpace))
+		}
+		return ""
+	}
+	for i := 1; i < len(data); i++ {
+		switch data[i] {
+		case '\\':
+			i++
+		case '"':
+			var name string
+			_ = json.Unmarshal(data[:i+1], &name)
+			return name
+		}
+	}
+	return ""
+}
+
+const jsonSpace = " \t\r\n"
+
 // The codes of the error envelope of an acknowledgement.
 const (
 	codeInternal       = "internal_error"

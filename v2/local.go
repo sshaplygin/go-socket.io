@@ -14,7 +14,7 @@ type localSockets struct{ n *Namespace }
 // encoded once and its recipients share the bytes, which nobody writes to.
 type groupSender interface {
 	encodeEvent(parser.Packet) (group, error)
-	deliver(SocketID, group) error
+	deliver(ctx context.Context, sid SocketID, name string, g group) error // name is that of the event
 }
 
 var (
@@ -23,17 +23,17 @@ var (
 )
 
 func (l localSockets) Deliver(ctx context.Context, sid SocketID, pkt parser.Packet) error {
-	return l.n.socket(sid).SendPacket(ctx, pkt)
+	return l.n.socket(sid).deliver(ctx, eventName(pkt.Data), pkt)
 }
 
 func (l localSockets) encodeEvent(pkt parser.Packet) (group, error) { return l.n.encodeEvent(pkt) }
 
-func (l localSockets) deliver(sid SocketID, g group) error {
+func (l localSockets) deliver(ctx context.Context, sid SocketID, name string, g group) error {
 	s := l.n.socket(sid)
 	if s == nil {
 		return ErrSocketClosed
 	}
-	return s.send(g)
+	return s.send(ctx, name, g)
 }
 
 // Snapshot takes what it needs under the lock of the socket and encodes it afterwards: the
@@ -108,10 +108,16 @@ func (n *Namespace) ready() error {
 	return nil
 }
 
-// broadcast sends p through the adapter. The namespace is ready.
-func (b BroadcastOperator) broadcast(ctx context.Context, p parser.Packet) (BroadcastResult, error) {
+// broadcast sends p, the event called name, through the adapter. The namespace is ready.
+func (b BroadcastOperator) broadcast(ctx context.Context, name string, p parser.Packet) (result BroadcastResult, err error) {
+	hooks := b.nsp.srv.hooks
+	info := BroadcastInfo{Namespace: b.nsp.name, Event: name, Rooms: b.rooms, Except: b.except, Local: b.local}
+	ctx = hooks.BroadcastStart(ctx, info)
+	err = errAdapterExited // unless Broadcast returns
+	defer func() { hooks.BroadcastEnd(ctx, info, result, err) }()
 	p.Namespace = b.nsp.name
-	return b.nsp.adapter.Broadcast(ctx, p, BroadcastOptions{
+	result, err = b.nsp.adapter.Broadcast(ctx, p, BroadcastOptions{
 		Rooms: b.rooms, Except: b.except, Flags: BroadcastFlags{Local: b.local},
 	})
+	return result, err
 }

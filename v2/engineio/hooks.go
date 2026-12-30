@@ -141,6 +141,7 @@ const (
 	RejectContentType        = internal.RejectContentType
 	RejectTooLarge           = internal.RejectTooLarge
 	RejectPost               = internal.RejectPost
+	RejectServerClosed       = internal.RejectServerClosed
 )
 
 // Hooks are the observer callbacks of a Server. A nil *Hooks and a nil field mean no observer.

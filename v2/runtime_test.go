@@ -29,7 +29,12 @@ import (
 
 const waitFor = 5 * time.Second
 
-// records is a slog.Handler that keeps the records of the socketio layer as text.
+// inline are the records that the server writes without a hook, and that of WriteBufferFull.
+var inline = []string{
+	"socketio: unhandled error", "socketio: handler error", "socketio: packet dropped", "socketio: session close failed",
+}
+
+// records is a slog.Handler that keeps the inline records as text.
 type records struct {
 	mu      sync.Mutex
 	lines   []string
@@ -54,7 +59,7 @@ func (r *records) Handle(_ context.Context, rec slog.Record) error {
 	if watcher != nil && rec.Message == message {
 		watcher()
 	}
-	if !strings.HasPrefix(rec.Message, "socketio: ") {
+	if !slices.Contains(inline, rec.Message) {
 		return nil
 	}
 	line := rec.Level.String() + " " + rec.Message

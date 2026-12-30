@@ -245,6 +245,7 @@ func (f *fixture) socketOf(ses *session, nsp string, id SocketID) *Socket {
 func (f *fixture) idle() {
 	f.t.Helper()
 	receive(f.t, f.srv.userCode.returned())
+	receive(f.t, f.srv.logging.returned())
 }
 
 // holdsNothing requires that s keeps no packet behind its CONNECT ack.

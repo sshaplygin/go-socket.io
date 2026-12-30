@@ -284,7 +284,7 @@ func TestLoggingHooksRejected(t *testing.T) {
 		engineio.RejectBadHandshakeMethod: "WARN", engineio.RejectAccept: "WARN", engineio.RejectNoHijacker: "WARN",
 		engineio.RejectInit: "WARN", engineio.RejectBadUpgrade: "WARN", engineio.RejectBadMethod: "WARN", engineio.RejectFlush: "WARN",
 		engineio.RejectUnknownSID: "DEBUG", engineio.RejectFlushAgain: "DEBUG", engineio.RejectContentType: "DEBUG",
-		engineio.RejectTooLarge: "DEBUG", engineio.RejectPost: "DEBUG",
+		engineio.RejectTooLarge: "DEBUG", engineio.RejectPost: "DEBUG", engineio.RejectServerClosed: "DEBUG",
 	} {
 		h.RequestRejected(t.Context(), r, reason, errors.New(strings.Repeat("e", 2000)))
 		all := rec.Find("engineio: request rejected")

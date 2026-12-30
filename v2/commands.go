@@ -114,7 +114,7 @@ func (b BroadcastOperator) SendPacket(ctx context.Context, p parser.Packet) (Bro
 	if _, err := b.nsp.encodeEvent(p); err != nil {
 		return BroadcastResult{}, err
 	}
-	return b.broadcast(ctx, p)
+	return b.broadcast(ctx, eventName(p.Data), p)
 }
 
 // Flush waits until every message queued on the client connection before the call, those of its

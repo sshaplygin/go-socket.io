@@ -527,7 +527,7 @@ func TestOutboundLimits(t *testing.T) {
 	})
 
 	t.Run("answers of the server", func(t *testing.T) {
-		for _, nsp := range []string{"/b", "/missing"} {
+		for nsp, named := range map[string]string{"/b": " nsp=/b", "/missing": ""} { // no namespace of that name
 			f := start(t, Options{OutboundQueueGroups: 1})
 			f.namespace("/")
 			f.namespace("/b")
@@ -536,7 +536,7 @@ func TestOutboundLimits(t *testing.T) {
 			p.post("40" + nsp + ",")
 			f.endedFor(s, "write buffer full")
 			require.Eventually(t, func() bool { return len(f.log.all()) == 1 }, waitFor, time.Millisecond)
-			require.Equal(t, "WARN socketio: unhandled error nsp="+nsp+" err=socketio: write buffer full", f.log.all()[0])
+			require.Equal(t, "WARN socketio: unhandled error"+named+" err=socketio: write buffer full", f.log.all()[0])
 		}
 	})
 

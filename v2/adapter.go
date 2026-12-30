@@ -286,7 +286,8 @@ func (a *memoryAdapter) Broadcast(ctx context.Context, pkt parser.Packet, opts B
 		if err != nil {
 			return BroadcastResult{}, err
 		}
-		deliver = func(sid SocketID) error { return local.deliver(sid, g) }
+		name := eventName(pkt.Data)
+		deliver = func(sid SocketID) error { return local.deliver(ctx, sid, name, g) }
 	}
 	n, err := a.forEach(ctx, "broadcast", opts, deliver)
 	return BroadcastResult{LocalRecipients: n}, err

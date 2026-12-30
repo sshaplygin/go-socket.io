@@ -57,6 +57,7 @@ type Server struct {
 	teardown sync.Once
 	finished chan struct{} // closed once teardown has closed the adapters
 	userCode userCode
+	logging  userCode // the workers that only write the record of the end of a socket
 }
 
 // creation is a namespace being created or, once ready is closed, its outcome: nsp when
@@ -430,6 +431,7 @@ func (s *Server) Shutdown(ctx context.Context) error {
 	if ended := wait(ctx, s.userCode.returned()); err == nil {
 		err = ended
 	}
+	_ = wait(ctx, s.logging.returned()) // a record that is late is no failure
 	if ended := wait(ctx, s.finish()); err == nil {
 		err = ended
 	}
@@ -534,13 +536,16 @@ var _ http.Handler = (*Server)(nil)
 // the path of the request. Clients use the path /socket.io/ by default.
 //
 // Once shutdown has begun, and on a nil or zero Server, a request that would open a session
-// is answered 503 Service Unavailable. The requests of the open sessions are still served,
+// is answered 503 Service Unavailable. The Engine.IO hooks and records have it as a rejected
+// handshake, except on a nil or zero Server. The requests of the open sessions are still served,
 // so that polling clients receive what is queued.
 func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
-	served := s != nil && s.namespaces != nil
-	if !served || r.Method != http.MethodOptions && r.URL.Query().Get("sid") == "" && s.ending() {
+	if s == nil || s.namespaces == nil {
 		http.Error(w, "server shutting down", http.StatusServiceUnavailable)
 		return
+	}
+	if s.ending() {
+		_ = s.engine.Close() // begin may not have come to it yet; a closed one refuses a handshake
 	}
 	s.engine.ServeHTTP(w, r)
 }

@@ -93,7 +93,7 @@ func Observed(d engineio.Direction, upgrade error, reason string) string {
 	case engineio.RejectBadEIO, engineio.RejectBadTransport, engineio.RejectChecker, engineio.RejectUnknownSID,
 		engineio.RejectBadHandshakeMethod, engineio.RejectAccept, engineio.RejectNoHijacker, engineio.RejectInit,
 		engineio.RejectBadUpgrade, engineio.RejectBadMethod, engineio.RejectFlush, engineio.RejectFlushAgain,
-		engineio.RejectContentType, engineio.RejectTooLarge, engineio.RejectPost:
+		engineio.RejectContentType, engineio.RejectTooLarge, engineio.RejectPost, engineio.RejectServerClosed:
 		return reason
 	}
 	return d.String()

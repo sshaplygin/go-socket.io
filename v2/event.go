@@ -164,7 +164,7 @@ func (e Event[T]) EmitTo(ctx context.Context, b BroadcastOperator, v T) (Broadca
 	if err != nil {
 		return BroadcastResult{}, err
 	}
-	return b.broadcast(ctx, e.name, p)
+	return b.broadcast(ctx, e.name, p, false)
 }
 
 // AckEvent describes an event with payload type T that is answered with a value of

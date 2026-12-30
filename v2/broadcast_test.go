@@ -384,6 +384,46 @@ func (a *askedAdapter) Close() error { return nil }
 
 func second[T any](_ T, err error) error { return err }
 
+// TestEmitToLimits: an event that cannot be sent goes to nobody, also when each of its arguments
+// could be sent and when the adapter does not check it before it publishes it.
+func TestEmitToLimits(t *testing.T) {
+	asked := &askedAdapter{}
+	for name, adapter := range map[string]AdapterFactory{
+		"memory adapter": nil,
+		"other adapter":  func(context.Context, *Namespace) (Adapter, error) { return asked, nil },
+	} {
+		t.Run(name, func(t *testing.T) {
+			f := start(t, Options{MaxEventBytes: 256, MaxAttachments: 1, Adapter: adapter})
+			to := f.namespace("/a").To()
+			long, file := strings.Repeat("x", 200), Binary("file")
+			nested := any(1)
+			for range parser.DefaultMaxDepth { // with the array of the event one level too deep
+				nested = []any{nested}
+			}
+			for name, tt := range map[string]struct {
+				emit func() (BroadcastResult, error)
+				want error
+			}{
+				"argument": {func() (BroadcastResult, error) { return news.EmitTo(bg, to, long+long) }, ErrMessageTooLarge},
+				"envelope": {func() (BroadcastResult, error) { return news.EmitTo(bg, to, strings.Repeat("x", 248)) }, ErrMessageTooLarge},
+				"arguments": {func() (BroadcastResult, error) {
+					return NewEvent[Args2[string, string]]("x").EmitTo(bg, to, Args2[string, string]{long, long})
+				}, ErrMessageTooLarge},
+				"attachments": {func() (BroadcastResult, error) {
+					return NewEvent[Args2[Binary, Binary]]("x").EmitTo(bg, to, Args2[Binary, Binary]{file, file})
+				}, ErrTooManyAttachments},
+				"depth":         {func() (BroadcastResult, error) { return NewEvent[any]("x").EmitTo(bg, to, nested) }, parser.ErrDepth},
+				"reserved name": {func() (BroadcastResult, error) { return NewEvent[string]("connect").EmitTo(bg, to, "x") }, parser.ErrInvalid},
+			} {
+				result, err := tt.emit()
+				require.ErrorIs(t, err, tt.want, name)
+				require.Zero(t, result, name)
+				require.Zero(t, asked.packet, name)
+			}
+		})
+	}
+}
+
 func TestJoinInMiddleware(t *testing.T) {
 	overTransports(t, func(t *testing.T, tr transport.Transport) {
 		f := start(t, Options{})

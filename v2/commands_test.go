@@ -345,7 +345,9 @@ func TestCommandsSendPacket(t *testing.T) {
 	g := start(t, Options{MaxEventBytes: 128, MaxAttachments: 1, Adapter: func(context.Context, *Namespace) (Adapter, error) { return a, nil }})
 	m := g.namespace("/m")
 	for name, tt := range bad {
-		require.ErrorIs(t, second(m.To().SendPacket(bg, tt.p)), tt.want, name)
+		result, err = m.To().SendPacket(bg, tt.p)
+		require.ErrorIs(t, err, tt.want, name)
+		require.Zero(t, result, name)
 	}
 	require.Zero(t, a.packet)
 	result, err = m.To("r").Except("e").Local().SendPacket(bg, event(`["x",1]`))

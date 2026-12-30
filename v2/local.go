@@ -180,13 +180,21 @@ func (n *Namespace) ready() error {
 	return nil
 }
 
-// broadcast sends p, the event called name, through the adapter. The namespace is ready.
-func (b BroadcastOperator) broadcast(ctx context.Context, name string, p parser.Packet) (result BroadcastResult, err error) {
+// broadcast sends p, the event called name, through the adapter. The namespace is ready. checked
+// tells that p has an encoding within the limits.
+func (b BroadcastOperator) broadcast(ctx context.Context, name string, p parser.Packet, checked bool) (result BroadcastResult, err error) {
 	hooks := b.nsp.srv.hooks
 	info := BroadcastInfo{Namespace: b.nsp.name, Event: name, Rooms: b.rooms, Except: b.except, Local: b.local}
 	ctx = hooks.BroadcastStart(ctx, info)
 	err = errAdapterExited // unless Broadcast returns
 	defer func() { hooks.BroadcastEnd(ctx, info, result, err) }()
+	// An adapter need not check the packet before it publishes it. That of this package does.
+	if _, checks := b.nsp.adapter.(*memoryAdapter); !checks && !checked {
+		if _, invalid := b.nsp.encodeEvent(p); invalid != nil {
+			err = invalid
+			return result, err
+		}
+	}
 	p.Namespace = b.nsp.name
 	result, err = b.nsp.adapter.Broadcast(ctx, p, BroadcastOptions{
 		Rooms: b.rooms, Except: b.except, Flags: BroadcastFlags{Local: b.local},

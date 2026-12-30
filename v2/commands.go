@@ -110,11 +110,10 @@ func (b BroadcastOperator) SendPacket(ctx context.Context, p parser.Packet) (Bro
 	if err := b.nsp.ready(); err != nil {
 		return BroadcastResult{}, err
 	}
-	// An adapter need not check the packet before it publishes it.
 	if _, err := b.nsp.encodeEvent(p); err != nil {
 		return BroadcastResult{}, err
 	}
-	return b.broadcast(ctx, eventName(p.Data), p)
+	return b.broadcast(ctx, eventName(p.Data), p, true)
 }
 
 // Flush waits until every message queued on the client connection before the call, those of its

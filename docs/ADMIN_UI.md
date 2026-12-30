@@ -713,6 +713,10 @@ development mode, the transport of each session, and nothing else.
   `MaxDevelopmentClients` is free before that.
 - A hook or a log handler that ends the goroutine of the statistics with `runtime.Goexit` costs the
   clients one `server_stats` at most.
+- A log handler that ends its goroutine with `runtime.Goexit` in the record `engineio: session
+  open`, `engineio: upgrade end` or `engineio: session close` leaves the statistics wrong for the
+  life of the server: `pollingClientsCount` stays one too high after the first two, and the module
+  keeps the transport of the session after the last.
 - `Admin.Close` waits for a worker that may run `RedactData`, `RedactArguments` or a
   `MarshalJSON` of the application. It must not be called from one of them, nor from a hook or a
   log handler of the server, which can run on a goroutine that it waits for.

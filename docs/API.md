@@ -6,9 +6,10 @@ package graph that parallel work (2.1 to 2.4) builds against. The G2 gate (ROADM
 explicitly not. Operations that need the runtime return `socketio.ErrNotImplemented`
 until their stage lands. Implemented are `RedactHandshake` (2.2), the creation and the end
 of namespaces (2.3S, stage S0N: `NewServer`, `Server.Namespace`, `Server.Shutdown`,
-`Server.Close` and a `Namespace.LocalSockets` that knows no socket) and the sessions (2.3S,
+`Server.Close` and a `Namespace.LocalSockets` that knows no socket), the sessions (2.3S,
 stage S1a: `Server.ServeHTTP`, `Socket.Context`, `Socket.Connected`, `Socket.SendPacket` and
-`Socket.Disconnect`); no declaration hands a `*Socket` to the application before stage SC.
+`Socket.Disconnect`) and the CONNECT task (2.3S, stage SC: `Namespace.Use`, `Auth`,
+`Namespace.OnConnect` and `Namespace.OnDisconnect`).
 Behaviour is specified in
 [ROADMAP.md](ROADMAP.md) (sections 2.0 to 2.4) and, once it exists, in the godoc of each
 declaration. This file lists signatures and does not restate behaviour. A signature
@@ -60,6 +61,8 @@ from the declaration, and `make graph` checks the package graph.
 | `server.go` | `Server` | server type |
 | `namespace.go` | `Namespace.Name` | `(*Namespace) Name() string` |
 | `namespace.go` | `Namespace.Use` | `(*Namespace) Use(Middleware) error` |
+| `namespace.go` | `Namespace.OnConnect` | `(*Namespace) OnConnect(func(ctx, *Socket) error) error`; one function per namespace |
+| `namespace.go` | `Namespace.OnDisconnect` | `(*Namespace) OnDisconnect(func(ctx, *Socket, reason string)) error`; one function per namespace |
 | `namespace.go` | `Namespace.OnRaw` | `(*Namespace) OnRaw(RawHandler) error` |
 | `namespace.go` | `Namespace.To` | `(*Namespace) To(...Room) BroadcastOperator` |
 | `namespace.go` | `Namespace.Hooks` | `(*Namespace) Hooks() *Hooks`; nil-safe, for adapters in other modules |
@@ -67,7 +70,7 @@ from the declaration, and `make graph` checks the package graph.
 | `namespace.go` | `Namespace.Logger` | `(*Namespace) Logger() *slog.Logger`; nil-safe |
 | `namespace.go` | `Namespace` | namespace type |
 | `namespace.go` | `Middleware` | `func(ctx, *Socket, json.RawMessage) error` |
-| `namespace.go` | `Auth` | `Auth[T any](func(ctx, *Socket, T) error) Middleware` |
+| `namespace.go` | `Auth` | `Auth[T any](func(ctx, *Socket, T) error) Middleware`; nil for a nil function |
 | `namespace.go` | `BroadcastResult` | `{LocalRecipients int; Published bool}` |
 | `namespace.go` | `BroadcastOperator` | immutable selection; `Except(...Room) BroadcastOperator`, `Local() BroadcastOperator` |
 | `namespace.go` | `BroadcastOperator.Except` | `(BroadcastOperator) Except(...Room) BroadcastOperator` |
@@ -245,7 +248,7 @@ defined by the stage named; all are additions to the frozen declarations.
 | Binding a codec to an event descriptor; constructors without handler reflection | 2.3S |
 | Lifecycle context of `Namespace` | 2.3S |
 | `AckError`, the typed form of the acknowledgement error envelope ([ROADMAP 2.3](ROADMAP.md#23-socketio-v5-and-the-generic-api), *Typed ack errors*), and `ConnectError`, a rejection with `data` (*Identity and connect order*) | 2.3S (S2) |
-| The v1 continuity declarations of the root ([ROADMAP 2.3](ROADMAP.md#23-socketio-v5-and-the-generic-api), *v1 continuity*): `Namespace.OnConnect`, `Namespace.OnDisconnect`, `Namespace.OnError`, `Namespace.RoomLen`, `Namespace.Sockets`; `Socket.Close`, `Socket.Handshake`, `Socket.RemoteHeader`, `Socket.RemoteAddr`, `Socket.LocalAddr`, `Socket.URL`, `Socket.To`, `Socket.Rooms`, `Socket.LeaveAll`; the type `Handshake`; `SetData` and `Data`; `Server.Count`; `Event.PlainAck` and `AckEvent.PlainAck` | 2.3S |
+| The v1 continuity declarations of the root ([ROADMAP 2.3](ROADMAP.md#23-socketio-v5-and-the-generic-api), *v1 continuity*): `Namespace.OnError`, `Namespace.RoomLen`, `Namespace.Sockets`; `Socket.Close`, `Socket.Handshake`, `Socket.RemoteHeader`, `Socket.RemoteAddr`, `Socket.LocalAddr`, `Socket.URL`, `Socket.To`, `Socket.Rooms`, `Socket.LeaveAll`; the type `Handshake`; `SetData` and `Data`; `Server.Count`; `Event.PlainAck` and `AckEvent.PlainAck` | 2.3S |
 | Delivery of a received `ServerSideEmit` to application handlers, and acknowledgements of server-side emits | 4b, additively, with 2.3S for the namespace side |
 | Further broadcast flags: volatile, compress, timeout | a later stage, additive |
 | Upgrade results, request-rejection reasons, disconnect reasons (values in ROADMAP 2.3, *Disconnect reasons*) and adapter results as constants | 2.4 (`docs/OBSERVABILITY.md`) |
@@ -310,7 +313,7 @@ Command: `make graph` (runs `go test -count=1 -run '^(TestPackageGraph|TestForbi
 
 ## Compile fixtures
 
-`internal/fixtures/positive` (server and client registration, emit, ack, room
+`internal/fixtures/positive` (server and client registration, connection callbacks, emit, ack, room
 broadcast, `Args2`, binary data, the creating call with `ctx` and an `AdapterFactory`
 taking `ctx`, both hook structs, hook chaining, option composition, `Server` as an `http.Handler`,
 `engineio.Lifecycle`, `engineio.BatchWriter` and `client.SessionCloser`) must compile. Each directory of

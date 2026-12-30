@@ -1,0 +1,400 @@
+package socketio
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"slices"
+	"strings"
+	"time"
+
+	"github.com/sshaplygin/go-socket.io/v2/parser"
+)
+
+const (
+	// maxWaiting bounds the CONNECTs of a session that wait for a slot.
+	maxWaiting = 64
+
+	// rejectionBytes bounds the message of a CONNECT_ERROR before it is escaped. JSON writes
+	// a byte as six at most, so the answer fits in controlBytes.
+	rejectionBytes = 1 << 10
+)
+
+var (
+	errTooManyConnects = errors.New("too many concurrent connects")
+	errConnectWait     = errors.New("socketio: CONNECT not started within ConnectTimeout")
+	errCallbackExited  = errors.New("the callback ended its goroutine")
+)
+
+// waitingConnect is a CONNECT that waits in session.waiting. It has no socket yet.
+type waitingConnect struct {
+	nsp   *Namespace
+	auth  json.RawMessage
+	after *Socket     // whose slot it takes over, nil for the next free one
+	timer *time.Timer // closes the session once the CONNECT waited for ConnectTimeout
+}
+
+// leaving is an end of the socket that the application has asked for while the CONNECT task
+// runs. The end of the task carries it out.
+type leaving int
+
+const (
+	stay leaving = iota
+	leaveNamespace
+	leaveSession // the session drains then; Socket.Close (S4) records it
+)
+
+// connect starts the CONNECT task of p, queues it or refuses it. It runs on the reader and
+// waits for no callback. The answer of a namespace without callbacks is queued when it
+// returns.
+//
+// A session holds at most one CONNECT for each namespace: a socket in sockets, whose task
+// may still run, or an entry of waiting (session.lookup). Only the reader adds a CONNECT, and
+// one that waits becomes a socket in one step under the lock (session.begin). What the reader
+// does with the CONNECT it finds is therefore one step with finding it, or concerns a socket,
+// which decides under its own lock whether it still can be ended (Socket.replace).
+//
+// tasks are the sockets whose callbacks have not returned, and so the slots in use, also
+// after the socket has ended. While a CONNECT waits for any slot, every slot is in use.
+func (ses *session) connect(p parser.Packet) error {
+	n, open := ses.srv.lookup(p.Namespace)
+	if !open {
+		// Shutdown has begun and may not have reached this session. It drains from here
+		// on, or a DISCONNECT that follows the dropped CONNECT would be a violation.
+		ses.drain(reasonShutdown)
+		return nil
+	}
+	if n == nil {
+		ses.refuse(p.Namespace, errInvalidNamespace)
+		return nil
+	}
+	w := &waitingConnect{nsp: n, auth: p.Data}
+	s, current, err := ses.admit(w)
+	if current != nil {
+		if w.after, err = current.replace(); err != nil {
+			return err
+		}
+		s, _, err = ses.admit(w) // current has left, and only this goroutine adds another
+	}
+	switch {
+	case errors.Is(err, errTooManyConnects):
+		ses.refuse(n.name, err)
+	case err != nil:
+		ses.fail(reasonWriteBufferFull, n.name, err)
+	case s == nil: // it waits, or the session has ended
+	case s.calls.middleware == nil && s.calls.onConnect == nil:
+		s.connect()
+	default:
+		go s.connect()
+	}
+	return nil
+}
+
+// replace ends the unanswered task of s for a CONNECT that arrived after it. It returns s
+// when that CONNECT has to wait for the callbacks of s, nil when s ended by itself meanwhile,
+// and errConnected when s has queued its CONNECT ack. Without an error, s has left the
+// session.
+func (s *Socket) replace() (*Socket, error) {
+	s.mu.Lock()
+	acked, pending := s.acked, !s.ended && !s.acked
+	if pending {
+		s.finish(reasonClientDisconnect, nil)
+	}
+	s.mu.Unlock()
+	if acked {
+		return nil, errConnected
+	}
+	if !pending {
+		return nil, nil
+	}
+	s.drainRecorded()
+	return s, nil
+}
+
+// lookup returns what the session has for the namespace called name: its socket, or the
+// place of its CONNECT in waiting, else nil and -1. It is the only way to ask. mu is held,
+// and a caller that acts on a CONNECT that waits does so before it releases mu.
+func (ses *session) lookup(name string) (s *Socket, place int) {
+	return ses.sockets[name], slices.IndexFunc(ses.waiting, func(w *waitingConnect) bool { return w.nsp.name == name })
+}
+
+// admit starts w or puts it into the queue, in the place of a CONNECT that waits for the same
+// namespace. When the namespace has a socket, it does nothing and returns that as current.
+// Otherwise it returns the socket of the started task, whose connect the caller runs, and no
+// socket when w waits or the session has ended. The error is errTooManyConnects, or
+// ErrWriteBufferFull when the answer cannot be reserved: the caller then ends the session.
+func (ses *session) admit(w *waitingConnect) (started, current *Socket, err error) {
+	ses.mu.Lock()
+	defer ses.mu.Unlock()
+	if ses.state != sessionOpen {
+		return nil, nil, nil
+	}
+	current, place := ses.lookup(w.nsp.name)
+	if current != nil {
+		return nil, current, nil
+	}
+	if _, running := ses.tasks[w.after]; !running {
+		w.after = nil // its callbacks have returned meanwhile
+	}
+	if place >= 0 {
+		w.after = ses.dequeue(place).after
+	} else {
+		place = len(ses.waiting)
+	}
+	waits := w.after != nil || len(ses.tasks) >= ses.srv.opts.MaxConcurrentConnects
+	if waits && len(ses.waiting) >= maxWaiting || len(w.auth) > ses.srv.opts.HandlerQueueBytes-ses.authBytes {
+		return nil, nil, errTooManyConnects
+	}
+	if !waits {
+		started, err = ses.begin(w)
+		return started, nil, err
+	}
+	ses.authBytes += len(w.auth)
+	ses.waiting = slices.Insert(ses.waiting, place, w)
+	w.timer = time.AfterFunc(ses.srv.opts.ConnectTimeout, func() { ses.overdue(w) })
+	return nil, nil, nil
+}
+
+// begin gives a slot to w, which is not in the queue, reserves the answer and creates the
+// socket. It is the only place where a socket enters the session. mu is held. It returns no
+// socket when the session has ended.
+func (ses *session) begin(w *waitingConnect) (*Socket, error) {
+	if ses.state != sessionOpen {
+		return nil, nil
+	}
+	if s, place := ses.lookup(w.nsp.name); s != nil || place >= 0 {
+		// One of them would belong to no session and never end.
+		panic("socketio: two CONNECTs of one namespace in a session")
+	}
+	reserved := controlBytes + len(w.nsp.name)
+	if err := ses.out.reserve(reserved); err != nil {
+		if errors.Is(err, ErrSocketClosed) { // whoever closed the queue ends the session
+			err = nil
+		}
+		return nil, err
+	}
+	s := newSocket(w.nsp, ses, w.auth)
+	s.kept, s.keptBytes = 1, reserved
+	ses.authBytes += len(w.auth)
+	ses.sockets[w.nsp.name] = s
+	ses.tasks[s] = struct{}{}
+	ses.srv.userCode.enter()
+	return s, nil
+}
+
+// vacate frees the slot of s, whose callbacks have returned, and starts the CONNECT that
+// waits for them, else the first one that waits for any slot.
+func (ses *session) vacate(s *Socket) {
+	defer ses.srv.userCode.leave()
+	ses.mu.Lock()
+	delete(ses.tasks, s)
+	place := slices.IndexFunc(ses.waiting, func(w *waitingConnect) bool { return w.after == s })
+	if place < 0 {
+		place = slices.IndexFunc(ses.waiting, func(w *waitingConnect) bool { return w.after == nil })
+	}
+	if place < 0 {
+		ses.mu.Unlock()
+		return
+	}
+	w := ses.dequeue(place)
+	next, err := ses.begin(w)
+	ses.mu.Unlock()
+	switch {
+	case err != nil:
+		ses.fail(reasonWriteBufferFull, w.nsp.name, err)
+	case next != nil:
+		go next.connect()
+	}
+}
+
+// dequeue takes the CONNECT at place out of the queue. mu is held.
+func (ses *session) dequeue(place int) *waitingConnect {
+	w := ses.waiting[place]
+	ses.waiting = slices.Delete(ses.waiting, place, place+1)
+	ses.authBytes -= len(w.auth)
+	w.timer.Stop()
+	return w
+}
+
+// overdue closes the session when w still waits.
+func (ses *session) overdue(w *waitingConnect) {
+	ses.mu.Lock()
+	place := slices.Index(ses.waiting, w)
+	if place >= 0 {
+		ses.dequeue(place)
+	}
+	ses.mu.Unlock()
+	if place >= 0 {
+		ses.fail(reasonHandlerQueueFull, w.nsp.name, errConnectWait)
+	}
+}
+
+// refuse answers a CONNECT that gets no task and logs it.
+func (ses *session) refuse(nsp string, cause error) {
+	err := ses.out.push(rejection(nsp, cause.Error()))
+	switch {
+	case err == nil:
+		ses.srv.log.Warn("socketio: unhandled error",
+			"sid", ses.conn.ID(), "nsp", clip(nsp, loggedName), "err", cause)
+	case !errors.Is(err, ErrSocketClosed): // else the session drains or has ended
+		ses.fail(reasonWriteBufferFull, nsp, err)
+	}
+}
+
+// rejection returns the CONNECT_ERROR with message.
+func rejection(nsp, message string) group {
+	data, _ := json.Marshal(struct { // a string has an encoding
+		Message string `json:"message"`
+	}{clip(strings.ToValidUTF8(message, "\uFFFD"), rejectionBytes)})
+	return encodeControl(parser.ConnectError, nsp, data)
+}
+
+// connect is the CONNECT task: the middleware, OnConnect, the answer and, for a socket that
+// ended while an OnConnect ran that returned nil, OnDisconnect. The task ends with the
+// answer or without one (Socket.finish), at the deadline at the latest; its slot stays in
+// use until connect returns. OnError (S2) follows the rejection of OnConnect here.
+func (s *Socket) connect() {
+	if s.calls.middleware == nil && s.calls.onConnect == nil {
+		if s.advance(true) {
+			s.open()
+		}
+		s.ses.vacate(s)
+		return
+	}
+	ctx, cancel := context.WithTimeout(s.ctx, s.nsp.srv.opts.ConnectTimeout)
+	stop := context.AfterFunc(ctx, func() { s.expire(ctx) })
+	returned := false
+	defer func() {
+		if !returned {
+			// A panic of the application or of its adapter ends the process. Nothing else is
+			// done first: the code that panics can hold a lock, s.mu and its own included.
+			if cause := recover(); cause != nil {
+				panic(cause)
+			}
+			s.reject(reasonServerDisconnect, errCallbackExited) // by runtime.Goexit
+		}
+		stop()
+		cancel()
+		s.ses.vacate(s)
+	}()
+	s.callback(ctx)
+	returned = true
+}
+
+func (s *Socket) callback(ctx context.Context) {
+	for _, m := range s.calls.middleware {
+		err := m(ctx, s, s.auth)
+		s.expire(ctx)
+		if err != nil {
+			s.reject(reasonServerDisconnect, err)
+			return
+		}
+		if !s.advance(false) {
+			return
+		}
+	}
+	if !s.advance(true) {
+		return
+	}
+	if s.calls.onConnect == nil {
+		s.open()
+		return
+	}
+	err := s.calls.onConnect(ctx, s)
+	s.expire(ctx)
+	if err != nil {
+		s.reject(reasonServerDisconnect, err)
+		return
+	}
+	if !s.open() && s.calls.onDisconnect != nil {
+		s.calls.onDisconnect(context.WithoutCancel(s.ctx), s, s.reason)
+	}
+}
+
+// advance reports whether the next callback may start. With join it then puts the socket,
+// which every middleware has accepted, into the room of its ID; S1b adds the rooms that a
+// middleware joined.
+func (s *Socket) advance(join bool) bool {
+	s.mu.Lock()
+	ended, leaves := s.ended, s.leaving != stay
+	if join && !ended && !leaves {
+		s.joined = true
+		s.nsp.adapter.AddAll(s.id, []Room{s.id})
+	}
+	s.mu.Unlock()
+	if ended {
+		return false
+	}
+	if leaves {
+		s.reject(reasonServerDisconnect, ErrSocketClosed)
+	}
+	return !leaves
+}
+
+// expire ends the task when the deadline of ctx has passed, unless it has ended. Both the
+// timer of ctx and the return of a callback call it, so a callback that returns because of
+// the deadline does not win against it.
+func (s *Socket) expire(ctx context.Context) {
+	if err := ctx.Err(); errors.Is(err, context.DeadlineExceeded) {
+		s.reject(reasonConnectTimeout, err)
+	}
+}
+
+// reject ends the task with a CONNECT_ERROR, unless it has ended. The Error method of cause
+// is code of the application and runs before the lock is taken.
+func (s *Socket) reject(reason string, cause error) {
+	answer := rejection(s.nsp.name, cause.Error())
+	s.mu.Lock()
+	pending := !s.ended && !s.acked
+	if pending {
+		s.finish(reason, &answer)
+	}
+	s.mu.Unlock()
+	if pending {
+		s.drainRecorded()
+	}
+}
+
+// open ends the task with the CONNECT ack, behind which the packets sent so far follow, and
+// carries out a recorded end. It reports whether the ack was queued: not when the socket has
+// ended, or ends here because its session no longer is open.
+func (s *Socket) open() bool {
+	ack := encodeControl(parser.Connect, s.nsp.name, []byte(`{"sid":"`+string(s.id)+`"}`))
+	s.mu.Lock()
+	if !s.ended {
+		if s.ses.answer(s, append([]group{ack}, s.held...)) {
+			s.acked = true
+			s.held = nil
+			if s.leaving != stay {
+				s.finish(reasonServerDisconnect, s.farewell())
+			}
+		} else {
+			s.finish("", nil) // for the reason of the session
+		}
+	}
+	acked := s.acked
+	s.mu.Unlock()
+	s.drainRecorded()
+	return acked
+}
+
+// answer queues the CONNECT ack of s and the groups behind it in place of what s has
+// reserved. It queues nothing and returns false when the session has ended or drains.
+func (ses *session) answer(s *Socket, groups []group) bool {
+	ses.mu.Lock()
+	defer ses.mu.Unlock()
+	if ses.state != sessionOpen {
+		return false
+	}
+	ses.authBytes -= len(s.auth)
+	ses.out.settle(s.kept, s.keptBytes, groups...)
+	return true
+}
+
+// drainRecorded drains the session when the application has asked for its end during the
+// task of s, which has ended. The caller holds no lock.
+func (s *Socket) drainRecorded() {
+	if s.leaving == leaveSession {
+		s.ses.drain(reasonServerDisconnect)
+	}
+}

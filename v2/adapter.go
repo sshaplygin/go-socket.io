@@ -24,6 +24,8 @@ import (
 // workers and subscriptions, never an application-owned broker client. The other methods
 // may still be called after Close: they return, with an error or a result, and do not panic.
 // Close must not panic, and must not call Shutdown or Close of its server, which wait for it.
+// No method ends its goroutine with runtime.Goexit, as FailNow of package testing does: the
+// lock of the socket would stay held, and Shutdown and Close of the server would not return.
 //
 // The server calls AddAll, Del, DelAll and SocketRooms while it holds the lock of the
 // socket, also on the goroutine that reads the connection. These four neither block, on I/O
@@ -55,6 +57,10 @@ type Adapter interface {
 // The server calls the factory on a goroutine of its own and does not recover a panic,
 // which therefore ends the process. A factory that ends that goroutine with runtime.Goexit,
 // as testing.T.FailNow does, has failed.
+//
+// A factory may register middleware and callbacks on nsp with Namespace.Use, OnConnect and
+// OnDisconnect. They are in force for the first client, because nsp accepts one only after
+// the factory returned, and are gone with nsp when the factory fails.
 //
 // Until it has returned, a factory must not broadcast through nsp, call Server.Namespace
 // for the name of nsp, or call Shutdown or Close of its server.

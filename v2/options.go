@@ -22,12 +22,28 @@ import (
 //
 // OutboundQueueGroups bounds what a session has queued and not yet written. Over polling
 // everything emitted within one poll round trip has to fit, or the session is closed; the
-// memory bound is OutboundQueueBytes.
+// memory bound is OutboundQueueBytes. Each CONNECT that runs reserves one group and 8 KiB
+// plus the length of the namespace name for its answer, so both budgets have to hold that for
+// MaxConcurrentConnects of them: a CONNECT whose answer does not fit closes the session.
+//
+// MaxConcurrentConnects bounds the CONNECTs of one client connection whose middleware or
+// OnConnect runs. A CONNECT keeps its place until these functions have returned, also when it
+// has ended before. Up to 64 further CONNECTs wait in the order of arrival, one for each
+// namespace, and one more is refused with the message "too many concurrent connects". So is
+// one whose credentials exceed HandlerQueueBytes together with those of the CONNECTs that
+// wait or run. A CONNECT that has waited for ConnectTimeout closes the connection with
+// "handler queue full", and the client connects again. MaxConcurrentConnects therefore has to
+// fit the namespaces that a client opens at once and the time of their middleware: a client
+// for which that takes longer reconnects without end.
+//
+// ConnectTimeout bounds the middleware and OnConnect of one CONNECT together. When it expires,
+// the client gets a CONNECT_ERROR; a Node client then does not try again by itself.
 //
 // Engine.MaxPayload limits a message besides MaxEventBytes, and a larger MaxEventBytes alone
 // admits no larger envelope or attachment: a raised maxHttpBufferSize of a Node server
-// becomes both of them. When it is zero, the MaxPayload of the websocket.Transport in
-// Engine.Transports applies, 1 MiB by default.
+// becomes both of them. When it is zero, the MaxPayload of the websocket.Transport that the
+// server uses applies, 1 MiB by default: the last one in Engine.Transports, or
+// websocket.Default when that is empty.
 //
 // To send, the envelope with its type byte and each attachment have to fit in it, over
 // polling too. A message that does not fit returns ErrMessageTooLarge and the session stays
@@ -53,13 +69,13 @@ type Options struct {
 	OutboundQueueGroups   int            // default 1024 complete message groups, across all namespaces of a session.
 	OutboundQueueBytes    int            // default 8 MiB including attachments, across a session.
 	HandlerQueueEvents    int            // default 64 events per namespace socket.
-	HandlerQueueBytes     int            // default 8 MiB per namespace socket including attachments.
+	HandlerQueueBytes     int            // default 8 MiB per namespace socket including attachments; also for the credentials of the pending CONNECTs of a session.
 	MaxPendingAcks        int            // default 128 per namespace socket.
 	MaxAttachments        int            // default 64 per reconstructed event.
 	MaxEventBytes         int            // default 1 MiB per reconstructed event including attachments.
 	AttachmentTimeout     time.Duration  // default 10 s to assemble a binary event.
-	MaxConcurrentConnects int            // default 4 namespace CONNECT/auth tasks per Engine.IO session, no waiting queue.
-	ConnectTimeout        time.Duration  // default 10 s per CONNECT/auth task; its slot is held until middleware returns.
+	MaxConcurrentConnects int            // default 4 CONNECTs per Engine.IO session whose callbacks run; 64 more wait.
+	ConnectTimeout        time.Duration  // default 10 s for the callbacks of a CONNECT, and for its wait before them.
 }
 
 // Normalize returns a copy of o with the defaults applied. It validates Engine and

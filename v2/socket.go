@@ -4,6 +4,7 @@ import (
 	"context"
 	"crypto/rand"
 	"encoding/base64"
+	"encoding/json"
 	"errors"
 	"sync"
 	"time"
@@ -23,12 +24,16 @@ type SocketID = Room
 // Socket is one client's connection to one namespace. It implements Endpoint. Its methods
 // are safe for concurrent use. A nil or zero Socket behaves as one that has ended.
 //
-// A Socket is connected from its CONNECT ack until its one end, and does not connect again:
-// the next CONNECT of the client creates another Socket.
+// A Socket exists from the start of its middleware until its one end, and does not connect
+// again: the next CONNECT of the client creates another Socket. Every callback gets the same
+// *Socket. What is sent before the client has the CONNECT ack waits behind it, and is
+// discarded when the client is rejected or leaves before.
 type Socket struct {
 	id      SocketID
 	nsp     *Namespace // nil only in the zero Socket, as ses, ctx and cancel
 	ses     *session
+	auth    json.RawMessage // of the CONNECT, nil without one
+	calls   callbacks       // registered when the CONNECT task started
 	created time.Time
 	ctx     context.Context
 	cancel  context.CancelFunc
@@ -36,15 +41,24 @@ type Socket struct {
 	// mu orders the CONNECT ack, the packets sent and the DISCONNECT in the queue of the
 	// session, and every change of the membership in the adapter with the end of the socket.
 	// It is the outermost lock (session).
-	mu     sync.Mutex
-	ended  bool
-	reason string // of the end
+	//
+	// The CONNECT is pending until the socket is acked or has ended, whichever comes first;
+	// an acked socket ends later.
+	mu        sync.Mutex
+	joined    bool // the middleware has passed: the socket is in the adapter
+	acked     bool // the CONNECT ack was queued
+	ended     bool
+	reason    string  // of the end
+	leaving   leaving // written only while the CONNECT is pending
+	held      []group // sent while the CONNECT is pending, in order
+	kept      int     // groups reserved in the queue of the session: the answer and held
+	keptBytes int     // of these groups
 }
 
 var _ Endpoint = (*Socket)(nil)
 
-func newSocket(n *Namespace, ses *session) *Socket {
-	s := &Socket{id: newSocketID(), nsp: n, ses: ses, created: time.Now()}
+func newSocket(n *Namespace, ses *session, auth json.RawMessage) *Socket {
+	s := &Socket{id: newSocketID(), nsp: n, ses: ses, auth: auth, calls: n.callbacks(), created: time.Now()}
 	s.ctx, s.cancel = context.WithCancel(ses.ctx)
 	return s
 }
@@ -81,66 +95,86 @@ var endedContext = func() context.Context {
 	return ctx
 }()
 
-// Connected reports whether the socket has not ended: s.Context().Err() == nil.
+// Connected reports whether the socket has not ended: s.Context().Err() == nil. It is true in
+// a middleware and in OnConnect, before the client knows that it is connected.
 func (s *Socket) Connected() bool { return s.Context().Err() == nil }
 
-// open makes the socket the one of its namespace, puts it in the room of its ID and queues
-// its CONNECT ack. The error is errConnected when the namespace has a socket,
-// ErrWriteBufferFull when the ack does not fit, whereupon the caller ends the session, and
-// ErrSocketClosed when the session has ended or drains. A socket that is registered but not
-// answered is ended with its session.
-func (s *Socket) open() error {
-	ack, err := encodeControl(parser.Connect, s.nsp.name, []byte(`{"sid":"`+string(s.id)+`"}`))
-	if err != nil {
-		s.cancel()
-		return err
-	}
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	if err := s.ses.register(s); err != nil {
-		s.ended = true
-		s.cancel()
-		return err
-	}
-	s.nsp.adapter.AddAll(s.id, []Room{s.id})
-	return s.ses.out.push(ack)
-}
-
-// end ends the socket once, for reason. It is the only function that ends a socket: it
-// removes the socket from the adapter, cancels its context, frees its namespace on the
-// session and, with farewell, queues a DISCONNECT behind the packets the socket has sent.
-// When end returns, all that has happened, also when another goroutine did it. It reports
-// whether this call ended the socket. The caller holds no lock.
-func (s *Socket) end(reason string, farewell bool) bool {
-	var disconnect *group
-	if farewell {
-		if g, err := encodeControl(parser.Disconnect, s.nsp.name, nil); err == nil { // the ack had the same name
-			disconnect = &g
-		}
-	}
+// end ends the socket for reason without telling the client. When it returns, the socket has
+// ended, also when another goroutine did it. It reports whether this call did. The caller
+// holds no lock.
+func (s *Socket) end(reason string) bool {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	if s.ended {
 		return false
 	}
-	s.ended, s.reason = true, reason
-	s.nsp.adapter.DelAll(s.id)
-	s.cancel()
-	s.ses.release(s, disconnect) // last: session.endSockets takes its absence for the end
+	s.finish(reason, nil)
 	return true
 }
 
-// receive takes an EVENT or ACK for the connected socket. It runs on the reader.
+// finish ends the socket for reason, or for that of its session when the session has begun to
+// end, because the first cause wins. It is the only function that ends one: it removes the
+// socket from the adapter, cancels its context, discards what waits behind a pending CONNECT,
+// frees the namespace on the session and queues farewell, if any, behind the packets that
+// the socket has sent. An acked socket then runs its OnDisconnect on its worker; for a
+// pending one the CONNECT task does it (Socket.callback). mu is held and the socket has not
+// ended.
+func (s *Socket) finish(reason string, farewell *group) {
+	if first := s.ses.endReason(); first != "" {
+		reason = first
+	}
+	s.ended, s.reason = true, reason
+	if s.joined {
+		s.nsp.adapter.DelAll(s.id)
+	}
+	s.cancel()
+	s.held = nil
+	works := s.acked && s.calls.onDisconnect != nil
+	if works {
+		s.nsp.srv.userCode.enter()
+	}
+	// session.endSockets takes the absence of s for its end, and Shutdown then waits for the
+	// callbacks that are counted.
+	s.ses.release(s, farewell)
+	if works {
+		go s.work()
+	}
+}
+
+// farewell returns the DISCONNECT for the client.
+func (s *Socket) farewell() *group {
+	g := encodeControl(parser.Disconnect, s.nsp.name, nil)
+	return &g
+}
+
+// receive takes an EVENT or ACK for the socket. It runs on the reader. One that arrives while
+// the CONNECT is pending is dropped.
 func (s *Socket) receive(p parser.Packet) { s.ses.dropped(p) }
 
 // Disconnect ends the socket: it queues a DISCONNECT behind the packets already sent and
 // leaves the Engine.IO session and its other sockets open. The client does not reconnect to
 // the namespace by itself. Before Disconnect returns, the context of the socket is cancelled
-// and the socket has left its rooms. A full outbound queue does not hinder it. It is
-// idempotent and returns nil, also for a socket that has ended.
+// and the socket has left its rooms. It does not wait for OnDisconnect. A full outbound queue
+// does not hinder it. It is idempotent and returns nil, also for a socket that has ended.
+//
+// Until the client has its CONNECT ack, a call from any goroutine is recorded and returns
+// nil, and the socket goes on until the running middleware or OnConnect returns. After a
+// middleware no other callback starts, and the client gets a CONNECT_ERROR with the text of
+// ErrSocketClosed. After an OnConnect that returned nil the client gets the CONNECT ack, the
+// packets already sent and the DISCONNECT, and OnDisconnect runs. An error of the callback, or
+// Options.ConnectTimeout, rejects the client as without the call.
 func (s *Socket) Disconnect() error {
-	if s != nil && s.ses != nil {
-		s.end(reasonServerDisconnect, true)
+	if s == nil || s.ses == nil {
+		return nil
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	switch {
+	case s.ended:
+	case s.acked:
+		s.finish(reasonServerDisconnect, s.farewell())
+	default:
+		s.leaving = max(s.leaving, leaveNamespace)
 	}
 	return nil
 }
@@ -148,7 +182,8 @@ func (s *Socket) Disconnect() error {
 // SendPacket implements Endpoint. It accepts an EVENT without an acknowledgement ID and
 // sends it to the namespace of the socket, whatever p.Namespace is; any other packet is
 // parser.ErrInvalid. A nil error means that the packet is queued, not that the client has
-// received it.
+// received it. Before the client has its CONNECT ack, the packet waits behind the ack and
+// counts in the outbound queue; it is discarded when the CONNECT gets no ack.
 //
 // The error matches ErrSocketClosed once the socket has ended and the error of ctx when ctx
 // has ended. ErrMessageTooLarge and ErrTooManyAttachments report a packet past the limits of
@@ -173,12 +208,21 @@ func (s *Socket) SendPacket(ctx context.Context, p parser.Packet) error {
 	return s.send(g)
 }
 
-// send queues g. An overflow of the queue ends the session.
+// send queues g, behind the CONNECT ack while that is pending. An overflow of the queue ends
+// the session.
 func (s *Socket) send(g group) error {
 	s.mu.Lock()
 	err := ErrSocketClosed
-	if !s.ended {
+	switch {
+	case s.ended:
+	case s.acked:
 		err = s.ses.out.push(g)
+	default:
+		if err = s.ses.out.reserve(g.size); err == nil {
+			s.held = append(s.held, g)
+			s.kept++
+			s.keptBytes += g.size
+		}
 	}
 	s.mu.Unlock()
 	if errors.Is(err, ErrWriteBufferFull) {

@@ -45,9 +45,11 @@ func encodeGroup(p parser.Packet, limits parser.Limits) (group, error) {
 
 // encodeControl encodes a packet that the server sends on its own. Options.MaxEventBytes
 // limits events and does not apply to it.
-func encodeControl(t parser.Type, nsp string, data []byte) (group, error) {
-	return encodeGroup(parser.Packet{Type: t, Namespace: nsp, Data: data},
+func encodeControl(t parser.Type, nsp string, data []byte) group {
+	// No error: the parser accepted nsp in the CONNECT of the client.
+	g, _ := encodeGroup(parser.Packet{Type: t, Namespace: nsp, Data: data},
 		parser.Limits{MaxEventBytes: controlBytes + len(nsp)})
+	return g
 }
 
 // fits returns ErrMessageTooLarge when a message of g is larger than limit, which a
@@ -105,7 +107,9 @@ func messages(groups []group) []payload.Packet {
 }
 
 // outbound is the bounded queue of the message groups of one session. A group counts
-// towards both budgets from its push until it is written.
+// towards both budgets from its push until it is written. A CONNECT task reserves budget for
+// its answer and for the packets that wait behind it, and settle turns that into groups, so
+// neither can exceed a budget.
 //
 // The queue is open, then sealed or closed, and a sealed one closes in the end. Sealed, it
 // takes no group and the queued ones are still written; closed, it has discarded them. A
@@ -121,7 +125,8 @@ type outbound struct {
 	mu     sync.Mutex
 	groups []group // queued and not taken
 	count  int     // groups queued or being written
-	bytes  int     // of these groups
+	kept   int     // groups reserved
+	bytes  int     // of all these groups
 	sealed bool
 	closed bool
 }
@@ -143,24 +148,51 @@ func (q *outbound) signal() {
 func (q *outbound) push(g group) error {
 	q.mu.Lock()
 	defer q.mu.Unlock()
+	err := q.admit(g.size)
+	if err == nil {
+		q.add(g)
+	}
+	return err
+}
+
+// reserve takes the budget of one group of size bytes, which settle returns. Its errors are
+// those of push.
+func (q *outbound) reserve(size int) error {
+	q.mu.Lock()
+	defer q.mu.Unlock()
+	err := q.admit(size)
+	if err == nil {
+		q.kept++
+		q.bytes += size
+	}
+	return err
+}
+
+// admit checks a group of size bytes against the budgets; mu is held.
+func (q *outbound) admit(size int) error {
 	if q.sealed || q.closed {
 		return ErrSocketClosed
 	}
-	if q.count >= q.maxGroups || g.size > q.maxBytes-q.bytes {
+	if q.count+q.kept >= q.maxGroups || size > q.maxBytes-q.bytes {
 		q.discard()
 		return ErrWriteBufferFull
 	}
-	q.add(g)
 	return nil
 }
 
-// pushFarewell queues the DISCONNECT g behind everything accepted before it, past a full
-// queue: it is small, and there is at most one for each CONNECT ack. A sealed or closed
-// queue drops it.
-func (q *outbound) pushFarewell(g group) {
+// settle returns the budget of kept reserved groups of size bytes and queues groups behind
+// everything accepted before them: those the budget was reserved for, or a DISCONNECT, which
+// passes a full queue: it is small, and there is at most one for each CONNECT ack. A sealed
+// or closed queue drops them.
+func (q *outbound) settle(kept, size int, groups ...group) {
 	q.mu.Lock()
 	defer q.mu.Unlock()
-	if !q.sealed && !q.closed {
+	q.kept -= kept
+	q.bytes -= size
+	if q.sealed || q.closed {
+		return
+	}
+	for _, g := range groups {
 		q.add(g)
 	}
 }

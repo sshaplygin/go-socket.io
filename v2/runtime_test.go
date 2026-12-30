@@ -9,6 +9,7 @@ import (
 	"net"
 	"net/http"
 	"net/http/httptest"
+	"slices"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -298,19 +299,25 @@ func (p *peer) next() string {
 	p.t.Helper()
 	select {
 	case pkt, ok := <-p.packets:
-		if !ok {
-			return "closed"
-		}
-		text, bin, err := parser.Encode(pkt, parser.Limits{MaxEventBytes: 16 << 20})
-		require.NoError(p.t, err)
-		for _, b := range bin {
-			text = append(append(text, '+'), b...)
-		}
-		return string(text)
+		return p.text(pkt, ok)
 	case <-time.After(waitFor):
 		p.t.Fatal("no packet from the server")
 		return ""
 	}
+}
+
+// text returns what next returns for a value received from packets.
+func (p *peer) text(pkt parser.Packet, ok bool) string {
+	p.t.Helper()
+	if !ok {
+		return "closed"
+	}
+	text, bin, err := parser.Encode(pkt, parser.Limits{MaxEventBytes: 16 << 20})
+	require.NoError(p.t, err)
+	for _, b := range bin {
+		text = append(append(text, '+'), b...)
+	}
+	return string(text)
 }
 
 // connect joins nsp and returns its socket.
@@ -360,7 +367,7 @@ func (f *fixture) poller() *poller {
 	f.t.Helper()
 	p := &poller{t: f.t, url: f.url + "?EIO=4&transport=polling"}
 	var open struct{ SID string }
-	require.NoError(f.t, json.Unmarshal([]byte(p.poll()[0][1:]), &open))
+	require.NoError(f.t, json.Unmarshal([]byte(p.raw()[0][1:]), &open))
 	p.sid = open.SID
 	p.url += "&sid=" + open.SID
 	return p
@@ -377,8 +384,25 @@ func (p *poller) get() (int, string) {
 	return resp.StatusCode, string(body)
 }
 
-// poll returns the Engine.IO packets of the response to one GET.
+// poll returns the Engine.IO packets of the next response, except a PING, which can come
+// before any other packet on a slow machine. It answers a PING, and polls again when the
+// response has nothing else.
 func (p *poller) poll() []string {
+	p.t.Helper()
+	for {
+		packets := p.raw()
+		others := slices.DeleteFunc(slices.Clone(packets), func(packet string) bool { return packet == "2" })
+		if len(others) < len(packets) {
+			require.Equal(p.t, http.StatusOK, p.post("3"))
+		}
+		if len(others) > 0 {
+			return others
+		}
+	}
+}
+
+// raw returns the Engine.IO packets of the response to one GET.
+func (p *poller) raw() []string {
 	p.t.Helper()
 	status, body := p.get()
 	require.Equal(p.t, http.StatusOK, status, body)
@@ -398,11 +422,16 @@ func (p *poller) post(packets ...string) int {
 func (f *fixture) connectPoller() (*poller, *Socket) {
 	f.t.Helper()
 	p := f.poller()
+	return p, f.join(p)
+}
+
+func (f *fixture) join(p *poller) *Socket {
+	f.t.Helper()
 	require.Equal(f.t, http.StatusOK, p.post("40"))
 	ackedID(f.t, "40", p.poll()[0])
 	ses := f.session(p.sid)
 	f.queued(ses, 0)
-	return p, f.socket(ses, "/")
+	return f.socket(ses, "/")
 }
 
 // queued waits until n groups count in the queue of ses.

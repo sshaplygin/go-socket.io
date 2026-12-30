@@ -43,9 +43,8 @@ func TestSkeletonRuntimeIsExplicitlyUnavailable(t *testing.T) {
 		"RequestAck": socketAckErr, "Emit": e.Emit(ctx, s, ""),
 		"Event.Handle": e.Handle(n, nil), "Event.HandleClient": e.HandleClient(nil, nil),
 		"AckEvent.Handle": a.Handle(n, nil), "AckEvent.HandleClient": a.HandleClient(nil, nil),
-		"Use": n.Use(nil), "OnRaw": n.OnRaw(nil),
-		"Join": s.Join("room"), "Leave": s.Leave("room"),
-		"Auth": sio.Auth[string](nil)(ctx, s, nil),
+		"OnRaw": n.OnRaw(nil),
+		"Join":  s.Join("room"), "Leave": s.Leave("room"),
 	}
 	for name, err := range checks {
 		if !errors.Is(err, sio.ErrNotImplemented) {

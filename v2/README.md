@@ -8,9 +8,10 @@ sub-package.
 **Status.** The v2 module is in development and not usable for an application yet. Its root
 package declares the typed v2 API (signatures in [docs/API.md](../docs/API.md)). A server
 accepts Engine.IO sessions over polling and websocket, connects their clients to the
-namespaces it has created and shuts down. It gives the application no socket yet: events
-that arrive are dropped, and the operations for events, acknowledgements, rooms, broadcasts
-and authentication return `ErrNotImplemented`. The working v1 server and client are the module at the
+namespaces it has created and shuts down. The application can authenticate a client, accept
+or reject it, send events to it with `Socket.SendPacket` and learn of its end. Events that
+arrive are dropped, and the operations for typed events, acknowledgements, rooms and
+broadcasts return `ErrNotImplemented`. The working v1 server and client are the module at the
 repository root, `github.com/sshaplygin/go-socket.io`: see the [v1 README](../README.md).
 
 This is a maintained fork of the archived `googollee/go-socket.io`. The plan for v2 is in

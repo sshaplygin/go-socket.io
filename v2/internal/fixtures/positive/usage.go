@@ -34,6 +34,12 @@ func Server(ctx context.Context, n *sio.Namespace, s *sio.Socket) error {
 	if err := n.Use(sio.Auth[Credentials](func(context.Context, *sio.Socket, Credentials) error { return nil })); err != nil {
 		return err
 	}
+	if err := n.OnConnect(func(context.Context, *sio.Socket) error { return nil }); err != nil {
+		return err
+	}
+	if err := n.OnDisconnect(func(_ context.Context, _ *sio.Socket, reason string) { assertType[string](reason) }); err != nil {
+		return err
+	}
 	if err := n.OnRaw(func(ctx context.Context, _ *sio.Socket, event sio.RawEvent) error {
 		if event.Ack != nil {
 			return event.Ack.Respond(ctx, parser.Arguments{Values: []json.RawMessage{json.RawMessage(`"ok"`)}})

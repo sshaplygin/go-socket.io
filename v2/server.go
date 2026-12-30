@@ -4,12 +4,12 @@
 //
 // The runtime is being added by the stages listed in docs/ROADMAP.md (2.1 to 2.4). A
 // Server creates namespaces, serves Engine.IO sessions and connects their clients to the
-// namespaces. The application does not get the sockets yet: every operation that would
-// register a handler, authenticate, emit through a descriptor, acknowledge, broadcast or
-// join a room returns ErrNotImplemented, and an event that arrives is dropped. Of the ways
-// to send only Socket.SendPacket works. The v1 server, with the
-// reflection based API, is the repository-root module
-// github.com/sshaplygin/go-socket.io.
+// namespaces. The application authenticates a client in Namespace.Use, accepts it in
+// Namespace.OnConnect and learns of its end in Namespace.OnDisconnect. Every operation that
+// would register an event handler, emit through a descriptor, acknowledge, broadcast or join
+// a room returns ErrNotImplemented, and an event that arrives is dropped. Of the ways to send
+// only Socket.SendPacket works. The v1 server, with the reflection based API, is the
+// repository-root module github.com/sshaplygin/go-socket.io.
 package socketio
 
 import (
@@ -23,6 +23,7 @@ import (
 
 	"github.com/sshaplygin/go-socket.io/v2/engineio"
 	"github.com/sshaplygin/go-socket.io/v2/engineio/payload"
+	"github.com/sshaplygin/go-socket.io/v2/engineio/transport"
 	"github.com/sshaplygin/go-socket.io/v2/engineio/transport/websocket"
 	"github.com/sshaplygin/go-socket.io/v2/logger"
 	"github.com/sshaplygin/go-socket.io/v2/parser"
@@ -51,6 +52,7 @@ type Server struct {
 	idle       chan struct{}         // closed once closing is set and running is 0
 
 	teardown sync.Once
+	userCode userCode
 }
 
 // creation is a namespace being created or, once ready is closed, its outcome: nsp when
@@ -95,16 +97,24 @@ func NewServer(opts Options) (*Server, error) {
 	return s, nil
 }
 
-// largestMessage returns the limit that the websocket transport of e applies to a message it
-// writes. A transport of another type applies its own, which is not known here.
+// largestMessage returns the limit that the websocket transport which the engine uses for e
+// applies to a message it writes. A transport of another type applies its own, which is not
+// known here.
 func largestMessage(e *engineio.Options) int {
 	if e.MaxPayload > 0 {
 		return e.MaxPayload
 	}
-	for _, t := range e.Transports {
-		if ws, ok := t.(*websocket.Transport); ok && ws.MaxPayload > 0 {
-			return ws.MaxPayload
+	used := transport.Transport(websocket.Default) // of an empty list
+	if len(e.Transports) > 0 {
+		used = nil
+	}
+	for _, t := range e.Transports { // of two with one name the engine uses the last
+		if t.Name() == websocket.Default.Name() {
+			used = t
 		}
+	}
+	if ws, ok := used.(*websocket.Transport); ok && ws.MaxPayload > 0 {
+		return ws.MaxPayload
 	}
 	return payload.DefaultMaxPayload
 }
@@ -343,14 +353,17 @@ func (s *Server) begin() []*session {
 // refuses new sessions. It ends every socket, without a DISCONNECT, so that a client which
 // reconnects after a lost connection does so, and drops the packets that arrive later. It
 // sends what is queued, closes each session as soon as its queue is written, waits for the
-// adapter factories that are running, whose context it cancels, and then closes the
-// adapters of the registered namespaces.
+// adapter factories that are running, whose context it cancels, for the middleware and the
+// OnConnect calls whose context it cancels, and for every OnDisconnect call, and then closes
+// the adapters of the registered namespaces. A client that waits for its CONNECT ack gets no
+// answer and connects again as well.
 //
 // When ctx ends first, it closes the remaining sessions, discarding their queues, and the
 // adapters without waiting further and returns an error matching ctx.Err(); a factory that
-// returns later still has its adapter closed. When nothing is queued and no factory is
-// running, a ctx that has ended is not an error, on a repeated call either. Over polling a
-// queue is written when the client polls.
+// returns later still has its adapter closed. When nothing is queued and no factory and no
+// callback is running, a ctx that has ended is not an error, on a repeated call either. Over
+// polling a queue is written when the client polls. Called from a middleware or a callback,
+// Shutdown waits for that callback, so it returns when ctx ends.
 //
 // A nil error means that the queues were written to the connections, not that the clients
 // have received them. Over websocket the connection is closed right after the last message,
@@ -375,14 +388,18 @@ func (s *Server) Shutdown(ctx context.Context) error {
 		}
 		ses.end(reasonShutdown)
 	}
+	// Every socket has ended, so nothing of the application starts any more.
+	if ended := wait(ctx, s.userCode.returned()); err == nil {
+		err = ended
+	}
 	return errors.Join(err, s.finish())
 }
 
 // Close ends the server as Shutdown does, but discards what is queued and does not wait for
-// adapter factories that are running: their context is cancelled, and an adapter one of them
-// returns later is closed then. It ends every socket before it closes the adapters and
-// returns after both, with the errors of the Adapter.Close calls that have returned. It is
-// idempotent.
+// adapter factories, middleware and callbacks that are running: their context is cancelled,
+// and an adapter that a factory returns later is closed then. It ends every socket before it
+// closes the adapters and returns after both, with the errors of the Adapter.Close calls that
+// have returned. It is idempotent.
 func (s *Server) Close() error {
 	if s == nil || s.namespaces == nil {
 		return nil

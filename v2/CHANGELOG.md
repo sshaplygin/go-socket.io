@@ -10,11 +10,22 @@ are recorded in Git commits and PRs; see the [contribution policy](../CONTRIBUTI
 
 ### Added
 
+- `Namespace.Use` and `Auth` authenticate a client, `Namespace.OnConnect` accepts or rejects
+  it before it gets its CONNECT ack, and `Namespace.OnDisconnect` runs once for each socket
+  whose `OnConnect` returned nil (roadmap 2.3, stage SC). An error rejects the client with a
+  CONNECT_ERROR whose message is the text of the error, cut to 1 KiB. What is sent before the
+  CONNECT ack waits behind it. An adapter factory may register them on the namespace it
+  receives.
+- `Options.MaxConcurrentConnects` (4) bounds the CONNECTs of a client connection whose
+  callbacks run; 64 more wait, and one more is refused. `Options.ConnectTimeout` (10 s)
+  bounds the callbacks of a CONNECT, which is then rejected, and its wait before them, after
+  which the connection closes with `handler queue full`. A CONNECT for a namespace whose
+  CONNECT is not answered yet replaces it, and a DISCONNECT ends it.
+- `Server.Shutdown` waits for the running middleware and callbacks until its deadline.
 - The server accepts clients (roadmap 2.3, stage S1a). `Server.ServeHTTP` is the Engine.IO
   endpoint. A CONNECT to a namespace that `Server.Namespace` has created is answered with a
   new socket ID, one to any other name with a CONNECT_ERROR `Invalid namespace` and a WARN
-  record. The application does not get the sockets yet, and events and acknowledgements that
-  arrive are dropped with a DEBUG record.
+  record. Events and acknowledgements that arrive are dropped with a DEBUG record.
 - `Socket.Context`, with the values of the context of the handshake request and cancelled
   when the socket ends; `Socket.Connected`; `Socket.Disconnect`, which sends a DISCONNECT
   behind the packets already sent, also past a full queue, and leaves the session open;

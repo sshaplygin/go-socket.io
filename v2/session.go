@@ -23,6 +23,8 @@ const (
 	reasonParseError       = string(engineio.CloseParseError)
 	reasonShutdown         = string(engineio.CloseServerShuttingDown)
 	reasonWriteBufferFull  = "write buffer full"
+	reasonHandlerQueueFull = "handler queue full"
+	reasonConnectTimeout   = "connect timeout"
 	reasonServerDisconnect = "server namespace disconnect"
 	reasonClientDisconnect = "client namespace disconnect"
 )
@@ -37,9 +39,6 @@ var (
 
 // errInvalidNamespace answers a CONNECT to an unknown namespace with the text of Node.
 var errInvalidNamespace = errors.New("Invalid namespace") //nolint:staticcheck // the wire text of Node
-
-// invalidNamespace is the payload of that CONNECT_ERROR.
-const invalidNamespace = `{"message":"Invalid namespace"}`
 
 // loggedName bounds the bytes of a namespace name that the peer chose in a log record.
 const loggedName = 256
@@ -57,8 +56,8 @@ const (
 	// sessionOpen: packets are handled, sockets connect and send.
 	sessionOpen sessionState = iota
 	// sessionDraining: the sockets have ended or are being ended, an inbound packet is
-	// dropped and closes nothing, and the writer sends what is queued and then ends the
-	// session.
+	// dropped and closes nothing, no CONNECT task starts, and the writer sends what is
+	// queued and then ends the session.
 	sessionDraining
 	// sessionClosed: the queue is discarded and the transport is closed or being closed.
 	sessionClosed
@@ -68,9 +67,10 @@ const (
 // namespace sockets. The state moves forward only, from open to closed directly or through
 // draining.
 //
-// Lock order: Socket.mu, the locks of an adapter, session.mu, outbound.mu. Server.mu is
-// taken alone. Nothing of the application runs under these locks, except the four adapter
-// methods that the Adapter documentation names, which run under Socket.mu.
+// Lock order: Socket.mu, the locks of an adapter, session.mu, then one of outbound.mu,
+// Namespace.mu and userCode.mu. Server.mu is taken alone. Nothing of the application runs
+// under these locks, except the four adapter methods that the Adapter documentation names,
+// which run under Socket.mu.
 //
 // A log handler is the only code of the application that runs on the reader. One that blocks
 // delays the heartbeat of its session (Options.Logger).
@@ -87,7 +87,12 @@ type session struct {
 	mu      sync.Mutex
 	state   sessionState
 	reason  string             // of the end, "" while open; the first cause
-	sockets map[string]*Socket // by namespace; a socket leaves once it has ended
+	sockets map[string]*Socket // by namespace, from the start of the CONNECT task; a socket leaves once it has ended
+
+	// The CONNECT tasks (session.connect).
+	waiting   []*waitingConnect    // in the order of arrival, at most maxWaiting
+	tasks     map[*Socket]struct{} // at most Options.MaxConcurrentConnects
+	authBytes int                  // of waiting and of the pending sockets, at most Options.HandlerQueueBytes
 }
 
 func newSession(srv *Server, conn engineConn) *session {
@@ -96,6 +101,7 @@ func newSession(srv *Server, conn engineConn) *session {
 		out:     newOutbound(srv.opts.OutboundQueueGroups, srv.opts.OutboundQueueBytes),
 		done:    make(chan struct{}),
 		sockets: make(map[string]*Socket),
+		tasks:   make(map[*Socket]struct{}),
 	}
 	ses.ctx, ses.cancel = context.WithCancel(conn.LifetimeContext())
 	return ses
@@ -124,7 +130,8 @@ func (ses *session) end(reason string) bool {
 		return false
 	}
 	ses.cancel()
-	if reason == reasonWriteBufferFull {
+	switch reason {
+	case reasonWriteBufferFull, reasonHandlerQueueFull, reasonServerDisconnect:
 		reason = string(engineio.CloseForced)
 	}
 	if err := ses.conn.CloseWithReason(reason); err != nil {
@@ -169,19 +176,22 @@ func (ses *session) settle(reason string) bool {
 	return true
 }
 
-// endSockets ends the sockets of a session that registers no more of them. A socket leaves
-// the map after it has left the adapter, so one that another goroutine is ending is found
-// here and waited for.
+// endSockets ends the sockets of a session that registers no more of them, and the CONNECTs
+// that wait. A socket leaves the map after it has left the adapter, so one that another
+// goroutine is ending is found here and waited for.
 func (ses *session) endSockets() {
 	ses.mu.Lock()
 	reason := ses.reason
+	for len(ses.waiting) > 0 {
+		ses.dequeue(len(ses.waiting) - 1)
+	}
 	open := make([]*Socket, 0, len(ses.sockets))
 	for _, s := range ses.sockets {
 		open = append(open, s)
 	}
 	ses.mu.Unlock()
 	for _, s := range open {
-		s.end(reason, false)
+		s.end(reason)
 	}
 }
 
@@ -198,30 +208,24 @@ func (ses *session) fail(reason, nsp string, err error) {
 	ses.srv.log.Warn("socketio: unhandled error", append(args, "err", err)...)
 }
 
-// register makes s the socket of its namespace.
-func (ses *session) register(s *Socket) error {
-	ses.mu.Lock()
-	defer ses.mu.Unlock()
-	if ses.state != sessionOpen {
-		return ErrSocketClosed
-	}
-	if ses.sockets[s.nsp.name] != nil {
-		return errConnected
-	}
-	ses.sockets[s.nsp.name] = s
-	return nil
-}
-
-// release frees the namespace of s and queues farewell, if any, in one step: a CONNECT that
-// the client sends on reading the farewell finds the namespace free, and no packet of the
-// next socket precedes the farewell of s.
+// release frees the namespace of s, which ends, returns what a pending s has reserved and
+// queues farewell, if any, in one step: a CONNECT that the client sends on reading the
+// farewell finds the namespace free, and no packet of the next socket precedes the farewell
+// of s.
 func (ses *session) release(s *Socket, farewell *group) {
 	ses.mu.Lock()
 	defer ses.mu.Unlock()
 	delete(ses.sockets, s.nsp.name)
+	var groups []group
 	if farewell != nil {
-		ses.out.pushFarewell(*farewell)
+		groups = append(groups, *farewell)
 	}
+	if s.acked {
+		ses.out.settle(0, 0, groups...)
+		return
+	}
+	ses.authBytes -= len(s.auth)
+	ses.out.settle(s.kept, s.keptBytes, groups...)
 }
 
 // read is the only reader of the connection. It runs until the connection ends, also while
@@ -294,9 +298,7 @@ func (ses *session) handle(p parser.Packet) error {
 		ses.greeted = true
 		return ses.connect(p)
 	}
-	ses.mu.Lock()
-	state, s := ses.state, ses.sockets[p.Namespace]
-	ses.mu.Unlock()
+	state, s, waited := ses.receiver(p)
 	switch {
 	case state != sessionOpen:
 		return nil
@@ -305,64 +307,52 @@ func (ses *session) handle(p parser.Packet) error {
 	case p.Type == parser.ConnectError: // only a server sends it; Node closes the session too
 		return errConnectError
 	case s == nil && p.Type == parser.Disconnect:
-		return errNotConnected
-	case s == nil: // it may have crossed the DISCONNECT of the server
+		if !waited {
+			return errNotConnected
+		}
+	case s == nil: // its CONNECT waits, or it has crossed the DISCONNECT of the server
 		ses.dropped(p)
 	case p.Type == parser.Disconnect:
 		// The client answers an end that the server has begun as it answers a finished one:
-		// it ignores the ack of a CONNECT that follows, so no socket may open for it.
-		if !s.end(reasonClientDisconnect, false) {
+		// it ignores the ack of a CONNECT that follows, so no socket may open for it. A
+		// socket whose CONNECT is pending ends without an answer.
+		if !s.end(reasonClientDisconnect) {
 			return errNotConnected
 		}
+		s.drainRecorded()
 	default:
 		s.receive(p)
 	}
 	return nil
 }
 
+// receiver returns the state of the session and the socket of the namespace of p, or that the
+// CONNECT for this namespace waits. A DISCONNECT ends one that waits in the same step, so the
+// CONNECT is either ended here or a socket that the caller ends.
+func (ses *session) receiver(p parser.Packet) (state sessionState, s *Socket, waits bool) {
+	ses.mu.Lock()
+	defer ses.mu.Unlock()
+	s, place := ses.lookup(p.Namespace)
+	if place >= 0 && p.Type == parser.Disconnect {
+		ses.dequeue(place)
+	}
+	return ses.state, s, place >= 0
+}
+
+// endReason returns the reason for which the session has begun to end, or "".
+func (ses *session) endReason() string {
+	ses.mu.Lock()
+	defer ses.mu.Unlock()
+	if ses.state == sessionOpen {
+		return ""
+	}
+	return ses.reason
+}
+
 // dropped logs a packet that has no receiver.
 func (ses *session) dropped(p parser.Packet) {
 	ses.srv.log.Debug("socketio: packet dropped",
 		"sid", ses.conn.ID(), "nsp", clip(p.Namespace, loggedName), "type", p.Type.String())
-}
-
-// connect answers the CONNECT p. The socket connects at once, on the reader, because a
-// namespace has no callbacks that could reject it.
-func (ses *session) connect(p parser.Packet) error {
-	n, open := ses.srv.lookup(p.Namespace)
-	if !open {
-		// Shutdown has begun and may not have reached this session. It drains from here
-		// on, or a DISCONNECT that follows the dropped CONNECT would be a violation.
-		ses.drain(reasonShutdown)
-		return nil
-	}
-	if n == nil {
-		ses.refuse(p.Namespace)
-		return nil
-	}
-	err := newSocket(n, ses).open()
-	switch {
-	case errors.Is(err, errConnected):
-		return err
-	case errors.Is(err, ErrWriteBufferFull):
-		ses.fail(reasonWriteBufferFull, n.name, err)
-	}
-	return nil
-}
-
-// refuse answers a CONNECT to the unknown namespace nsp and logs it.
-func (ses *session) refuse(nsp string) {
-	g, err := encodeControl(parser.ConnectError, nsp, []byte(invalidNamespace))
-	if err == nil {
-		err = ses.out.push(g)
-	}
-	switch {
-	case err == nil:
-		ses.srv.log.Warn("socketio: unhandled error",
-			"sid", ses.conn.ID(), "nsp", clip(nsp, loggedName), "err", errInvalidNamespace)
-	case !errors.Is(err, ErrSocketClosed): // else the session drains or has ended
-		ses.fail(reasonWriteBufferFull, nsp, err)
-	}
 }
 
 // write is the only writer of messages on the connection. It ends a draining session once

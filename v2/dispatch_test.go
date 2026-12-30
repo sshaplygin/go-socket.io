@@ -1259,6 +1259,41 @@ func TestHandlerExit(t *testing.T) {
 		receive(t, s.ses.done)
 		require.NoError(t, f.srv.Shutdown(bg))
 	})
+
+	// The reader or the writer of the session runs the code: nobody else can read or write, so the
+	// session ends with its sockets.
+	onSession := func(name string, provoke func(f *fixture, p *peer, s *Socket, armed *atomic.Bool)) {
+		t.Run(name, func(t *testing.T) {
+			var armed atomic.Bool
+			f := start(t, Options{Engine: engineio.Options{Hooks: &engineio.Hooks{
+				PacketWrite: func(context.Context, engineio.SessionInfo, engineio.PacketInfo) {
+					if armed.Load() {
+						runtime.Goexit()
+					}
+				},
+			}}})
+			left := f.onDisconnect(f.namespace("/"))
+			p := f.dial(nil)
+			s := f.connect(p, "/")
+			f.queued(s.ses, 0)
+			provoke(f, p, s, &armed)
+			require.Equal(t, "/ transport error", receive(t, left))
+			f.quiet(s.ses, s)
+			receive(t, s.ses.done)
+			require.Zero(t, f.srv.Count())
+			require.Equal(t, []string{"WARN socketio: unhandled error err=" + errSessionExited.Error()}, slices.DeleteFunc(f.logged(1), func(line string) bool {
+				return strings.Contains(line, "packet dropped")
+			}))
+		})
+	}
+	onSession("log handler on the reader", func(f *fixture, p *peer, _ *Socket, _ *atomic.Bool) {
+		f.log.watch("socketio: packet dropped", runtime.Goexit)
+		p.send("31[]")
+	})
+	onSession("hook on the writer", func(_ *fixture, _ *peer, s *Socket, armed *atomic.Bool) {
+		armed.Store(true)
+		require.NoError(t, s.SendPacket(bg, event(`["x"]`)))
+	})
 }
 
 // exitInReport ends the goroutine in the report of a failure, which calls the Error method and

@@ -103,7 +103,10 @@ type session struct {
 // add one running handler with each CONNECT, event and DISCONNECT.
 const maxOutlived = 64
 
-var errEndedSockets = errors.New("socketio: the handlers of too many ended sockets still run")
+var (
+	errEndedSockets  = errors.New("socketio: the handlers of too many ended sockets still run")
+	errSessionExited = errors.New("socketio: a hook or log handler ended the goroutine of the session")
+)
 
 func newSession(srv *Server, conn engineConn) *session {
 	ses := &session{
@@ -329,6 +332,24 @@ func (ses *session) workerReturned() {
 	ses.mu.Lock()
 	defer ses.mu.Unlock()
 	ses.outlived--
+}
+
+// run runs loop, which is read or write. A log handler or a hook of Engine.IO can end the goroutine
+// with runtime.Goexit there. Nobody else reads or writes, so the session then ends.
+func (ses *session) run(loop func()) {
+	returned := false
+	defer func() {
+		if returned {
+			return
+		}
+		// A panic of the application ends the process. Nothing else is done first.
+		if cause := recover(); cause != nil {
+			panic(cause)
+		}
+		ses.fail(reasonTransportError, "", errSessionExited)
+	}()
+	loop()
+	returned = true
 }
 
 // read is the only reader of the connection. It runs until the connection ends, also while

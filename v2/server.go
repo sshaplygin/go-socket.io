@@ -157,8 +157,8 @@ func (s *Server) accept() {
 			ses.end(reasonShutdown)
 			continue
 		}
-		go ses.write()
-		go ses.read()
+		go ses.run(ses.write)
+		go ses.run(ses.read)
 	}
 }
 

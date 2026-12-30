@@ -42,6 +42,7 @@ type Server struct {
 	connChan  chan *session.Session // hands sessions to Accept; never closed
 	closed    chan struct{}         // closed by Close
 	closeOnce sync.Once
+	pending   pending // what the hooks and records of the handshakes and sessions still run for
 
 	log          *slog.Logger
 	hooks        *Hooks // of the application and LoggingHooks; every field is set
@@ -65,6 +66,7 @@ func NewServer(opts *Options) *Server {
 		sessions:       session.NewManager(opts.getSessionIDGenerator()),
 		connChan:       make(chan *session.Session, 1),
 		closed:         make(chan struct{}),
+		pending:        pending{settled: make(chan struct{})},
 		log:            opts.getLogger(),
 	}
 	s.observe(opts)
@@ -78,7 +80,10 @@ func NewServer(opts *Options) *Server {
 // also at the same time: a call that finds another one at work on the waiting session
 // does not wait for it.
 func (s *Server) Close() error {
-	s.closeOnce.Do(func() { close(s.closed) })
+	s.closeOnce.Do(func() {
+		close(s.closed)
+		s.pending.close()
+	})
 	s.dropUnaccepted() // logs, so not inside closeOnce: a handler can call Close
 	return nil
 }
@@ -131,7 +136,12 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	if sid == "" && r.Method != http.MethodOptions {
 		var started handshake
 		hs = &started
-		closed := isClosed(s.closed) // before the hook, whose Close comes to a handshake that has begun
+		// Before the hook, whose Close comes to a handshake that has begun. The request is in the
+		// count of the server from here until it returns, whatever the application does in it.
+		closed := !s.pending.enter()
+		if !closed {
+			defer s.pending.leave()
+		}
 		s.startHandshake(hs, r, reqTransport)
 		defer func() { hs.end(hs.stage, errPanicked) }() // no effect unless something panics
 
@@ -321,6 +331,9 @@ func (s *Server) newSession(hs *handshake, conn transport.Conn, reqTransport str
 	// with this sid as soon as it reads the OPEN packet.
 	s.sessions.Add(newSession)
 
+	// The request is in the count, so the session can enter it. Its opening, which the goroutine
+	// below runs to its end, or the report of its close takes it out (SessionHooks.Settled).
+	s.pending.add()
 	h := hs.Handshake
 	go func(newSession *session.Session) {
 		returned := false

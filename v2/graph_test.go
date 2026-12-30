@@ -69,6 +69,8 @@ func under(p, prefix string) bool { return p == prefix || strings.HasPrefix(p, p
 // ROADMAP wave 2D (logger.Wrap and the Socket.IO > Engine > logger.Log precedence):
 // the root may import engineio/..., parser and logger. The lower layers
 // (engineio/..., parser, logger) never import the root.
+// internal/eio is what the root uses of its Engine.IO server without exporting it (what
+// Server.Shutdown waits for): the root and engineio import it, and it imports nothing of the module.
 func forbiddenEdge(p, q string) string {
 	switch {
 	case p == "." && (under(q, "adapter") || under(q, "adaptertest") || under(q, "client") || under(q, "contrib") || under(q, "internal/fixtures")):
@@ -81,8 +83,8 @@ func forbiddenEdge(p, q string) string {
 		return fmt.Sprintf("%s imports parser; Engine.IO does not import the Socket.IO parser", p)
 	case p == "parser" && q != "engineio/frame" && q != "logger":
 		return fmt.Sprintf("parser imports %s; it may import only engineio/frame and logger", q)
-	case p == "logger":
-		return fmt.Sprintf("logger imports %s; it is a leaf", q)
+	case p == "logger" || p == "internal/eio":
+		return fmt.Sprintf("%s imports %s; it is a leaf", p, q)
 	}
 	return ""
 }
@@ -108,6 +110,8 @@ func TestForbiddenEdge(t *testing.T) {
 		{"parser", "logger"},
 		{"engineio", "logger"},
 		{"engineio", "engineio/frame"},
+		{".", "internal/eio"},
+		{"engineio", "internal/eio"},
 	}
 	for _, e := range allowed {
 		if msg := forbiddenEdge(e[0], e[1]); msg != "" {
@@ -130,6 +134,9 @@ func TestForbiddenEdge(t *testing.T) {
 		{".", "contrib/otel"},
 		{"parser", "engineio"},
 		{"logger", "engineio"},
+		{"internal/eio", "engineio"},
+		{"internal/eio", "."},
+		{"internal/eio", "logger"},
 	}
 	for _, e := range forbidden {
 		if forbiddenEdge(e[0], e[1]) == "" {

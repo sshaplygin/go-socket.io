@@ -366,6 +366,7 @@ adapter/codec ──> parser, github.com/vmihailenco/msgpack/v5 (never socketio)
 internal/fixtures/{positive,externaladapter,clientstub} ──> socketio, parser
 internal/fixtures/positive ──> engineio, engineio/{client,frame,packet,payload,session,transport}
 logger ──> standard library only
+socketio (.), engineio ──> internal/eio ──> standard library only
 ```
 
 Rules, enforced by `TestPackageGraph` (also a depth-first cycle search; the rules
@@ -389,7 +390,11 @@ packages that do not exist yet):
 - `engineio/...` never imports `parser`: the Socket.IO layer supplies payload
   redaction;
 - `parser` may import only `engineio/frame` and `logger` (today it imports neither);
-  `logger` imports nothing of this module.
+  `logger` imports nothing of this module;
+- `internal/eio` imports nothing of this module. It holds what the root uses of its Engine.IO
+  server without exporting it: the channel that tells `Server.Shutdown` that Engine.IO has no
+  handshake and no session left whose hooks or records run. `engineio` sets it and the root reads
+  it.
 
 Command: `make graph` (runs `go test -count=1 -run '^(TestPackageGraph|TestForbiddenEdge)$' .`; set
 `SOCKETIO_PRINT_GRAPH=1` and `-v` to print every edge).

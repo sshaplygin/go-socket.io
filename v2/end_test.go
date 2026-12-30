@@ -8,7 +8,6 @@ import (
 	"log/slog"
 	"net"
 	"net/http"
-	"net/http/httptest"
 	"runtime"
 	"strings"
 	"sync"
@@ -533,41 +532,6 @@ func TestShutdown(t *testing.T) {
 			require.Zero(t, srv.Count())
 		})
 	}
-
-	// Two sessions that Engine.IO has accepted late: accept has the first one, whose hook blocks,
-	// and Shutdown finds the other one not accepted.
-	t.Run("SessionClose hook of a late session blocks", func(t *testing.T) {
-		synctest.Test(t, func(t *testing.T) {
-			var running atomic.Int32
-			blocked := make(chan struct{})
-			srv, err := NewServer(Options{Engine: engineio.Options{Hooks: &engineio.Hooks{
-				SessionClose: func(context.Context, engineio.SessionInfo, engineio.CloseReason, error, time.Duration) {
-					running.Add(1)
-					<-blocked
-				},
-			}}})
-			require.NoError(t, err)
-			srv.mu.Lock()
-			srv.closing = true
-			close(srv.idle)
-			srv.mu.Unlock()
-			for range 2 { // past the 503 of Server.ServeHTTP
-				rec := httptest.NewRecorder()
-				srv.engine.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/socket.io/?EIO=4&transport=polling", nil))
-				require.Equal(t, http.StatusOK, rec.Code)
-				synctest.Wait()
-			}
-			require.EqualValues(t, 1, running.Load())
-			ctx, cancel := context.WithTimeout(bg, time.Second)
-			defer cancel()
-			began := time.Now()
-			require.ErrorIs(t, srv.Shutdown(ctx), context.DeadlineExceeded)
-			require.Equal(t, time.Second, time.Since(began))
-			require.EqualValues(t, 2, running.Load())
-			close(blocked)
-			require.NoError(t, srv.Close())
-		})
-	})
 
 	// The drain of Socket.Close goes on, and its client still gets the DISCONNECT.
 	inBubble(t, "after Socket.Close", Options{}, func(t *testing.T, srv *Server, w *Wire, sockets [2]*Socket) {

@@ -27,6 +27,7 @@ import (
 	"github.com/sshaplygin/go-socket.io/v2/engineio/payload"
 	"github.com/sshaplygin/go-socket.io/v2/engineio/transport"
 	"github.com/sshaplygin/go-socket.io/v2/engineio/transport/websocket"
+	"github.com/sshaplygin/go-socket.io/v2/internal/eio"
 	"github.com/sshaplygin/go-socket.io/v2/logger"
 	"github.com/sshaplygin/go-socket.io/v2/parser"
 )
@@ -59,8 +60,7 @@ type Server struct {
 	teardown sync.Once
 	finished chan struct{} // closed once teardown has closed the adapters
 	userCode userCode
-	logging  userCode  // the workers that only write the record of the end of a socket
-	engaged  *userCode // the handshakes and the sessions whose last Engine.IO hook has not returned
+	logging  userCode // the workers that only write the record of the end of a socket
 }
 
 // creation is a namespace being created or, once ready is closed, its outcome: nsp when
@@ -88,8 +88,6 @@ func NewServer(opts Options) (*Server, error) {
 	}
 	engine := o.Engine // a copy: the caller can use its options for another server
 	engine.Logger = o.Logger
-	engaged := &userCode{}
-	engine.Hooks = countedHooks(engine.Hooks, engaged)
 	if engine.PayloadPreviewBytes > 0 {
 		p := newPreviews(o.PreviewExclude, engine.PayloadRedactor)
 		engine.PayloadRedactor = p.redact
@@ -107,7 +105,6 @@ func NewServer(opts Options) (*Server, error) {
 		namespaces: make(map[string]*creation),
 		idle:       make(chan struct{}),
 		finished:   make(chan struct{}),
-		engaged:    engaged,
 	}
 	s.hooks = ChainHooks(o.Hooks, LoggingHooks(s.log))
 	s.ctx, s.cancel = context.WithCancel(context.Background())
@@ -412,9 +409,10 @@ func (s *Server) discard(name string, adapter Adapter, err error) error {
 // begin marks the start of shutdown and returns the open sessions; no session is added to
 // them later. It then cancels the context of the adapter factories, so that a factory that
 // sees the cancellation finds closing set when it returns, and closes the Engine.IO server,
-// which ends accept and leaves the accepted sessions open. refused is closed once that has
-// returned: it closes a session that was not accepted yet, whose hook and records can block.
-func (s *Server) begin() (open []*session, refused <-chan struct{}) {
+// which ends accept and leaves the accepted sessions open. dropped is closed once that has
+// returned: it closes a session that was not accepted yet, whose hook and records can block. Close
+// waits for it; Shutdown waits for the count of Engine.IO, in which that session is.
+func (s *Server) begin() (open []*session, dropped <-chan struct{}) {
 	s.mu.Lock()
 	if !s.closing {
 		s.closing = true
@@ -443,10 +441,16 @@ func (s *Server) begin() (open []*session, refused <-chan struct{}) {
 // the other sessions and the handlers do. It waits for the creations of namespaces in
 // progress, whose context it cancels, including the close of an adapter that was returned
 // late, for the middleware, the OnConnect calls and the event handlers whose context it
-// cancels, for every OnDisconnect call that is due, for the log handler that the close of a
-// connection calls, and for the functions of Hooks and of
+// cancels, for every OnDisconnect call that is due, and for the functions of Hooks and of
 // Engine.Hooks that report a handshake, a session, an upgrade, a CONNECT, an event or an end:
-// each start has had its end when Shutdown returns nil. docs/OBSERVABILITY.md names the hooks that
+// each start has had its end when Shutdown returns nil. For those of Engine.IO there is one rule,
+// with and without Engine.Hooks. Engine.IO counts each request that would open a session and
+// finds the server open, until the request has returned, and each session, until its SessionClose
+// hook and the record of its close have returned; Shutdown waits until that count is zero. So a
+// handshake is either refused with 503 or awaited with its session, which the server closes when
+// it opens, and Shutdown waits for a RequestChecker and a ConnInitor, which run in that request,
+// and for the log handler in the records of these hooks. One of them that panics or ends its
+// goroutine holds no later Shutdown. docs/OBSERVABILITY.md names the hooks that
 // it does not wait for, such as those of a packet. Then it closes the adapters of the registered
 // namespaces and waits for that. A client that waits for its CONNECT ack gets no answer and
 // connects again as well.
@@ -461,8 +465,9 @@ func (s *Server) begin() (open []*session, refused <-chan struct{}) {
 // repeated call either: a call with a ctx that has already ended starts to close the
 // connections and does not report that it has not waited for them and their hooks. Over polling
 // a queue is written when the client polls. Called from a
-// middleware, a callback, an event handler or one of these hooks, Shutdown waits for that
-// function, so it returns when ctx ends.
+// middleware, a callback, an event handler, one of these hooks, a RequestChecker, a ConnInitor or
+// the log handler in the record of one of these hooks, Shutdown waits for that function, so it
+// returns when ctx ends.
 //
 // A nil error means that the queues were written to the connections, not that the clients
 // have received them. Over websocket a close frame and a FIN follow the last message, and the
@@ -480,7 +485,7 @@ func (s *Server) Shutdown(ctx context.Context) error {
 	// The close of a connection calls the hooks and the log handler of the application, so it has
 	// a goroutine of its own. A ctx that has ended already leaves it no time and is no error.
 	late := ctx.Err() != nil
-	open, refused := s.begin()
+	open, _ := s.begin()
 	for _, ses := range open {
 		if ses.startDrain(reasonShutdown) { // it does not wait for the queue
 			go ses.end(reasonShutdown)
@@ -495,14 +500,13 @@ func (s *Server) Shutdown(ctx context.Context) error {
 			go ses.hangUp(reasonShutdown)
 		}
 	}
-	if ended := wait(ctx, refused); err == nil && !late {
-		err = ended
-	}
 	// Every socket has ended, so nothing of the application starts any more.
 	if ended := wait(ctx, s.userCode.returned()); err == nil {
 		err = ended
 	}
-	if ended := wait(ctx, s.engaged.returned()); err == nil && !late {
+	// Engine.IO counts the handshakes that it did not refuse and their sessions, also those that
+	// the server never accepted, until their last hook and record have returned (eio.Settled).
+	if ended := wait(ctx, eio.Settled(s.engine)); err == nil && !late {
 		err = ended
 	}
 	_ = wait(ctx, s.logging.returned()) // a record that is late is no failure
@@ -519,13 +523,19 @@ func (s *Server) Shutdown(ctx context.Context) error {
 // closes the adapters of the registered namespaces and returns after both, with the errors of
 // the Adapter.Close calls that have returned. It has no time bound, so it waits for an
 // Adapter.Close that blocks, and for a SessionClose hook or a log handler that blocks in the
-// close of a connection; the sockets of all sessions have ended before. It does not wait for the
-// connections that another call is closing, so such a hook can call it. It is idempotent.
+// close of a connection that it closes itself; the sockets of all sessions have ended before.
+// These are the connections of the sessions that the server had accepted, and of one that
+// Engine.IO had opened and the server had not accepted yet. Close does not wait for a session
+// whose upgrade is in progress, because Engine.IO reports its close on the goroutine of the
+// upgrade, after UpgradeEnd, nor for a session that opens or that the server accepts while Close
+// runs, which the server closes on another goroutine, nor for the connections that another call
+// is closing: so a hook can call Close. A Shutdown that follows waits for all of them. Close is
+// idempotent.
 func (s *Server) Close() error {
 	if s == nil || s.namespaces == nil {
 		return nil
 	}
-	open, refused := s.begin()
+	open, dropped := s.begin()
 	var closing sync.WaitGroup
 	for _, ses := range open {
 		if first, _ := ses.stop(reasonShutdown); first {
@@ -533,7 +543,7 @@ func (s *Server) Close() error {
 		}
 	}
 	closing.Wait() // not for a session that another goroutine closes, whose hook can call Close
-	<-refused
+	<-dropped
 	<-s.finish()
 	return s.adapterErrors()
 }
@@ -632,57 +642,6 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	}
 	if s.ending() {
 		_ = s.engine.Close() // begin may not have come to it yet; a closed one refuses a handshake
-		r = r.WithContext(context.WithValue(r.Context(), refusedHandshake{}, true))
 	}
 	s.engine.ServeHTTP(w, r)
-}
-
-// refusedHandshake is the key of a true value in the context of a request that the server refuses if
-// it is a handshake.
-type refusedHandshake struct{}
-
-// countedHooks returns the Engine.IO hooks h of the application with a count of what Shutdown waits
-// for: a handshake is in it from before its HandshakeStart, and stays in it as a session until
-// its SessionClose has returned. An upgrade needs no count of its own, because the hook of the
-// close follows that of its end. A handshake that a server which shuts down refuses is not in
-// it, or a crowd of clients that connect again would hold Shutdown.
-func countedHooks(h *engineio.Hooks, n *userCode) *engineio.Hooks {
-	if h == nil {
-		return nil
-	}
-	refused := func(ctx context.Context) bool { return ctx.Value(refusedHandshake{}) != nil }
-	c := *h
-	c.HandshakeStart = func(ctx context.Context, r *http.Request) context.Context {
-		late, started := refused(ctx), false
-		if !late {
-			n.enter()
-		}
-		defer func() {
-			if !started && !late { // a panic of the hook, after which there is no HandshakeEnd
-				n.leave()
-			}
-		}()
-		if h.HandshakeStart != nil {
-			ctx = h.HandshakeStart(ctx, r)
-		}
-		if started = true; late { // the hook can return a context without the value
-			ctx = context.WithValue(ctx, refusedHandshake{}, true)
-		}
-		return ctx
-	}
-	c.HandshakeEnd = func(ctx context.Context, s engineio.SessionInfo, r engineio.HandshakeResult) {
-		if r.Result != engineio.HandshakeResultOK && !refused(ctx) { // else SessionOpen follows
-			defer n.leave()
-		}
-		if h.HandshakeEnd != nil {
-			h.HandshakeEnd(ctx, s, r)
-		}
-	}
-	c.SessionClose = func(ctx context.Context, s engineio.SessionInfo, reason engineio.CloseReason, err error, d time.Duration) {
-		defer n.leave()
-		if h.SessionClose != nil {
-			h.SessionClose(ctx, s, reason, err, d)
-		}
-	}
-	return &c
 }

@@ -43,6 +43,7 @@ var noHooks = &internal.SessionHooks{
 	PacketWrite:  func(context.Context, internal.SessionInfo, internal.PacketInfo) {},
 	PingSent:     func(context.Context, internal.SessionInfo) {},
 	PongReceived: func(context.Context, internal.SessionInfo, time.Duration) {},
+	Settled:      func() {},
 	Log:          slog.New(slog.DiscardHandler),
 }
 
@@ -115,9 +116,14 @@ func (s *Session) endStep() {
 // reportClose calls the SessionClose hook, once in the life of an opened session. The caller does
 // not hold the lock.
 func (s *Session) reportClose() {
+	defer s.settle()
 	c := s.cause.Load()
 	s.hooks.SessionClose(s.LifetimeContext(), s.info(), c.reason, c.err, s.lasted)
 }
+
+// settle tells the server, once, that no SessionClose hook of the session is to come (see
+// internal.SessionHooks). Its callers defer it.
+func (s *Session) settle() { s.settled.Do(s.hooks.Settled) }
 
 // startUpgrade starts the step of an upgrade to transport to. See internal.StartUpgrade.
 func (s *Session) startUpgrade(to string) bool {

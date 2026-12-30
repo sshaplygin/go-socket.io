@@ -40,6 +40,11 @@ type SessionHooks struct {
 	PingSent     func(ctx context.Context, s SessionInfo)
 	PongReceived func(ctx context.Context, s SessionInfo, rtt time.Duration)
 
+	// Settled tells the server that the session calls SessionClose no more: the hook has returned,
+	// or the opening of the session has ended without SessionOpen, or in it. A session calls it
+	// once, in a deferred call, so also when a hook or a log handler panics or ends the goroutine.
+	Settled func()
+
 	// ReadsPackets and WritesPackets tell that the application has a hook for the packets of
 	// that direction. Without one only Log can have a use for them, at logger.LevelTrace.
 	ReadsPackets, WritesPackets bool

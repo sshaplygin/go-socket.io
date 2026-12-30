@@ -40,11 +40,13 @@ type uiSocket struct {
 }
 
 // admin connects a client to /admin.
-func (n *network) admin(t *testing.T) *ui {
+func (n *network) admin(t *testing.T) *ui { t.Helper(); return adminOver(t, n.connect(t)) }
+
+// adminOver makes the client a one of /admin.
+func adminOver(t *testing.T, a *app) *ui {
 	t.Helper()
-	u := &ui{t: t, app: n.connect(t)}
-	u.app.write(frame.String, "0/admin,")
-	return u
+	a.write(frame.String, "0/admin,")
+	return &ui{t: t, app: a}
 }
 
 // update applies what has arrived.
@@ -187,6 +189,11 @@ func (u *ui) shows(srv *socketio.Server) {
 // application returns a function that connects a websocket client to a new namespace.
 func application(t *testing.T, srv *socketio.Server, n *network, name string) func() *member {
 	t.Helper()
+	return applicationOver(t, srv, name, n.connect)
+}
+
+func applicationOver(t *testing.T, srv *socketio.Server, name string, connect func(*testing.T) *app) func() *member {
+	t.Helper()
 	nsp, err := srv.Namespace(bg, name)
 	if err != nil {
 		t.Fatal(err)
@@ -197,7 +204,7 @@ func application(t *testing.T, srv *socketio.Server, n *network, name string) fu
 	}
 	return func() *member {
 		t.Helper()
-		c := n.connect(t)
+		c := connect(t)
 		c.send("0" + name + ",")
 		return &member{nsp: name, app: c, socket: last}
 	}
@@ -411,6 +418,36 @@ func TestLargeRecord(t *testing.T) {
 	})
 }
 
+// TestFullMessage has sockets whose records fit in a message, but not all in one.
+func TestFullMessage(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		const limit = 64 << 10
+		srv, _, _ := start(t, socketio.Options{MaxEventBytes: limit}, Options{DisableAuth: true, Mode: ModeDevelopment, MaxPayloadBytes: 1000})
+		n := serve(t, srv)
+		connect := application(t, srv, n, "/")
+		var apps []*member
+		for range 5 {
+			apps = append(apps, connect())
+			socketio.SetData(apps[len(apps)-1].socket, map[string]string{"text": strings.Repeat("x", 20<<10)})
+		}
+		u := n.admin(t)
+		u.update()
+		if u.view != (adminView{State: stateTruncated, Shown: 4, Connected: 6}) || len(u.sockets) != 4 {
+			t.Errorf("view %+v, %d sockets", u.view, len(u.sockets))
+		}
+		if size := len(u.app.messages()[2]); size > limit || size < 60<<10 {
+			t.Errorf("all_sockets has %d bytes", size)
+		}
+		u.events()
+		for _, m := range apps {
+			send(t, m.socket, "note")
+		}
+		if got := u.events(); len(got) != 3 { // ui reports those of a socket that it does not show
+			t.Errorf("events %v", got)
+		}
+	})
+}
+
 // TestSynchronization ends, connects and changes sockets while the worker encodes all_sockets,
 // where RedactData runs.
 func TestSynchronization(t *testing.T) {
@@ -529,6 +566,268 @@ func TestQueueOverflow(t *testing.T) {
 	})
 }
 
+// TestSynchronizationOverflow overflows the queue while the worker encodes all_sockets, twice. A
+// server_stats is due when the worker goes on.
+func TestSynchronizationOverflow(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		encoding, goOn := make(chan struct{}), make(chan struct{})
+		lists := 0
+		srv, _, log := start(t, socketio.Options{}, Options{
+			DisableAuth: true, Mode: ModeDevelopment, QueueRecords: 10,
+			RedactData: func(_ string, data json.RawMessage) json.RawMessage {
+				if lists++; lists <= 2 {
+					encoding <- struct{}{}
+					<-goOn
+				}
+				return data
+			},
+		})
+		n := serve(t, srv)
+		web := application(t, srv, n, "/")()
+		socketio.SetData(web.socket, map[string]int{"a": 1})
+		u := n.admin(t)
+		overflow := func() {
+			t.Helper()
+			<-encoding
+			log.take()
+			for range 12 {
+				send(t, web.socket, "more")
+			}
+			time.Sleep(statsInterval)
+			goOn <- struct{}{}
+		}
+		overflow()
+		equal(t, u.events(), []string{"CONNECT", "config", "all_sockets 2", "server_stats", stateStale, "server_stats"})
+		if u.view != (adminView{stateStale, 2, 2, 11}) {
+			t.Errorf("view %+v", u.view)
+		}
+		equal(t, log.take(), []string{"WARN admin: queue overflow sid dropped=11 delay=1s"})
+		overflow()
+		equal(t, u.events(), []string{"all_sockets 2", "server_stats", stateStale, "server_stats"})
+		if u.view != (adminView{stateStale, 2, 2, 22}) {
+			t.Errorf("view %+v", u.view)
+		}
+		equal(t, log.take(), []string{"WARN admin: queue overflow sid dropped=11 delay=2s"})
+		time.Sleep(2 * time.Second)
+		u.shows(srv)
+		if u.view != (adminView{stateComplete, 2, 2, 22}) || u.lists != 3 {
+			t.Errorf("view %+v after %d lists", u.view, u.lists)
+		}
+	})
+}
+
+// TestTruncatedView has more sockets than the view, which some are left out of by the snapshot or
+// because they connect later. No packet tells anything about these, but for the numbers.
+func TestTruncatedView(t *testing.T) {
+	const limit = 3
+	// truncated has one or two admin clients and the clients of the application, the last of which are
+	// not in the views.
+	truncated := func(t *testing.T, srv *socketio.Server, a *Admin, n *network, admins []*ui, apps []*member, seen int) {
+		t.Helper()
+		connected := len(admins) + len(apps)
+		shown := func() []string {
+			var ids []string
+			for _, m := range apps[:seen] {
+				ids = append(ids, string(m.socket.ID()))
+			}
+			for _, u := range admins {
+				for id, s := range u.sockets {
+					if s.Namespace == "/admin" && !slices.Contains(ids, id) {
+						ids = append(ids, id)
+					}
+				}
+			}
+			slices.Sort(ids)
+			return ids
+		}
+		want := adminView{State: stateTruncated, Shown: limit, Connected: connected}
+		for _, u := range admins {
+			u.events()
+			if u.view != want {
+				t.Errorf("view %+v, want %+v", u.view, want)
+			}
+			if ids := slices.Sorted(maps.Keys(u.sockets)); !slices.Equal(ids, shown()) {
+				t.Errorf("the view has %v, want %v", ids, shown())
+			}
+			own := 0
+			for _, s := range u.sockets {
+				if s.Namespace == "/admin" && s.Data["adminView"] != nil {
+					own++
+				} else if s.Namespace == "/admin" && len(s.Data) != 0 {
+					t.Errorf("the data of another admin client is %s", s.Data)
+				}
+			}
+			if own != 1 {
+				t.Errorf("%d sockets have an adminView", own)
+			}
+		}
+
+		// Every kind of change, of all sockets of the application.
+		for i, m := range apps {
+			if err := m.socket.Join("red", "blue"); err != nil {
+				t.Fatal(err)
+			}
+			if err := m.socket.Leave("blue"); err != nil {
+				t.Fatal(err)
+			}
+			socketio.SetData(m.socket, map[string]int{"n": i})
+			send(t, m.socket, "note", fmt.Sprint(i))
+			m.app.send(fmt.Sprintf(`2["answer",%d]`, i))
+			n.upgrade(m.app)
+		}
+		var events []string
+		for i := range seen {
+			events = append(events, fmt.Sprintf(`event_sent ["note","%d"]`, i), fmt.Sprintf(`event_received ["answer",%d]`, i))
+		}
+		for _, u := range admins {
+			equal(t, u.events(), events)
+			for i, m := range apps[:seen] {
+				s := u.sockets[string(m.socket.ID())]
+				if s.Transport != "websocket" || string(s.Data["n"]) != fmt.Sprint(i) || !slices.Contains(s.Rooms, "red") || slices.Contains(s.Rooms, "blue") {
+					t.Errorf("the socket %d is shown as %+v", i, s)
+				}
+			}
+		}
+
+		// A number is sent with the statistics, which have the counts of the server.
+		last := apps[len(apps)-1]
+		_ = last.socket.Disconnect()
+		want.Connected--
+		for _, u := range admins {
+			equal(t, u.events(), nil)
+		}
+		time.Sleep(statsInterval)
+		for _, u := range admins {
+			equal(t, u.events(), []string{stateTruncated, "server_stats"})
+			if u.view != want {
+				t.Errorf("view %+v, want %+v", u.view, want)
+			}
+			messages := u.app.messages()
+			stats := parseStats(t, messages[len(messages)-1])
+			if !slices.Equal(stats.Namespaces, []namespace{{"/", len(apps) - 1}, {"/admin", len(admins)}}) || stats.ClientsCount != connected {
+				t.Errorf("statistics %+v", stats)
+			}
+		}
+
+		// The next all_sockets has the state too, and a place is free only then.
+		_ = apps[0].socket.Disconnect()
+		want.Connected--
+		for _, u := range admins {
+			equal(t, u.events(), []string{"-" + string(apps[0].socket.ID())})
+		}
+		for _, v := range *a.views.Load() {
+			v.overflow()
+		}
+		time.Sleep(firstWait)
+		want.Shown, want.Dropped = min(limit, want.Connected), 7
+		if want.Connected <= limit {
+			want.State = stateComplete
+		}
+		for _, u := range admins {
+			got := u.events()
+			equal(t, got[len(got)-2:], []string{fmt.Sprintf("all_sockets %d", want.Shown), "server_stats"})
+			if u.view != want {
+				t.Errorf("view %+v, want %+v", u.view, want)
+			}
+		}
+	}
+
+	t.Run("by the snapshot", func(t *testing.T) {
+		synctest.Test(t, func(t *testing.T) {
+			srv, a, log := start(t, socketio.Options{}, Options{DisableAuth: true, Mode: ModeDevelopment, MaxSockets: limit})
+			log.take()
+			n := serve(t, srv)
+			connect := applicationOver(t, srv, "/", n.poll)
+			apps := []*member{connect(), connect(), connect(), connect(), connect()}
+			u := n.admin(t)
+			equal(t, u.events(), []string{"CONNECT", "config", "all_sockets 3", "server_stats"})
+			equal(t, log.take(), []string{"INFO admin: login sid remote_addr by=none", "WARN admin: view truncated sid shown=3 connected=6"})
+			slices.SortStableFunc(apps, func(x, y *member) int { // the snapshot is in no order
+				rank := func(m *member) int {
+					if u.sockets[string(m.socket.ID())] != nil {
+						return 0
+					}
+					return 1
+				}
+				return rank(x) - rank(y)
+			})
+			truncated(t, srv, a, n, []*ui{u}, apps, 2)
+			apps[4].never(t, u)
+		})
+	})
+	t.Run("by a connection", func(t *testing.T) {
+		synctest.Test(t, func(t *testing.T) {
+			srv, a, log := start(t, socketio.Options{}, Options{DisableAuth: true, Mode: ModeDevelopment, MaxSockets: limit})
+			n := serve(t, srv)
+			connect := applicationOver(t, srv, "/", n.poll)
+			admins := []*ui{n.admin(t), nil}
+			synctest.Wait()
+			admins[1] = n.admin(t)
+			synctest.Wait()
+			apps := []*member{connect()}
+			for _, u := range admins {
+				u.events()
+			}
+			log.take()
+			apps = append(apps, connect()) // the first one that has no place
+			for _, u := range admins {
+				equal(t, u.events(), []string{stateTruncated}) // at once
+			}
+			equal(t, log.take(), slices.Repeat([]string{"WARN admin: view truncated sid shown=3 connected=4"}, 2))
+			apps = append(apps, connect())
+			time.Sleep(statsInterval)
+			truncated(t, srv, a, n, admins, apps, 1)
+			for _, u := range admins {
+				apps[2].never(t, u)
+			}
+		})
+	})
+}
+
+// never checks that no packet has the ID of m.
+func (m *member) never(t *testing.T, u *ui) {
+	t.Helper()
+	for _, text := range u.app.messages() {
+		if strings.Contains(text, string(m.socket.ID())) {
+			t.Errorf("the UI got %s", text)
+		}
+	}
+}
+
+// overflow drops the queue, as a record without room does, and seven records.
+func (v *view) overflow() {
+	v.mu.Lock()
+	defer v.mu.Unlock()
+	v.dropped += 7
+	v.overflowed = time.Now()
+	v.rest()
+	v.signal()
+}
+
+// TestDelay has the waits of overflows by the time since the last synchronization was completed.
+func TestDelay(t *testing.T) {
+	w := &worker{completed: time.Unix(1000, 0)}
+	for i, x := range []struct{ since, want time.Duration }{
+		{-time.Second, 1 * time.Second}, // the first one, during a synchronization
+		{0, 2 * time.Second},
+		{-time.Hour, 4 * time.Second},
+		{maxWait - 1, 8 * time.Second},
+		{0, 16 * time.Second},
+		{0, 32 * time.Second},
+		{0, time.Minute},
+		{0, time.Minute},
+		{maxWait - 1, time.Minute},
+		{maxWait, time.Second},
+		{0, 2 * time.Second},
+		{time.Hour, time.Second},
+		{time.Hour, time.Second},
+	} {
+		if got := w.delay(w.completed.Add(x.since)); got != x.want {
+			t.Errorf("the wait %d is %v, want %v", i, got, x.want)
+		}
+	}
+}
+
 // TestStaleStatistics has a tick of the timer while the view rests.
 func TestStaleStatistics(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
@@ -540,11 +839,7 @@ func TestStaleStatistics(t *testing.T) {
 		time.Sleep(1500 * time.Millisecond)
 		u.events()
 		for _, v := range *a.views.Load() { // as an overflow, whose cause does not matter here
-			v.mu.Lock()
-			v.dropped += 7
-			v.rest()
-			v.mu.Unlock()
-			v.signal()
+			v.overflow()
 		}
 		equal(t, u.events(), []string{stateStale})
 		web.app.close()

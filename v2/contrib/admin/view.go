@@ -68,6 +68,8 @@ type view struct {
 	records   []record
 	bytes     int // of records
 	dropped   int // records since the connection of the client
+	// overflowed is the time of the last overflow.
+	overflowed time.Time
 
 	ticked bool         // a server_stats is due
 	counts []aggregated // for it
@@ -185,6 +187,7 @@ func (v *view) push(r record) {
 	n := r.size()
 	if len(v.records) >= v.maxRecords || n > v.maxBytes-v.bytes {
 		v.dropped += len(v.records) + 1
+		v.overflowed = time.Now()
 		v.rest()
 		v.signal()
 		return
@@ -283,11 +286,20 @@ func (v *view) next() (r *record, isFollowing bool) {
 	return &first, true
 }
 
-// status returns what the UI is told about the view.
-func (v *view) status() (truncated bool, shown, dropped int) {
+// viewStatus is what the UI and the log are told about a view.
+type viewStatus struct {
+	stale, truncated bool
+	shown, dropped   int
+	overflowed       time.Time
+}
+
+func (v *view) status() viewStatus {
 	v.mu.Lock()
 	defer v.mu.Unlock()
-	return v.truncated, len(v.sockets), v.dropped
+	return viewStatus{
+		stale: v.phase == resting, truncated: v.truncated,
+		shown: len(v.sockets), dropped: v.dropped, overflowed: v.overflowed,
+	}
 }
 
 // drop counts a record that the worker has taken and cannot send.

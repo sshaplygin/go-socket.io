@@ -182,8 +182,8 @@ func TestViewExclude(t *testing.T) {
 	f.observe(joins, 6, "a2")
 	f.shows(t, "a1")
 	equal(t, f.take(t), []string{"join a1", "join a1"})
-	if truncated, shown, dropped := f.status(); !truncated || shown != 1 || dropped != 0 {
-		t.Errorf("status %v, %d, %d", truncated, shown, dropped)
+	if status := f.status(); status != (viewStatus{truncated: true, shown: 1}) {
+		t.Errorf("status %+v", status)
 	}
 }
 
@@ -207,7 +207,7 @@ func TestViewOverflow(t *testing.T) {
 			start(f)
 			for i := range 4 {
 				f.observe(joins, socketio.Watermark(i+10), "a1")
-				if _, _, dropped := f.status(); dropped != 0 && i < 3 || i == 3 && dropped != 4 {
+				if dropped := f.status().dropped; dropped != 0 && i < 3 || i == 3 && dropped != 4 {
 					t.Errorf("after %d records %d were dropped", i+1, dropped)
 				}
 			}
@@ -223,7 +223,7 @@ func TestViewOverflow(t *testing.T) {
 			f.collect()
 			f.follow(f.snapshot(20, 0, "a1"))
 			fill(t, f, 3)
-			if _, _, dropped := f.status(); dropped != 4 {
+			if dropped := f.status().dropped; dropped != 4 {
 				t.Errorf("%d dropped", dropped)
 			}
 		})
@@ -235,7 +235,7 @@ func TestViewOverflow(t *testing.T) {
 		f.follow(f.snapshot(1, 0, "a1", "a2", "a3", "a4", "a5"))
 		f.upgraded("a", "websocket")
 		fill(t, f, 0)
-		if _, _, dropped := f.status(); dropped != 4 {
+		if dropped := f.status().dropped; dropped != 4 {
 			t.Errorf("%d dropped", dropped)
 		}
 	})
@@ -252,11 +252,11 @@ func TestViewOverflow(t *testing.T) {
 		}
 		send()
 		send()
-		if _, _, dropped := f.status(); dropped != 0 || f.bytes != 2*size {
+		if dropped := f.status().dropped; dropped != 0 || f.bytes != 2*size {
 			t.Errorf("%d dropped, %d bytes", dropped, f.bytes)
 		}
 		send()
-		if _, _, dropped := f.status(); dropped != 3 || f.bytes != 0 {
+		if dropped := f.status().dropped; dropped != 3 || f.bytes != 0 {
 			t.Errorf("%d dropped, %d bytes", dropped, f.bytes)
 		}
 	})
@@ -267,6 +267,35 @@ func TestViewOverflow(t *testing.T) {
 		if got := r.size(); got != want {
 			t.Errorf("a record has %d bytes, want %d", got, want)
 		}
+	}
+}
+
+// TestEventCopies has three views, one of which does not have the socket of an event.
+func TestEventCopies(t *testing.T) {
+	cfg := Options{Namespace: "/admin", MaxSockets: 10, QueueRecords: 10, QueueBytes: 1 << 20}
+	a := &Admin{cfg: cfg, redact: redactor{maxPayload: 1000}}
+	first, second, other := newFeed(cfg), newFeed(cfg), newFeed(cfg)
+	a.views.Store(&[]*view{other.view, first.view, second.view})
+	socket, info := first.socket("a1")
+	second.byID, second.names = first.byID, first.names
+	for f, name := range map[*feed]string{first: "a1", second: "a1", other: "b1"} {
+		f.collect()
+		f.follow(f.snapshot(1, 0, name))
+	}
+	data := []byte(`["note",1]`)
+	o := socketio.Observation{Kind: sends, Info: info, Socket: socket, Packet: parser.Packet{Type: parser.Event, Data: data}}
+	a.observe(o)
+	x, _ := first.next()
+	y, _ := second.next()
+	if z, _ := other.next(); x == nil || y == nil || z != nil {
+		t.Fatalf("records %v, %v and %v", x, y, z)
+	}
+	if string(x.event.packet.Data) != string(data) || &x.event.packet.Data[0] != &y.event.packet.Data[0] || &x.event.packet.Data[0] == &data[0] {
+		t.Error("the event was not copied once for both queues")
+	}
+	o.Socket, o.Info = first.socket("c1")
+	if n := testing.AllocsPerRun(100, func() { a.observe(o) }); n != 0 {
+		t.Errorf("an event of no view takes %v allocations", n)
 	}
 }
 

@@ -1,6 +1,7 @@
 package admin
 
 import (
+	"bytes"
 	"context"
 	"io"
 	"net"
@@ -10,6 +11,7 @@ import (
 	"sync"
 	"testing"
 	"testing/synctest"
+	"time"
 
 	socketio "github.com/sshaplygin/go-socket.io/v2"
 	dialer "github.com/sshaplygin/go-socket.io/v2/engineio/client"
@@ -71,8 +73,9 @@ type app struct {
 		Close() error
 	}
 
-	mu  sync.Mutex
-	got []string
+	mu   sync.Mutex
+	got  []string
+	deaf bool // it drops what it receives
 }
 
 func (n *network) connect(t *testing.T) *app { t.Helper(); return n.connectWith(t, "", nil) }
@@ -84,7 +87,32 @@ func (n *network) connectWith(t *testing.T, query string, header http.Header) *a
 }
 
 // poll connects a polling client, which upgrade can move to a websocket connection.
-func (n *network) poll(t *testing.T) *app {
+func (n *network) poll(t *testing.T) *app { t.Helper(); return n.pollFrom(t, 0) }
+
+// distant is the way to a server whose answer takes the given time.
+type distant struct {
+	http.RoundTripper
+	roundTrip time.Duration
+}
+
+func (d distant) RoundTrip(r *http.Request) (*http.Response, error) {
+	time.Sleep(d.roundTrip / 2)
+	resp, err := d.RoundTripper.RoundTrip(r)
+	if err != nil {
+		return nil, err
+	}
+	body, err := io.ReadAll(resp.Body) // the handler has ended, also when it answers in parts
+	_ = resp.Body.Close()
+	if err != nil {
+		return nil, err
+	}
+	resp.Body = io.NopCloser(bytes.NewReader(body))
+	time.Sleep(d.roundTrip / 2)
+	return resp, nil
+}
+
+// pollFrom connects a polling client over a network with the given round trip.
+func (n *network) pollFrom(t *testing.T, roundTrip time.Duration) *app {
 	t.Helper()
 	pool := &http.Transport{DialContext: func(context.Context, string, string) (net.Conn, error) {
 		near, far := net.Pipe()
@@ -92,7 +120,7 @@ func (n *network) poll(t *testing.T) *app {
 		return near, nil
 	}}
 	t.Cleanup(pool.CloseIdleConnections)
-	return dial(t, &polling.Transport{Client: &http.Client{Transport: pool}}, "", nil)
+	return dial(t, &polling.Transport{Client: &http.Client{Transport: distant{pool, roundTrip}}}, "", nil)
 }
 
 func dial(t *testing.T, over transport.Transport, query string, header http.Header) *app {
@@ -120,7 +148,9 @@ func (a *app) read() {
 			text, _ := io.ReadAll(r)
 			_ = r.Close()
 			a.mu.Lock()
-			a.got = append(a.got, string(text))
+			if !a.deaf {
+				a.got = append(a.got, string(text))
+			}
 			a.mu.Unlock()
 		}
 	}()

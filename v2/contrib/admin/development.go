@@ -115,8 +115,13 @@ func (v adminView) data() json.RawMessage {
 	return b
 }
 
-// firstWait is the time from an overflow to the next synchronization.
-const firstWait = time.Second
+// The time from an overflow to the next synchronization: firstWait, doubled by each further overflow
+// up to maxWait. An overflow that comes maxWait or more after a synchronization was completed is a
+// first one again.
+const (
+	firstWait = time.Second
+	maxWait   = time.Minute
+)
 
 // worker sends one development client everything after config. Only its goroutine uses the fields.
 type worker struct {
@@ -127,6 +132,10 @@ type worker struct {
 
 	sent   adminView // what the UI has got last
 	warned bool      // that the view is truncated
+
+	waited    time.Duration // after the last overflow, 0 before the first
+	completed time.Time     // the last synchronization
+	dropped   int           // the records that the log has
 
 	groups, bytes int // sent since the last Flush
 }
@@ -172,14 +181,18 @@ func (w *worker) synchronize() error {
 		return err
 	}
 	w.warn()
-	return w.sendStats([]aggregated{})
+	if err := w.sendStats([]aggregated{}); err != nil {
+		return err
+	}
+	w.completed = time.Now()
+	return nil
 }
 
 // allSockets returns the argument of all_sockets, which has the own socket, and the sockets of
 // snap that do not fit in it. It encodes one socket at a time.
 func (w *worker) allSockets(snap socketio.Snapshot) (list json.RawMessage, excluded map[*socketio.Socket]bool) {
 	state := adminView{State: stateComplete, Connected: connectedSockets(snap.Namespaces)}
-	_, _, state.Dropped = w.view.status()
+	state.Dropped = w.view.status().dropped
 
 	// The place of the own socket is kept for the longest numbers, which come last.
 	own := w.a.socketRecord(snap.Sockets[0].Info, snap.Sockets[0].Socket, snap.Sockets[0].Rooms, w.a.transport(snap.Sockets[0].Info.SID))
@@ -237,8 +250,8 @@ func (w *worker) follow() error {
 		if !following {
 			return nil
 		}
-		if truncated, _, _ := w.view.status(); truncated && w.sent.State != stateTruncated {
-			if err := w.sendState(stateTruncated); err != nil {
+		if w.view.status().truncated && w.sent.State != stateTruncated {
+			if err := w.sendState(); err != nil {
 				return err
 			}
 			w.warn()
@@ -259,13 +272,15 @@ func (w *worker) follow() error {
 
 // wait marks the view as stale and returns when it is time for the next synchronization.
 func (w *worker) wait() error {
-	dropped := w.sent.Dropped
-	if err := w.sendState(stateStale); err != nil {
+	if err := w.sendState(); err != nil {
 		return err
 	}
+	status := w.view.status()
+	delay := w.delay(status.overflowed)
 	w.a.namespace().Logger().WarnContext(w.ctx, "admin: queue overflow",
-		"sid", w.ctx.Value(sidKey{}), "dropped", w.sent.Dropped-dropped, "delay", firstWait)
-	timer := time.NewTimer(firstWait)
+		"sid", w.ctx.Value(sidKey{}), "dropped", status.dropped-w.dropped, "delay", delay)
+	w.dropped = status.dropped
+	timer := time.NewTimer(delay)
 	defer timer.Stop()
 	for {
 		select {
@@ -279,6 +294,17 @@ func (w *worker) wait() error {
 			return socketio.ErrSocketClosed
 		}
 	}
+}
+
+// delay returns the time to wait after an overflow at the given time. That is before w.completed for
+// an overflow during the synchronization.
+func (w *worker) delay(overflowed time.Time) time.Duration {
+	if w.waited == 0 || overflowed.Sub(w.completed) >= maxWait {
+		w.waited = firstWait
+	} else {
+		w.waited = min(2*w.waited, maxWait)
+	}
+	return w.waited
 }
 
 // warn writes the record of a truncated view, once.
@@ -298,7 +324,7 @@ func (w *worker) tick() error {
 	if !due {
 		return nil
 	}
-	if err := w.sendState(w.sent.State); err != nil {
+	if err := w.sendState(); err != nil {
 		return err
 	}
 	return w.sendStats(counts)
@@ -313,11 +339,18 @@ func (w *worker) sendStats(counts []aggregated) error {
 }
 
 // sendState sends adminView when something of it has changed. A stale view keeps the number of
-// sockets that the UI still shows.
-func (w *worker) sendState(state string) error {
-	now := adminView{State: state, Connected: connectedSockets(w.a.server().Namespaces())}
-	if _, now.Shown, now.Dropped = w.view.status(); state == stateStale {
-		now.Shown = w.sent.Shown
+// sockets that the UI still shows. The caller is not in a synchronization.
+func (w *worker) sendState() error {
+	status := w.view.status()
+	now := adminView{
+		State: stateComplete, Shown: status.shown, Dropped: status.dropped,
+		Connected: connectedSockets(w.a.server().Namespaces()),
+	}
+	switch {
+	case status.stale:
+		now.State, now.Shown = stateStale, w.sent.Shown
+	case status.truncated:
+		now.State = stateTruncated
 	}
 	if now == w.sent {
 		return nil

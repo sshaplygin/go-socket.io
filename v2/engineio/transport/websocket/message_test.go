@@ -639,7 +639,14 @@ func TestCloseTellsThePeer(t *testing.T) {
 	t.Run("stalled write", func(t *testing.T) {
 		c, p, rec := start(t)
 		written := make(chan error, 1)
-		go func() { written <- c.writeMessage(ws.OpBinary, make([]byte, 64<<20)) }()
+		go func() {
+			// Windows takes a write of any size at once while its send buffer has room.
+			var err error
+			for err == nil {
+				err = c.writeMessage(ws.OpBinary, make([]byte, 1<<20))
+			}
+			written <- err
+		}()
 		if _, err := io.ReadFull(p, make([]byte, 1)); err != nil { // the write has begun
 			t.Fatal(err)
 		}
@@ -649,9 +656,8 @@ func TestCloseTellsThePeer(t *testing.T) {
 		if err := <-written; !errors.Is(err, net.ErrClosed) {
 			t.Errorf("writeMessage = %v; want net.ErrClosed", err)
 		}
-		n, err := io.Copy(io.Discard, p)
-		if err != nil || n >= 64<<20 {
-			t.Errorf("the peer read %d bytes, %v; want a part of the message and EOF", n, err)
+		if _, err := io.Copy(io.Discard, p); err != nil {
+			t.Errorf("the peer read %v; want EOF", err)
 		}
 		socketClosed(t, rec)
 	})

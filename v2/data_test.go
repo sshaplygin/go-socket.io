@@ -147,9 +147,12 @@ func TestData(t *testing.T) {
 			require.NoError(t, err)
 			require.Equal(t, 1, count)
 		}
-		SetData(s, encodes(func() (any, error) { return nil, errors.New("no JSON") }))
+		none := encodes(func() (any, error) { return nil, errors.New("no JSON") })
+		_, err := json.Marshal(none) // Go versions differ in the text
+		require.ErrorContains(t, err, "no JSON")
+		SetData(s, none)
 		fails()
-		const failed = "WARN socketio: unhandled error nsp=/ err=json: error calling MarshalJSON for type socketio.encodes: no JSON"
+		failed := "WARN socketio: unhandled error nsp=/ err=" + err.Error()
 		require.Equal(t, []string{failed}, f.log.all())
 		SetData(s, make(chan int))
 		require.Len(t, f.log.all(), 1, "SetData encodes nothing")

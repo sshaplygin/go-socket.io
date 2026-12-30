@@ -161,3 +161,70 @@ func BenchmarkIdleSocket(b *testing.B) {
 		})
 	}
 }
+
+// BenchmarkHandlerQueue fills the handler queue of a socket whose handler blocks. B/op is not
+// what was allocated but what the full queue holds, to compare with the bytes that count
+// towards Options.HandlerQueueBytes (8 MiB).
+func BenchmarkHandlerQueue(b *testing.B) {
+	const events = 1024 // the default of Options.HandlerQueueEvents
+	small := []string{`2["x",1]`}
+	attached := []string{`564-["x"]`}
+	for range 64 { // the default of Options.MaxAttachments
+		attached = append(attached, "a")
+	}
+	for _, bc := range []struct {
+		name    string
+		message []string // the envelope and its attachments
+	}{
+		{"small", small},
+		{"bytes", []string{`2["x","` + strings.Repeat("a", 8<<20/events-8) + `"]`}},
+		{"attachments", attached},
+	} {
+		b.Run(bc.name, func(b *testing.B) {
+			srv, n := quietServer(b, Options{})
+			started, blocked := make(chan struct{}), make(chan struct{})
+			require.NoError(b, n.OnRaw(func(ctx context.Context, _ *Socket, _ RawEvent) error {
+				select {
+				case started <- struct{}{}:
+				case <-ctx.Done():
+				}
+				<-ctx.Done()
+				blocked <- struct{}{}
+				return nil
+			}))
+			var held int64
+			counted := 0
+			for range b.N {
+				b.StopTimer()
+				s := quietSockets(b, srv, 1)[0]
+				assembler, err := parser.NewAssembler(srv.limits)
+				require.NoError(b, err)
+				send := func() {
+					p, ok, err := assembler.Text([]byte(bc.message[0]))
+					for _, a := range bc.message[1:] {
+						p, ok, err = assembler.Binary([]byte(a))
+					}
+					require.NoError(b, err)
+					require.True(b, ok)
+					s.receive(p)
+				}
+				send()
+				<-started
+				before := heapInUse()
+				b.StartTimer()
+				for range events {
+					send()
+				}
+				b.StopTimer()
+				held += heapInUse() - before
+				require.Len(b, s.queue, events)
+				counted = s.queued
+				s.ses.end(reasonTransportClose)
+				<-blocked
+				b.StartTimer()
+			}
+			b.ReportMetric(float64(held)/float64(b.N), "B/op")
+			b.Logf("%d bytes count", counted)
+		})
+	}
+}

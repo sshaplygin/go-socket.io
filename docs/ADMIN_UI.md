@@ -6,15 +6,13 @@ supported features, authentication, redaction, buffering, synchronization and th
 declarations of roadmap stage 5L-B. It covers one server with the memory adapter; the
 cluster contract is added by stage 5C ([ROADMAP.md](ROADMAP.md), Stage 5).
 
-**Status:** in development by the stages B1 to B5 of [ROADMAP.md](ROADMAP.md). The module
-[contrib/admin](#module-contribadmin) has `Instrument`, `Start`, `Close`, the admission, the
-[authentication](#authentication) with its sessions and records, both [modes](#modes), the
-[commands](#ui-to-server), the [redaction](#redaction) and the bounds of
-[Buffering and overflow](#buffering-and-overflow). The [root package](#root-package-additions) has
-all its declarations: the observation and the snapshot of a server in `v2/observer.go` (stage B1),
-the commands in `v2/commands.go` (B2) and `MemoryAdapter` (B3). Stage B5 adds the example, the tests
-with the pinned UI in a browser and the benchmarks of the module, which is compared only with the
-[recorded packets](#comparison-with-the-fixtures) of the reference until then.
+**Status:** implemented by the stages B1 to B5 of [ROADMAP.md](ROADMAP.md), without a release. The
+[root package](#root-package-additions) has the observation, the snapshot and the commands, the module
+[contrib/admin](#module-contribadmin) the rest; its [README](../v2/contrib/admin/README.md) has the
+installation and the options. The module is compared with the
+[recorded packets](#comparison-with-the-fixtures) of the reference and tested with the pinned UI in a
+browser ([Verification](#verification)). [_examples/admin](../v2/_examples/admin/README.md) is a server with
+the UI beside it.
 
 ## Pinned upstream
 
@@ -181,7 +179,7 @@ count a restarted server twice until the page is reloaded.
 - The default is the host name. It survives a restart, so the restarted server keeps its
   entry. The UI merges each `server_stats` into that entry, and the array `namespaces` by
   index: a namespace that the restarted server no longer has stays in the dashboard until the
-  page is reloaded.
+  page is reloaded, or, when it was not the last one by name, one after it counts twice until then.
 - Servers that would share it need an explicit `ServerID` each: two processes on one host,
   containers with the same host name, several `Server` values in one process. Within one
   process a second `Instrument` with the default ID returns an error until `Admin.Close` of
@@ -702,7 +700,12 @@ and WebSocket-only are advanced options. The UI requests with credentials, polli
   origin of the application needs no additional origin.
 - With `DisableCORS` the proxy or middleware that adds the CORS headers has to send both.
 - The hosted UI is an HTTPS page, so the browser requires HTTPS of the server, except on
-  `localhost`.
+  `localhost`. Chrome asks for a permission before a page on the internet reaches `localhost` or a
+  private address; without it the UI shows `xhr poll error`.
+- The page of the UI loads its font from `fonts.googleapis.com` and its icons from
+  `cdn.jsdelivr.net`. Where the browser reaches neither, a self-hosted UI works too, but its buttons
+  have no icons.
+- *Parser* in the advanced options stays at the built-in one: the server has no MessagePack parser.
 - The UI starts to reconnect by itself only after its first successful connection; before that
   a failure leaves the login dialog open.
 
@@ -1068,4 +1071,5 @@ Stage 5L-B adds these tests to those of its table in [ROADMAP.md](ROADMAP.md); a
 | limits | B4 | `TestCommandTimeout`: a command over more sockets than it can handle in `CommandTimeout` stops, what was applied is reported and one WARN record is written. `TestOmittedArguments`: arguments above `MaxPayloadBytes` arrive as `[name, "[omitted: N bytes]"]`. `TestLargeRecord`: a socket record above half of `MaxEventBytes` is sent without `headers`, `query`, `url` and `data`, and one that is still too large is left out |
 | clients | B4 | `TestDevelopmentClients`: the client above `MaxDevelopmentClients` is refused with `too many admin clients`; the place of a lost connection is free once its session has ended. `TestStalledClient`: a client that stops reading during a write ends with `transport error` after `WriteTimeout`, one that only stops polling with `ping timeout`; no application socket waits for either |
 | fixtures | B3, B4 | `TestFixtures`, [Comparison with the fixtures](#comparison-with-the-fixtures). B3: every step of `authentication` and `production-read-only`, without the `namespaces` of `server_stats`. B4: every step of all six scenarios, `namespaces` included. Without a fixture: in B3 every rejected option that does not concern development mode; in B4 the others, commands with wrong arguments and `AllowCommands` with an adapter without `SocketCommander` |
-| browser | B5 | the pinned UI: the admin is the only client, then an application client connects and both namespaces can be selected; a truncated and a stale view, whose mark changes on the open page of the own socket; a second `all_sockets` on one connection, after which the lists are right; a restart with the default server ID and the same namespaces, after which the totals are those of one server; a refused client; page load before and after a restart |
+| browser | B5 | `make admin-browser`: the pinned UI in a headless Chrome, on an origin of its own. `TestLive`, `TestProduction`, `TestRestart` and `TestConvergence` each run with polling, with websocket and with the upgrade. The admin is the only client, then an application client connects and both namespaces can be selected; a truncated and a stale view, whose mark changes on the open page of the own socket; a second `all_sockets` on one connection, after which the lists are right; a restart with the default server ID and the same namespaces, after which the totals are those of one server; a refused client; page load before and after a restart |
+| cost | B5 | `BenchmarkAdmin`: the same server workload without the module, with it and no admin client, and with an admin client in each mode. [CHANGELOG](../v2/CHANGELOG.md) has the numbers |

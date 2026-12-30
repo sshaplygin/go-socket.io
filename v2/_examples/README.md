@@ -1,7 +1,11 @@
 # Examples
 
-[observability](observability/README.md) uses the v2 API: a chat with OpenTelemetry traces,
-metrics and trace IDs in the log records. `make examples` in `v2/` builds, lints and tests it.
+Two examples use the v2 API; `make examples` in `v2/` builds, lints and tests them:
+
+- [admin](admin/README.md): a server with the official Socket.IO Admin UI beside it;
+- [observability](observability/README.md): a chat with OpenTelemetry traces, metrics and trace IDs
+  in the log records.
+
 The rest of this file is about the other examples.
 
 **Status in the v2 module.** The other examples are written against the v1 server, which

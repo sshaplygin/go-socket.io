@@ -128,6 +128,73 @@ func BenchmarkBroadcast(b *testing.B) {
 	}
 }
 
+// BenchmarkEventDispatch handles one event of 64 characters that asks for an acknowledgement:
+// it decodes the message, queues the event, calls the typed handler and queues the encoded
+// answer. All of it runs on one goroutine, so that two versions can be compared to a few
+// percent. The transport and the start of the goroutine that a socket has for its events are
+// not in it.
+func BenchmarkEventDispatch(b *testing.B) {
+	b.Run("no-hooks", func(b *testing.B) {
+		srv, n := quietServer(b, Options{})
+		handled := 0
+		require.NoError(b, NewAckEvent[string, string]("echo").Handle(n, func(_ context.Context, _ *Socket, v string) (string, error) {
+			handled++
+			return v, nil
+		}))
+		s := quietSockets(b, srv, 1)[0]
+		assembler, err := parser.NewAssembler(srv.limits)
+		require.NoError(b, err)
+		text := strings.Repeat("m", 64)
+		message, answer := []byte(`21["echo","`+text+`"]`), `31[null,"`+text+`"]`
+		b.ReportAllocs()
+		for b.Loop() {
+			p, _, err := assembler.Text(message)
+			if err != nil {
+				b.Fatal(err)
+			}
+			s.mu.Lock()
+			s.working = true // wake would start a goroutine
+			s.mu.Unlock()
+			srv.userCode.enter()
+			s.receive(p)
+			s.work(nil)
+			if queued := s.ses.out.groups; len(queued) != 1 || string(queued[0].text) != answer {
+				b.Fatalf("queued: %d messages", len(queued))
+			}
+			s.empty()
+		}
+		if handled < b.N {
+			b.Fatalf("%d of %d events were handled", handled, b.N)
+		}
+	})
+}
+
+// BenchmarkPollingDrain emits count messages of 32 characters while a client does not poll, and
+// then polls until the client has them all. It logs how many polls that takes.
+func BenchmarkPollingDrain(b *testing.B) {
+	for _, count := range []int{1, 50} {
+		b.Run(fmt.Sprintf("messages=%d", count), func(b *testing.B) {
+			f := start(b, Options{})
+			f.namespace("/")
+			p, s := f.connectPoller()
+			text := strings.Repeat("m", 32)
+			polls := 0
+			b.ReportAllocs()
+			for b.Loop() {
+				for range count {
+					if err := news.Emit(bg, s, text); err != nil {
+						b.Fatal(err)
+					}
+				}
+				for got := 0; got < count; polls++ {
+					got += len(p.poll())
+				}
+			}
+			b.Logf("%.1f polls for each round", float64(polls)/float64(b.N)) // the report of CI knows no such unit
+		})
+	}
+}
+
 // BenchmarkIdleSocket connects a socket on a session of its own, whose client sends events.
 // B/op is not what was allocated but what the session and the socket hold once the events were
 // handled, without the Engine.IO session.

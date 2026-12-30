@@ -495,6 +495,10 @@ func (s *Socket) open() {
 		if s.ses.answer(s, append([]group{ack}, s.held...)) {
 			s.acked = true
 			s.held = nil
+			for _, written := range s.flushes {
+				s.ses.out.flush(written)
+			}
+			s.flushes = nil
 			if s.leaving != stay {
 				crowded = s.finish(reasonServerDisconnect, s.farewell())
 			}

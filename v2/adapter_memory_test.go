@@ -319,6 +319,169 @@ func TestMemoryAdapterQueriesIgnoreContext(t *testing.T) {
 	}
 }
 
+// fakeCommander is a fakeLocal that takes commands. Like the server it changes the membership
+// of the adapter itself.
+type fakeCommander struct {
+	*fakeLocal
+	a      *memoryAdapter
+	before func(SocketID) // called first
+	closed map[SocketID]bool
+}
+
+func newFakeCommander(ids ...SocketID) *fakeCommander {
+	f := &fakeCommander{fakeLocal: newFakeLocal(ids...), closed: map[SocketID]bool{}}
+	f.a = newMemoryAdapter(f)
+	for _, id := range ids {
+		f.a.AddAll(id, []Room{id})
+	}
+	return f
+}
+
+func (f *fakeCommander) apply(sid SocketID, change func()) error {
+	if f.before != nil {
+		f.before(sid)
+	}
+	f.attempts = append(f.attempts, sid)
+	if err := f.fail[sid]; err != nil {
+		return err
+	}
+	if _, ok := f.live[sid]; !ok {
+		return ErrSocketClosed
+	}
+	change()
+	return nil
+}
+
+func (f *fakeCommander) Join(sid SocketID, rooms []Room) error {
+	return f.apply(sid, func() { f.a.AddAll(sid, rooms) })
+}
+
+func (f *fakeCommander) Leave(sid SocketID, rooms []Room) error {
+	return f.apply(sid, func() {
+		for _, r := range rooms {
+			f.a.Del(sid, r)
+		}
+	})
+}
+
+func (f *fakeCommander) Disconnect(sid SocketID, closeSession bool) error {
+	return f.apply(sid, func() { f.a.DelAll(sid); f.closed[sid] = closeSession })
+}
+
+// in returns the sorted members of room.
+func (f *fakeCommander) in(room Room) []SocketID {
+	return slices.Sorted(maps.Keys(f.a.rooms[room]))
+}
+
+// memoryCommands are the three commands of an adapter with fixed arguments.
+var memoryCommands = map[string]func(context.Context, *memoryAdapter, BroadcastOptions) (CommandResult, error){
+	"SocketsJoin": func(ctx context.Context, a *memoryAdapter, o BroadcastOptions) (CommandResult, error) {
+		return a.SocketsJoin(ctx, o, []Room{"new"})
+	},
+	"SocketsLeave": func(ctx context.Context, a *memoryAdapter, o BroadcastOptions) (CommandResult, error) {
+		return a.SocketsLeave(ctx, o, []Room{"new"})
+	},
+	"DisconnectSockets": func(ctx context.Context, a *memoryAdapter, o BroadcastOptions) (CommandResult, error) {
+		return a.DisconnectSockets(ctx, o, false)
+	},
+}
+
+func TestMemoryAdapterCommands(t *testing.T) {
+	ctx := context.Background()
+	check := func(t *testing.T, got CommandResult, err error, want int) {
+		t.Helper()
+		if err != nil || got != (CommandResult{LocalSockets: want}) {
+			t.Fatalf("result %+v, %v; want %d sockets, not published", got, err, want)
+		}
+	}
+	members := func(t *testing.T, f *fakeCommander, room Room, want ...SocketID) {
+		t.Helper()
+		if got := f.in(room); !slices.Equal(got, want) {
+			t.Errorf("%s has %v, want %v", room, got, want)
+		}
+	}
+	t.Run("selection", func(t *testing.T) {
+		f := newFakeCommander("a", "b", "c", "d")
+		// Two sockets by their rooms, one of them twice.
+		got, err := f.a.SocketsJoin(ctx, BroadcastOptions{Rooms: []Room{"a", "b", "a"}}, []Room{"red", "blue"})
+		check(t, got, err, 2)
+		members(t, f, "red", "a", "b")
+		members(t, f, "blue", "a", "b")
+		// Everybody but the members of a room; the rooms of the command do not select.
+		got, err = f.a.SocketsJoin(ctx, BroadcastOptions{Except: []Room{"red"}}, []Room{"green"})
+		check(t, got, err, 2)
+		members(t, f, "green", "c", "d")
+		// The union of overlapping rooms without an exclusion. A socket that is in the room
+		// already, or not in it, counts.
+		got, err = f.a.SocketsJoin(ctx, BroadcastOptions{Rooms: []Room{"red", "blue", "green"}, Except: []Room{"d", "none"}}, []Room{"red"})
+		check(t, got, err, 3)
+		members(t, f, "red", "a", "b", "c")
+		got, err = f.a.SocketsLeave(ctx, BroadcastOptions{Flags: BroadcastFlags{Local: true}}, []Room{"red", "none"})
+		check(t, got, err, 4)
+		members(t, f, "red")
+		got, err = f.a.SocketsLeave(ctx, BroadcastOptions{Rooms: []Room{"none"}}, []Room{"blue"})
+		check(t, got, err, 0)
+		members(t, f, "blue", "a", "b")
+		got, err = f.a.DisconnectSockets(ctx, BroadcastOptions{Rooms: []Room{"blue"}, Except: []Room{"a"}}, true)
+		check(t, got, err, 1)
+		got, err = f.a.DisconnectSockets(ctx, BroadcastOptions{}, false)
+		check(t, got, err, 3)
+		if want := map[SocketID]bool{"a": false, "b": true, "c": false, "d": false}; !maps.Equal(f.closed, want) || len(f.a.sids) != 0 {
+			t.Errorf("ended %v, want %v; left %v", f.closed, want, f.a.sids)
+		}
+	})
+	for name, command := range memoryCommands {
+		t.Run(name, func(t *testing.T) {
+			// The selection is taken once: a socket that ends before its turn is not counted.
+			f := newFakeCommander("a", "b", "c")
+			f.before = func(sid SocketID) {
+				if len(f.attempts) == 0 {
+					for _, other := range []SocketID{"a", "b", "c"} {
+						if other != sid {
+							delete(f.live, other)
+						}
+					}
+				}
+			}
+			got, err := command(ctx, f.a, BroadcastOptions{})
+			check(t, got, err, 1)
+			if tried := sorted(f.attempts); !slices.Equal(tried, []SocketID{"a", "b", "c"}) {
+				t.Errorf("tried %v, want each once", tried)
+			}
+
+			// Another failure is reported, and the others are still tried.
+			f = newFakeCommander("a", "b", "c")
+			fail := errors.New("no such command")
+			f.fail["b"] = fail
+			got, err = command(ctx, f.a, BroadcastOptions{})
+			if got != (CommandResult{LocalSockets: 2}) || !errors.Is(err, fail) || !strings.Contains(err.Error(), name+": 1 of 3 ") {
+				t.Errorf("result %+v, %v; want 2 sockets and the failure", got, err)
+			}
+
+			// ctx ends during the first call, which counts.
+			f = newFakeCommander("a", "b", "c")
+			short, cancel := context.WithCancel(ctx)
+			f.before = func(SocketID) { cancel() }
+			got, err = command(short, f.a, BroadcastOptions{})
+			if got != (CommandResult{LocalSockets: 1}) || !errors.Is(err, context.Canceled) || len(f.attempts) != 1 {
+				t.Errorf("result %+v, %v after %d attempts; want 1 socket and context.Canceled", got, err, len(f.attempts))
+			}
+			got, err = command(short, f.a, BroadcastOptions{})
+			if got != (CommandResult{}) || !errors.Is(err, context.Canceled) || len(f.attempts) != 1 {
+				t.Errorf("done context: result %+v, %v after %d attempts; want nothing tried", got, err, len(f.attempts))
+			}
+
+			// Without LocalCommander nothing is done, also not to the membership.
+			plain := newMemoryAdapter(newFakeLocal("a"))
+			plain.AddAll("a", []Room{"a", "new"})
+			got, err = command(ctx, plain, BroadcastOptions{})
+			if got != (CommandResult{}) || !errors.Is(err, errors.ErrUnsupported) || len(plain.SocketRooms("a")) != 2 {
+				t.Errorf("result %+v, %v; want errors.ErrUnsupported", got, err)
+			}
+		})
+	}
+}
+
 func TestMemoryAdapterOwnedCopies(t *testing.T) {
 	local := newFakeLocal("a")
 	a := newMemoryAdapter(local)
@@ -431,6 +594,21 @@ func TestMemoryAdapterConcurrent(t *testing.T) {
 	}
 }
 
+// The commands of the doubles below only take the lock or watch the call.
+func (l socketLocks) Join(sid SocketID, _ []Room) error {
+	return l.Deliver(context.Background(), sid, testPacket)
+}
+func (l socketLocks) Leave(sid SocketID, _ []Room) error {
+	return l.Deliver(context.Background(), sid, testPacket)
+}
+func (l socketLocks) Disconnect(sid SocketID, _ bool) error {
+	return l.Deliver(context.Background(), sid, testPacket)
+}
+
+func (l *membershipLocal) Join(SocketID, []Room) error     { l.use(); return nil }
+func (l *membershipLocal) Leave(SocketID, []Room) error    { l.use(); return nil }
+func (l *membershipLocal) Disconnect(SocketID, bool) error { l.use(); return nil }
+
 // socketLocks is a LocalSockets that takes the lock of the socket, as the server does.
 type socketLocks map[SocketID]*sync.Mutex
 
@@ -481,8 +659,8 @@ func (l *membershipLocal) Snapshot(sid SocketID) (RemoteSocket, bool) {
 	return RemoteSocket{ID: sid}, true
 }
 
-// TestMemoryAdapterLockOrder requires that Broadcast, Sockets and FetchSockets hold no lock
-// of the adapter while they call LocalSockets. The first three subtests change the
+// TestMemoryAdapterLockOrder requires that Broadcast, Sockets, FetchSockets and the commands
+// hold no lock of the adapter while they call LocalSockets. The first subtests change the
 // membership from inside each call, so they do not depend on the schedule. The last one runs
 // everything together with a lock per socket, as the server does: under -race it checks the
 // data, and it reports a deadlock only when the schedule leads to one. Both parts also run
@@ -499,6 +677,12 @@ func TestMemoryAdapterLockOrder(t *testing.T) {
 		}},
 		{"Sockets", func(a *memoryAdapter) error { _, err := a.Sockets(ctx, []Room{"red"}); return err }},
 		{"FetchSockets", func(a *memoryAdapter) error { _, err := a.FetchSockets(ctx, BroadcastOptions{}); return err }},
+	}
+	for name, command := range memoryCommands {
+		calls = append(calls, struct {
+			name string
+			do   func(a *memoryAdapter) error
+		}{name, func(a *memoryAdapter) error { _, err := command(ctx, a, BroadcastOptions{}); return err }})
 	}
 	for _, closed := range []bool{false, true} {
 		for _, c := range calls {

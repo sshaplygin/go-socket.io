@@ -433,10 +433,10 @@ func (ses *session) write() {
 // writeQueued writes queued groups and returns their budget. On polling it writes the
 // groups that are queued when the client polls, up to pollingBody, in the response to that
 // poll. On websocket it writes one group.
-func (ses *session) writeQueued() error {
+func (ses *session) writeQueued() (err error) {
 	var groups []group
-	defer func() { ses.out.done(groups) }()
-	_, err := ses.conn.WriteBatch(func() []payload.Packet {
+	defer func() { ses.out.done(groups, err == nil) }()
+	_, err = ses.conn.WriteBatch(func() []payload.Packet {
 		groups = ses.out.take(pollingBody)
 		return messages(groups)
 	})

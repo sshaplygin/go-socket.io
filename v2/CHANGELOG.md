@@ -640,6 +640,9 @@ are recorded in Git commits and PRs; see the [contribution policy](../CONTRIBUTI
 
 ### Fixed
 
+- The `NOOP`s that answer the polls of a connection which an upgrade has paused, or whose request has
+  reached its deadline, no longer pile up behind a slow `PacketWrite`: such a poll ends when the hook
+  has had its `NOOP`.
 - A client that sent `UPGRADE` while the body of a POST was not complete held the upgrade, its
   websocket connection and `SessionClose` until the read deadline of the body, without a bound behind a
   `ResponseWriter` that has none, also when the session was closed meanwhile. The upgrade does not wait

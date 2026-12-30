@@ -300,6 +300,17 @@ func (p *Payload) FlushOutContext(ctx context.Context, w io.Writer) error {
 
 // flushOut is FlushOutContext, or internal.FlushOpen when opens is true.
 func (p *Payload) flushOut(ctx context.Context, w io.Writer, opens bool) error {
+	noop := false
+	defer func() {
+		if noop && p.sink != nil { // the pauser does not wait for the hook
+			p.sink.Wait()
+		}
+	}()
+	return p.answer(ctx, w, opens, &noop)
+}
+
+// answer does the work of flushOut and sets noop when it writes a NOOP of its own.
+func (p *Payload) answer(ctx context.Context, w io.Writer, opens bool, noop *bool) error {
 	select {
 	case <-p.close:
 		return p.load()
@@ -320,7 +331,7 @@ func (p *Payload) flushOut(ctx context.Context, w io.Writer, opens bool) error {
 
 	if ok := p.pauser.Working(); !ok {
 		admitNext()
-		return p.writeNoop(w)
+		return p.writeNoop(w, noop)
 	}
 	defer p.pauser.Done()
 
@@ -346,7 +357,7 @@ func (p *Payload) flushOut(ctx context.Context, w io.Writer, opens bool) error {
 		}
 		if paused {
 			admitNext()
-			return p.writeNoop(w)
+			return p.writeNoop(w, noop)
 		}
 
 		items, body := p.take()
@@ -384,11 +395,11 @@ func (p *Payload) writeBody(w io.Writer, items []*queued, body []byte) error {
 	return err
 }
 
-// writeNoop writes the body that answers a poll without packets.
-func (p *Payload) writeNoop(w io.Writer) error {
+// writeNoop writes the body that answers a poll without packets, and sets noop.
+func (p *Payload) writeNoop(w io.Writer, noop *bool) error {
+	*noop = true
 	if p.sink != nil {
-		p.sink.Wrote(frame.String, packet.NOOP, nil, false)
-		p.sink.Later()
+		p.sink.WroteNoop()
 	}
 	_, err := w.Write(noopBody)
 	return err

@@ -60,6 +60,11 @@ type PacketSink interface {
 	// its own making, or whose writer may have returned before Wrote; for the others the
 	// session calls the hooks on the goroutine of the writer.
 	Later()
+	// WroteNoop is Wrote for the NOOP with which a connection answers a poll itself, on the
+	// goroutine of the poll. The goroutine then calls Wait, which returns when the hook has had the
+	// packet: a client can poll again and again, and the packets must not pile up.
+	WroteNoop()
+	Wait()
 }
 
 // PacketSource is a connection that tells its sink every packet that it writes. The session

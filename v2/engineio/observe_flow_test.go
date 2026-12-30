@@ -544,3 +544,55 @@ func TestSlowReadHookKeepsHeartbeat(t *testing.T) {
 		})
 	}
 }
+
+// TestPausedPollsWaitForTheHook: a poll that the connection answers with a NOOP of its own ends when
+// PacketWrite has had that NOOP. So no more of them wait behind a slow hook than there are polls
+// in progress, however fast the client polls. The end of the session releases the polls.
+func TestPausedPollsWaitForTheHook(t *testing.T) {
+	const polls = 4
+	var log hookLog
+	entered, release := make(chan struct{}), make(chan struct{})
+	var once sync.Once
+	h := log.hooks()
+	written := h.PacketWrite
+	h.PacketWrite = func(ctx context.Context, s engineio.SessionInfo, p engineio.PacketInfo) {
+		if p.Type == packet.NOOP {
+			once.Do(func() { close(entered); <-release })
+		}
+		written(ctx, s, p)
+	}
+	f := newGuardFixture(t, &engineio.Options{Hooks: h, PingInterval: time.Hour, UpgradeTimeout: time.Hour})
+	conn := f.openPolling(t)
+	ctx, cancel := context.WithDeadline(t.Context(), time.Now()) // the connection answers each poll itself
+	defer cancel()
+	served := make(chan string, polls)
+	for i := range polls {
+		go func() {
+			w := httptest.NewRecorder()
+			f.srv.ServeHTTP(w, httptest.NewRequest(http.MethodGet, "/?EIO=4&transport=polling&sid="+conn.ID(), nil).WithContext(ctx))
+			served <- w.Body.String()
+		}()
+		if i == 0 {
+			receive(t, entered, "the hook")
+			continue
+		}
+		require.Eventually(t, func() bool {
+			waiting := 0
+			for _, s := range engineGoroutines(nil) {
+				if strings.Contains(s, "session.(*flow).deliver(") && strings.Contains(s, "polling.(*serverConn).ServeHTTP(") {
+					waiting++
+				}
+			}
+			return waiting == i+1
+		}, 5*time.Second, time.Millisecond, "poll %d does not wait for the hook", i)
+	}
+	require.Empty(t, served)
+	require.NoError(t, conn.Close()) // releases those that wait for their turn, not the one in the hook
+	for range polls - 1 {
+		require.Equal(t, "6", receive(t, served, "the answer of a poll"))
+	}
+	require.Empty(t, served)
+	close(release)
+	require.Equal(t, "6", receive(t, served, "the answer of the first poll"))
+	require.Eventually(t, func() bool { return len(packets(log.find("PacketWrite"))) == 1+polls }, 5*time.Second, time.Millisecond)
+}

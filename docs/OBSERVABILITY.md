@@ -90,14 +90,16 @@ slows the client, whose POST is answered when its body has been read, and these 
 a hook, with their payloads if there is a redactor: those of the writes in progress, one that the
 reader has read, and the two that an upgrade reads from its connection, for each upgrade that the
 client starts meanwhile. A writer or the reader calls the hook for the packets before its own, and
-then hands over.
+then hands over. A poll that the connection answers with a `NOOP` itself, because an upgrade has
+paused it or the deadline of the request has passed, ends when `PacketWrite` has had that `NOOP`: one
+of them waits for each such poll in progress.
 
 The goroutines of the heartbeat and of an upgrade wait for no other goroutine's calls. Each time
 one of them has a packet it makes at most two calls of a packet hook, its own included, and none
 for a packet that a writer or the reader waits for. The control packets that the session itself
 writes have no goroutine that waits for them: `OPEN`, a `PING` for each ping interval, the `PONG`
-and the `NOOP`s of an upgrade, and the `NOOP` or `CLOSE` that answers a poll of a paused or closed
-connection. They wait behind a slow `PacketWrite`, one for each of these events, and a goroutine
+and the `NOOP`s of an upgrade, and the `NOOP` or `CLOSE` that answers the poll which waits when the
+session ends. They wait behind a slow `PacketWrite`, one for each of these events, and a goroutine
 that the library starts reports those that are left when the others have made their calls. Once
 the session is closed nobody waits, and the packets that are left are reported in the same way.
 While a hook holds the heartbeat goroutine (`PingSent`, `PacketWrite` of a `PING`), the session

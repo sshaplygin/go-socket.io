@@ -273,7 +273,10 @@ Lifecycle contract, implemented in 2.1/2.3 and instrumented in 2.4:
   pending acks, drains already queued outbound messages until the deadline, then
   closes transports and owned adapter workers. It is idempotent; `Close()` aborts
   immediately. `Shutdown` waits for the running middleware, handlers and callbacks and for the
-  hooks that docs/OBSERVABILITY.md names (*The end of the server*), and it
+  hooks that docs/OBSERVABILITY.md names (*The end of the server*), by one rule with and without
+  `Options.Engine.Hooks`: Engine.IO counts each handshake that it does not refuse with 503, until
+  its request has returned, and each session, until its `SessionClose` hook and the record of its
+  close have returned, and `Shutdown` waits until that count is zero. It
   returns at its deadline also when one of them, a log handler or an `Adapter.Close` does not
   return, with every socket ended: that
   `Adapter.Close` goes on in the background and the caller of `Shutdown` does not get its

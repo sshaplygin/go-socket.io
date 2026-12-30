@@ -74,6 +74,20 @@ func TestRefusedBurst(t *testing.T) {
 	}
 }
 
+// TestRefusedRecordExits: the record of a refused CONNECT is written on the reader. A log handler
+// that ends the goroutine there ends the session, and leaves nothing that a later Shutdown waits
+// for.
+func TestRefusedRecordExits(t *testing.T) {
+	var once sync.Once
+	f := start(t, Options{})
+	f.log.watch("socketio: unhandled error", func() { once.Do(runtime.Goexit) })
+	p := f.dial(nil)
+	p.send("0/none,")
+	for p.next() != "closed" { // the answer can come before
+	}
+	require.NoError(t, f.shutdown())
+}
+
 // TestForgottenComma: the payload of a CONNECT without the comma behind the namespace is a part of the
 // name for the parser. The client reads it back, but no hook, record or preview has it.
 func TestForgottenComma(t *testing.T) {

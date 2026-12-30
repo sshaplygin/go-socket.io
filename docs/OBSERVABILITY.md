@@ -273,22 +273,44 @@ that the server refuses. With neither `Options.Hooks` nor `OnDisconnect` the rec
 **The end of the server.** A nil error of `Server.Shutdown` means that the hooks of the connections
 have returned: every `HandshakeStart` has had its `HandshakeEnd`, every `SessionOpen` its
 `SessionClose`, every `UpgradeStart` its `UpgradeEnd`, every `ConnectStart` its `ConnectEnd` and
-`Disconnect`, every `EventStart` its `EventEnd`, and a `WriteBufferFull` is over. An exporter can
-be shut down then. `Shutdown` waits for these hooks as for handlers, until its `ctx` ends, and called
-from one of them it returns only then. The exception is a call with a `ctx` that has already ended: it
-only starts to close the connections, and a nil error does not say that their hooks have returned.
-`Server.Close` waits for the `SessionClose` hooks of the connections that it closes itself, because it
-has no time bound, and for no other hook. Both close the connections at the same time, so a slow
-`SessionClose` hook delays neither the end of the sockets nor the other connections. `Shutdown` does
-not wait for
+`Disconnect`, every `EventStart` its `EventEnd`, and a `WriteBufferFull` is over. An exporter can be
+shut down then.
+
+One rule gives this for the Engine.IO hooks and their records, with and without
+`Options.Engine.Hooks`. Engine.IO counts each request that would open a session and finds its
+server open, from that moment until the request has returned, and each session, from its creation
+until its `SessionClose` hook and the record of its close have returned. `Shutdown` closes the
+Engine.IO server and waits until that count is zero. A handshake is therefore either refused with
+503 or one that `Shutdown` waits for, with the session that it opens and that the server closes at
+once: there is no moment between the two. A `RequestChecker` and a `ConnInitor` run in the request
+of their handshake, so `Shutdown` waits for them too. The count is left in deferred calls: a hook, a
+log handler, a `RequestChecker` or a `ConnInitor` that panics or ends its goroutine with
+`runtime.Goexit` holds no later `Shutdown`. Engine.IO reports the close of a session whose upgrade
+is in progress after `UpgradeEnd`. A client cannot hold that for long: the upgrade ends when its
+session is closed, or, when the client does not read the answer to its probe, when the upgrade
+window (`Engine.UpgradeTimeout`) or `Engine.WriteTimeout` ends and the connection is closed.
+
+`Shutdown` waits for these hooks as for handlers, until its `ctx` ends, and called from one of them,
+from a `RequestChecker`, from a `ConnInitor` or from the log handler in one of these records it
+returns only then. The exception is a call with a `ctx` that has already ended: it only starts to
+close the connections, and a nil error does not say that their hooks have returned.
+
+`Server.Close` has no time bound. It waits for the `SessionClose` hook and the record of the close
+of the connections that it closes itself, and for no other hook: those of the sessions that the
+server had accepted, and of one that Engine.IO had opened and the server had not accepted yet. It
+does not wait for a session whose upgrade is in progress, whose close Engine.IO reports on the
+goroutine of the upgrade, nor for a session that opens or that the server accepts while `Close`
+runs, which the server closes on another goroutine, nor for a connection that another call is
+closing. So a hook can call `Close`. A `Shutdown` that follows waits
+for all of them. Both close the connections at the same time, so a slow `SessionClose` hook delays
+neither the end of the sockets nor the other connections. `Shutdown` does not wait for
 
 - `PacketRead`, `PacketWrite`, `PingSent`, `PongReceived` and the `RequestRejected` of a request that is
   no handshake;
-- a handshake that comes after `Shutdown` began and is refused with 503. `http.Server.Shutdown`, called
-  after it, waits for the requests;
+- a handshake that comes after `Shutdown` began and is refused with 503, however long its hooks and
+  records take. `http.Server.Shutdown`, called after it, waits for the requests;
 - the hooks that the application or an adapter calls on a goroutine of its own: those of an emit or a
-  broadcast outside of a handler, and those of an adapter;
-- the record of the end of a session, when `Options.Engine.Hooks` is nil.
+  broadcast outside of a handler, and those of an adapter.
 
 **What a hook may do.** It can call the server and its sockets, for example `Socket.Rooms`,
 `Socket.Disconnect` or `Event.Emit`, which calls the hooks again. `Event.Emit` only queues, so it is

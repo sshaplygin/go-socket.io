@@ -70,6 +70,7 @@ type Session struct {
 	stepping      bool          // a step runs; its end reports a close that comes during it
 	stepped       chan struct{} // closed at the end of the step; nil unless another one waits for it
 	reported      bool          // the close has been reported
+	settled       sync.Once     // see settle
 
 	// The heartbeat of Engine.IO v4, started by open and stopped by Close. The
 	// server sends PING when pingTimer fires and arms pongTimer, which closes the
@@ -210,6 +211,11 @@ func (s *Session) close(reason string) error {
 	}
 	s.stopPongTimer()
 	s.upgradeLocker.Unlock()
+	if report {
+		// Also when the close of a connection, which can call a log handler, ends this goroutine
+		// before the report.
+		defer s.settle()
+	}
 	s.in.Load().end()
 	s.out.Load().end()
 
@@ -528,7 +534,7 @@ func (s *Session) InitSession() error { return s.open(internal.Handshake{}) }
 
 // open is InitSession for the handshake hs, which it ends.
 func (s *Session) open(hs internal.Handshake) error {
-	ended := false
+	ended, opened := false, false
 	endStep := func() { ended = true; s.endStep() }
 	defer func() {
 		if !ended { // a hook has panicked or ended this goroutine, so SessionOpen has no SessionClose
@@ -537,6 +543,9 @@ func (s *Session) open(hs internal.Handshake) error {
 			s.reported = true
 			s.upgradeLocker.Unlock()
 			s.endStep()
+		}
+		if !ended || !opened { // else the report of the close settles it
+			s.settle()
 		}
 	}()
 
@@ -576,6 +585,7 @@ func (s *Session) open(hs internal.Handshake) error {
 	} else if closed {
 		s.hooks.HandshakeEnd(hs, s.info(), internal.HandshakeClosed, internal.ErrClosed)
 	} else {
+		opened = true
 		s.hooks.HandshakeEnd(hs, s.info(), internal.HandshakeOK, nil)
 		s.inside = s.hooks.SessionOpen(s.LifetimeContext(), s.info())
 		s.isOpen.Store(true)
@@ -792,7 +802,12 @@ func (s *Session) upgrading(t string, conn transport.Conn) {
 		}
 		return
 	}
-	s.endUpgrade(s.upgrade(t, conn))
+	// Deferred: a log handler or a hook of a packet that ends this goroutine must not leave the
+	// step open, after which the close of the session would never be reported. The timer of the
+	// upgrade window then closes conn, unless the session has moved to it.
+	err := error(&internal.FailedUpgrade{Result: internal.UpgradeError, Err: errUpgradeExited})
+	defer func() { s.endUpgrade(err) }()
+	err = s.upgrade(t, conn)
 }
 
 // upgrade moves the session to conn. Its error is an *internal.FailedUpgrade.

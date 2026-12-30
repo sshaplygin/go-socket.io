@@ -200,6 +200,7 @@ func (s *Server) observe(opts *Options) {
 		PongReceived: func(ctx context.Context, i internal.SessionInfo, rtt time.Duration) {
 			h.PongReceived(ctx, SessionInfo(i), rtt)
 		},
+		Settled:       s.pending.leave,
 		ReadsPackets:  o.Hooks != nil && o.Hooks.PacketRead != nil,
 		WritesPackets: o.Hooks != nil && o.Hooks.PacketWrite != nil,
 		Log:           s.log,

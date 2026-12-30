@@ -10,9 +10,9 @@ cluster contract is added by stage 5C ([ROADMAP.md](ROADMAP.md), Stage 5).
 [contrib/admin](#module-contribadmin) has `Instrument`, `Start`, `Close`, the admission, the
 [authentication](#authentication) with its sessions and records, and the read-only production
 mode: `session`, `config`, `server_stats` without its member `namespaces`, and a record for each
-ignored command. Not implemented are `namespaces`, without which the UI shows no namespaces, the
-commands, the development mode and the exclusion of the admin namespace from packet
-previews; `Instrument` refuses `ModeDevelopment` and `AllowCommands`. Of the
+ignored command. The packets of the admin namespace have no previews. Not implemented are
+`namespaces`, without which the UI shows no namespaces, the commands and the development mode;
+`Instrument` refuses `ModeDevelopment` and `AllowCommands`. Of the
 [root package](#root-package-additions) `MemoryAdapter` and the commands are implemented
 (`v2/commands.go`, stage B2): `SocketCommander`, `CommandResult`, `Namespace.Commands`,
 `LocalCommander`, `Socket.Flush` and `BroadcastOperator.SendPacket`; the other declarations there
@@ -518,7 +518,8 @@ after the wait. Above this load the rules of the overflow apply.
 
 `Instrument` returns an error, naming the option, when
 
-- a number or duration is negative, `Mode` is unknown, or the normalized `Namespace` is `/`;
+- a number or duration is negative, `Mode` is unknown, or the normalized `Namespace` is `/` or
+  cannot be the name of a namespace;
 - both or neither of `Authenticate` and `DisableAuth` are set;
 - the options of the server are already instrumented ([Lifecycle](#lifecycle));
 - `ServerID` is empty and another instrumentation of the process uses the default;

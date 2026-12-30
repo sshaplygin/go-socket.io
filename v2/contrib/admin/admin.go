@@ -23,6 +23,7 @@ import (
 	"fmt"
 	"os"
 	"reflect"
+	"slices"
 	"strings"
 	"sync"
 
@@ -71,9 +72,10 @@ var (
 )
 
 // Instrument returns a copy of opts for one call of NewServer, with the hooks of the module
-// chained after its own and its adapter factory wrapped. It validates both arguments and
-// starts nothing. Options that Instrument returned are not instrumented again: it returns an
-// error for them.
+// chained after its own, its adapter factory wrapped and the admin namespace excluded from
+// packet previews (socketio.Options.PreviewExclude), because its packets carry credentials. It
+// validates both arguments and starts nothing. Options that Instrument returned are not
+// instrumented again: it returns an error for them.
 //
 // A factory of the application that wraps the returned one, or that the returned one wraps, has
 // to pass on the context it received. Two instrumentations of one server are then found also
@@ -94,6 +96,12 @@ func Instrument(opts socketio.Options, cfg Options) (socketio.Options, *Admin, e
 	var err error
 	if a.cfg, err = cfg.normalize(); err != nil {
 		return socketio.Options{}, nil, err
+	}
+	// A credential is in the CONNECT, which has no preview in any namespace, and in the event
+	// session, which only this hides. The caller keeps its slice.
+	opts.PreviewExclude = append(slices.Clone(opts.PreviewExclude), a.cfg.Namespace)
+	if _, err := opts.Normalize(); err != nil {
+		return socketio.Options{}, nil, fmt.Errorf("admin: Namespace: %w", err)
 	}
 	a.hostname, err = os.Hostname()
 	if a.cfg.ServerID == "" { // last, because only Close gives it back

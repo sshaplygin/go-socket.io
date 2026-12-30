@@ -97,28 +97,34 @@ func (s socketRecord) encode() json.RawMessage {
 	return b
 }
 
-// fit returns the record as JSON of at most limit bytes: as it is, else without the members
-// that a client or the application can make large. It returns false when the record is larger
-// still. own marks the socket of the client that receives the record: its data is that of the
-// module and stays, and the record is never left out, but loses its rooms at the last.
+// fit returns the record as JSON of at most limit bytes, reduced when it is larger. It returns
+// false when the reduced one is larger still, except for the own socket of the client that
+// receives the record.
 func (s socketRecord) fit(limit int, own bool) (json.RawMessage, bool) {
 	record := s.encode()
-	if len(record) <= limit {
-		return record, true
+	if len(record) > limit {
+		record = s.reduce(limit, own).encode()
+	}
+	return record, own || len(record) <= limit
+}
+
+// reduce returns the record as it is when its JSON has at most limit bytes, else without the
+// members that a client or the application can make large. own marks the socket of the client that
+// receives the record: its data is that of the module and stays, and the record loses its rooms at
+// the last.
+func (s socketRecord) reduce(limit int, own bool) socketRecord {
+	if len(s.encode()) <= limit {
+		return s
 	}
 	s.Handshake.Headers, s.Handshake.Query = map[string]json.RawMessage{}, map[string]json.RawMessage{}
 	s.Handshake.URL = ""
 	if !own {
 		s.Data = emptyObject
 	}
-	if record = s.encode(); len(record) <= limit {
-		return record, true
+	if own && len(s.encode()) > limit {
+		s.Rooms, s.Handshake.Address = []socketio.Room{socketio.Room(s.ID)}, "" // a header can be the address
 	}
-	if !own {
-		return nil, false
-	}
-	s.Rooms, s.Handshake.Address = []socketio.Room{socketio.Room(s.ID)}, "" // a header can be the address
-	return s.encode(), true
+	return s
 }
 
 // eventCopy is what a queue holds of an observed EVENT.

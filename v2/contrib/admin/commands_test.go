@@ -215,24 +215,32 @@ func TestCommandSteps(t *testing.T) {
 	})
 }
 
+// decode returns the packets of messages, in which attachments follow their envelope.
+func decode(t *testing.T, messages []string) (packets []parser.Packet) {
+	t.Helper()
+	for i := 0; i < len(messages); i++ {
+		n := 0
+		if messages[i][0] == '5' {
+			_, _ = fmt.Sscanf(messages[i], "5%d-", &n)
+		}
+		attachments := make([][]byte, 0, n)
+		for _, b := range messages[i+1 : i+1+n] {
+			attachments = append(attachments, []byte(b))
+		}
+		p, err := parser.Decode([]byte(messages[i]), attachments, parser.Limits{})
+		if err != nil {
+			t.Fatalf("%s: %v", messages[i], err)
+		}
+		packets = append(packets, p)
+		i += n
+	}
+	return packets
+}
+
 // events returns the events of the member's namespace that came since the start of the step, in
 // the form of event_sent.
 func (m *member) events(t *testing.T) (events []string) {
-	all := m.app.messages()[m.taken:]
-	for i := 0; i < len(all); i++ {
-		n := 0
-		if all[i][0] == '5' {
-			_, _ = fmt.Sscanf(all[i], "5%d-", &n)
-		}
-		attachments := make([][]byte, 0, n)
-		for _, b := range all[i+1 : i+1+n] {
-			attachments = append(attachments, []byte(b))
-		}
-		p, err := parser.Decode([]byte(all[i]), attachments, parser.Limits{})
-		if err != nil {
-			t.Fatal(err)
-		}
-		i += n
+	for _, p := range decode(t, m.app.messages()[m.taken:]) {
 		if p.Type == parser.Event && p.Namespace == m.nsp {
 			events = append(events, fmt.Sprintf(`["event_sent",%q,%q,%s]`, p.Namespace, m.socket.ID(), p.Data)+fmt.Sprint(p.Attachments))
 		}

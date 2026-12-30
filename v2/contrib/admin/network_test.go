@@ -1,6 +1,7 @@
 package admin
 
 import (
+	"context"
 	"io"
 	"net"
 	"net/http"
@@ -11,11 +12,11 @@ import (
 	"testing/synctest"
 
 	socketio "github.com/sshaplygin/go-socket.io/v2"
-	"github.com/sshaplygin/go-socket.io/v2/engineio"
 	dialer "github.com/sshaplygin/go-socket.io/v2/engineio/client"
 	"github.com/sshaplygin/go-socket.io/v2/engineio/frame"
 	"github.com/sshaplygin/go-socket.io/v2/engineio/packet"
 	"github.com/sshaplygin/go-socket.io/v2/engineio/transport"
+	"github.com/sshaplygin/go-socket.io/v2/engineio/transport/polling"
 	"github.com/sshaplygin/go-socket.io/v2/engineio/transport/websocket"
 )
 
@@ -47,18 +48,28 @@ func (n *network) Accept() (net.Conn, error) {
 func (n *network) Close() error   { n.once.Do(func() { close(n.closed) }); return nil }
 func (n *network) Addr() net.Addr { return &net.TCPAddr{} }
 
+// peer is the end of the server, which sees the address of the fixtures.
+type peer struct{ net.Conn }
+
+func (peer) RemoteAddr() net.Addr { return &net.TCPAddr{IP: net.IPv4(127, 0, 0, 1), Port: 50000} }
+
 func (n *network) websocket() *websocket.Transport {
 	return &websocket.Transport{NetDial: func(string, string) (net.Conn, error) {
 		near, far := net.Pipe()
-		n.conns <- far
+		n.conns <- peer{far}
 		return near, nil
 	}}
 }
 
-// app is a websocket client that keeps the messages it receives.
+// app is a client that keeps the messages it receives.
 type app struct {
 	t    *testing.T
-	conn engineio.Conn
+	sid  string
+	conn interface { // an engineio.Conn, or upgradedConn
+		NextReader() (frame.Type, io.ReadCloser, error)
+		NextWriter(frame.Type) (io.WriteCloser, error)
+		Close() error
+	}
 
 	mu  sync.Mutex
 	got []string
@@ -69,13 +80,37 @@ func (n *network) connect(t *testing.T) *app { t.Helper(); return n.connectWith(
 // connectWith connects with additional query parameters and headers.
 func (n *network) connectWith(t *testing.T, query string, header http.Header) *app {
 	t.Helper()
-	d := dialer.Dialer{Transports: []transport.Transport{n.websocket()}}
+	return dial(t, n.websocket(), query, header)
+}
+
+// poll connects a polling client, which upgrade can move to a websocket connection.
+func (n *network) poll(t *testing.T) *app {
+	t.Helper()
+	pool := &http.Transport{DialContext: func(context.Context, string, string) (net.Conn, error) {
+		near, far := net.Pipe()
+		n.conns <- peer{far}
+		return near, nil
+	}}
+	t.Cleanup(pool.CloseIdleConnections)
+	return dial(t, &polling.Transport{Client: &http.Client{Transport: pool}}, "", nil)
+}
+
+func dial(t *testing.T, over transport.Transport, query string, header http.Header) *app {
+	t.Helper()
+	d := dialer.Dialer{Transports: []transport.Transport{over}}
 	conn, err := d.Dial("http://server/socket.io/"+query, header)
 	if err != nil {
 		t.Fatal(err)
 	}
-	a := &app{t: t, conn: conn}
-	t.Cleanup(a.close)
+	a := &app{t: t, sid: conn.ID(), conn: conn}
+	t.Cleanup(func() { a.close() })
+	a.read()
+	return a
+}
+
+// read starts the goroutine that reads the connection until it ends.
+func (a *app) read() {
+	conn := a.conn
 	go func() {
 		for {
 			_, r, err := conn.NextReader()
@@ -89,8 +124,41 @@ func (n *network) connectWith(t *testing.T, query string, header http.Header) *a
 			a.mu.Unlock()
 		}
 	}()
-	return a
 }
+
+// upgrade moves a polling client to a websocket connection.
+func (n *network) upgrade(a *app) {
+	a.t.Helper()
+	conn := n.probe(a.t, a.sid)
+	write(a.t, conn, packet.UPGRADE, "")
+	a.conn = upgradedConn{a.t, conn}
+	a.read()
+	synctest.Wait()
+}
+
+// upgradedConn is the websocket connection of an upgraded client.
+type upgradedConn struct {
+	t    *testing.T
+	conn transport.Conn
+}
+
+func (c upgradedConn) NextReader() (frame.Type, io.ReadCloser, error) {
+	for {
+		kind, p, r, err := c.conn.NextReader()
+		if err != nil || p == packet.MESSAGE {
+			return kind, r, err
+		}
+		if p == packet.PING {
+			write(c.t, c.conn, packet.PONG, "")
+		}
+	}
+}
+
+func (c upgradedConn) NextWriter(kind frame.Type) (io.WriteCloser, error) {
+	return c.conn.NextWriter(kind, packet.MESSAGE)
+}
+
+func (c upgradedConn) Close() error { return c.conn.Close() }
 
 // send sends one message with its attachments and waits until its work is done, but for that of
 // timers.
@@ -126,21 +194,22 @@ func (a *app) messages() []string {
 // close closes the connection without a packet, as socket.io-client does.
 func (a *app) close() { _ = a.conn.Close(); synctest.Wait() }
 
-// probe starts the upgrade of p to a websocket connection, up to the answer of the server.
-func (n *network) probe(p *page) transport.Conn {
-	p.t.Helper()
-	u, err := url.Parse("http://server/socket.io/?EIO=4&sid=" + p.sid)
+// probe starts the upgrade of the session sid to a websocket connection, up to the answer of the
+// server.
+func (n *network) probe(t *testing.T, sid string) transport.Conn {
+	t.Helper()
+	u, err := url.Parse("http://server/socket.io/?EIO=4&sid=" + sid)
 	if err != nil {
-		p.t.Fatal(err)
+		t.Fatal(err)
 	}
 	conn, err := n.websocket().Dial(u, nil)
 	if err != nil {
-		p.t.Fatal(err)
+		t.Fatal(err)
 	}
-	p.t.Cleanup(func() { _ = conn.Close() })
-	write(p.t, conn, packet.PING, "probe")
+	t.Cleanup(func() { _ = conn.Close() })
+	write(t, conn, packet.PING, "probe")
 	if _, kind, _, err := conn.NextReader(); err != nil || kind != packet.PONG {
-		p.t.Fatalf("answer to the probe: %v, %v", kind, err)
+		t.Fatalf("answer to the probe: %v, %v", kind, err)
 	}
 	return conn
 }

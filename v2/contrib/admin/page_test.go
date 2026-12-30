@@ -95,11 +95,18 @@ func (r *records) take() []string {
 	return lines
 }
 
-// instrument returns the options of a server whose ServerID is not the default.
+// defaultServerID makes instrument leave ServerID empty. The test then closes the Admin.
+const defaultServerID = "the default"
+
+// instrument returns the options of a server, whose ServerID is not the default unless the test asks
+// for it.
 func instrument(t *testing.T, opts socketio.Options, cfg Options) (socketio.Options, *Admin) {
 	t.Helper()
-	if cfg.ServerID == "" {
+	switch cfg.ServerID {
+	case "":
 		cfg.ServerID = "server-1"
+	case defaultServerID:
+		cfg.ServerID = ""
 	}
 	if opts.Logger == nil {
 		opts.Logger = slog.New(slog.DiscardHandler)

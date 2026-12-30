@@ -160,12 +160,12 @@ func TestStatsCounts(t *testing.T) {
 			"rawConnection": 2, "packetsIn": 2, "bytesIn": len(`2["héllo"]`) + len("0"), "rawDisconnection parse error": 1,
 		})
 
-		failed := n.probe(q)
+		failed := n.probe(t, q.sid)
 		_ = failed.Close()
 		synctest.Wait()
 		compareTotals(t, inbound(next(3, 2)), map[string]int{})
 
-		upgraded := n.probe(q)
+		upgraded := n.probe(t, q.sid)
 		for q.next() != "6" { // NOOP: the server has paused polling
 		}
 		write(t, upgraded, packet.UPGRADE, "")

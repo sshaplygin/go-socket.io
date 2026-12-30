@@ -9,6 +9,10 @@ import (
 	"time"
 
 	socketio "github.com/sshaplygin/go-socket.io/v2"
+	"github.com/sshaplygin/go-socket.io/v2/engineio"
+	"github.com/sshaplygin/go-socket.io/v2/engineio/payload"
+	"github.com/sshaplygin/go-socket.io/v2/engineio/transport"
+	"github.com/sshaplygin/go-socket.io/v2/engineio/transport/websocket"
 	"github.com/sshaplygin/go-socket.io/v2/parser"
 )
 
@@ -18,8 +22,8 @@ type Mode int
 const (
 	// ModeProduction sends statistics only.
 	ModeProduction Mode = iota
-	// ModeDevelopment adds the sockets, rooms and events of every client. Instrument checks the
-	// options for it and then refuses it: stage B4 of docs/ROADMAP.md implements it.
+	// ModeDevelopment adds the sockets, rooms and events of every client, with their handshakes,
+	// data and arguments. Its cost grows with the event rate.
 	ModeDevelopment
 )
 
@@ -54,6 +58,8 @@ type Options struct {
 	// they are. They are called for each client on a goroutine of the module, several at the same
 	// time, and own what they get. Data that is no valid JSON is sent as {}. Arguments that are
 	// none, that are larger than MaxPayloadBytes or that refer to a missing attachment are omitted.
+	// As for a handler of the server, a panic in them ends the process. They must not end their
+	// goroutine with runtime.Goexit, which disconnects the admin client, nor call Admin.Close.
 	RedactData      func(namespace string, data json.RawMessage) json.RawMessage
 	RedactArguments func(namespace, event string, args parser.Arguments) parser.Arguments
 }
@@ -115,7 +121,6 @@ func (o Options) normalize(srv socketio.Options) (Options, error) {
 		if err := o.checkDevelopment(srv); err != nil {
 			return Options{}, err
 		}
-		return Options{}, errors.New("admin: Mode: ModeDevelopment is not implemented yet")
 	}
 	return o, nil
 }
@@ -129,6 +134,7 @@ const (
 // checkDevelopment refuses limits with which development mode cannot work. The division avoids
 // the overflow of a product.
 func (o Options) checkDevelopment(srv socketio.Options) error {
+	message := largestMessage(srv.Engine)
 	switch {
 	case srv.MaxEventBytes < minEventBytes:
 		return fmt.Errorf("admin: development mode needs a MaxEventBytes of the server of at least %d, not %d", minEventBytes, srv.MaxEventBytes)
@@ -138,10 +144,40 @@ func (o Options) checkDevelopment(srv socketio.Options) error {
 		return fmt.Errorf("admin: development mode needs an OutboundQueueGroups of the server of at least %d, not %d", minOutboundGroups, srv.OutboundQueueGroups)
 	case o.MaxPayloadBytes > srv.MaxEventBytes/2:
 		return fmt.Errorf("admin: MaxPayloadBytes of %d must not be above half of the MaxEventBytes of the server, %d", o.MaxPayloadBytes, srv.MaxEventBytes)
+	case message < minEventBytes:
+		return fmt.Errorf("admin: development mode needs an Engine.MaxPayload of the server, or a MaxPayload of its websocket transport, of at least %d, not %d", minEventBytes, message)
+	case o.MaxPayloadBytes > message/2:
+		return fmt.Errorf("admin: MaxPayloadBytes of %d must not be above half of the Engine.MaxPayload of the server, %d", o.MaxPayloadBytes, message)
 	case o.QueueBytes/2 < o.MaxPayloadBytes:
 		return fmt.Errorf("admin: QueueBytes of %d must be at least twice MaxPayloadBytes, %d", o.QueueBytes, o.MaxPayloadBytes)
 	}
 	return nil
+}
+
+// envelopeBytes is more than what the name of an event and the packet types of both protocols take
+// of a message, without the namespace.
+const envelopeBytes = 64
+
+// largestMessage returns the bytes of the largest message that the server can send, with its
+// Engine.IO packet type, as socketio.Options defines it. A transport of another type under the
+// name of the websocket transport has a limit that nobody knows here.
+func largestMessage(e engineio.Options) int {
+	if e.MaxPayload > 0 {
+		return e.MaxPayload
+	}
+	used := transport.Transport(websocket.Default)
+	if len(e.Transports) > 0 {
+		used = nil
+	}
+	for _, t := range e.Transports { // of two with one name the server uses the last
+		if t.Name() == websocket.Default.Name() {
+			used = t
+		}
+	}
+	if ws, ok := used.(*websocket.Transport); ok && ws.MaxPayload > 0 {
+		return ws.MaxPayload
+	}
+	return payload.DefaultMaxPayload
 }
 
 // bound replaces a zero value by fallback and refuses a negative one.

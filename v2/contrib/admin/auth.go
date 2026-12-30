@@ -29,9 +29,13 @@ import (
 // answer than "invalid credentials", and the UI opens no login dialog for it.
 type AuthFunc func(ctx context.Context, username, password string) (bool, error)
 
-// errInvalidCredentials is the answer to every failure. The UI opens its login dialog on a
+// errInvalidCredentials is the answer to every failure but errTooManyClients. The UI opens its login dialog on a
 // reconnection for this text only.
 var errInvalidCredentials = errors.New("invalid credentials")
+
+// errTooManyClients is the answer to a client that has passed the check when
+// Options.MaxDevelopmentClients are connected.
+var errTooManyClients = errors.New("too many admin clients")
 
 // The values of by in the record of a login.
 const (
@@ -52,6 +56,7 @@ const (
 	reasonPayload     = "payload"
 	reasonTimeout     = "timeout"
 	reasonError       = "error"
+	reasonTooMany     = "too many clients"
 	reasonNotStarted  = "not started" // or closed
 )
 
@@ -70,8 +75,8 @@ func (a *Admin) authenticate(ctx context.Context, s *socketio.Socket, payload js
 	if f == nil && ctx.Err() != nil { // the client is gone or was answered
 		f = failed(ctx.Err())
 	}
-	if f == nil && !a.mark(s, c) {
-		f = &failure{reason: reasonNotStarted}
+	if f == nil {
+		f = a.mark(s, c)
 	}
 	args := []any{"sid", ctx.Value(sidKey{}), "remote_addr", fmt.Sprint(s.RemoteAddr())}
 	log := a.namespace().Logger()
@@ -84,6 +89,9 @@ func (a *Admin) authenticate(ctx context.Context, s *socketio.Socket, payload js
 		args = append(args, "err", f.err)
 	}
 	log.WarnContext(ctx, "admin: login failed", args...)
+	if f.reason == reasonTooMany {
+		return errTooManyClients
+	}
 	return errInvalidCredentials
 }
 

@@ -301,7 +301,7 @@ func TestReducedRecord(t *testing.T) {
 		{0, true, least},
 	} {
 		got, ok := record.fit(c.limit, c.own)
-		if string(got) != c.want || ok != (c.want != "") {
+		if ok && string(got) != c.want || ok != (c.want != "") {
 			t.Errorf("fit(%d, %v) = %s, %v; want %s", c.limit, c.own, got, ok, c.want)
 		}
 	}

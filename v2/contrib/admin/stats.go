@@ -18,7 +18,7 @@ import (
 // seconds as unhealthy.
 const statsInterval = 2 * time.Second
 
-// serverStats is the argument of server_stats. Stage B4 of docs/ROADMAP.md adds namespaces.
+// serverStats is the argument of server_stats. The UI iterates over both lists, so none is nil.
 type serverStats struct {
 	ServerID            string       `json:"serverId"`
 	Hostname            string       `json:"hostname"`
@@ -26,7 +26,14 @@ type serverStats struct {
 	Uptime              float64      `json:"uptime"` // of the process, in seconds
 	ClientsCount        int          `json:"clientsCount"`
 	PollingClientsCount int64        `json:"pollingClientsCount"`
-	AggregatedEvents    []aggregated `json:"aggregatedEvents"` // not nil: the UI iterates over it
+	Namespaces          []namespace  `json:"namespaces"` // sorted by name
+	AggregatedEvents    []aggregated `json:"aggregatedEvents"`
+}
+
+// namespace is a registered namespace with the number of its connected sockets.
+type namespace struct {
+	Name    string `json:"name"`
+	Sockets int    `json:"socketsCount"`
 }
 
 // aggregated is the number of events of one type and subtype in one second.
@@ -44,19 +51,26 @@ var processStart = time.Now()
 
 // stats returns the statistics of the server that Start got, with the given counts.
 func (a *Admin) stats(events []aggregated) serverStats {
+	srv := a.server()
+	namespaces := []namespace{}
+	for _, n := range srv.Namespaces() {
+		namespaces = append(namespaces, namespace(n))
+	}
 	return serverStats{
 		ServerID:            a.cfg.ServerID,
 		Hostname:            a.hostname,
 		PID:                 os.Getpid(),
 		Uptime:              time.Since(processStart).Seconds(),
-		ClientsCount:        a.server().Count(),
+		ClientsCount:        srv.Count(),
 		PollingClientsCount: a.counts.polling.Load(),
+		Namespaces:          namespaces,
 		AggregatedEvents:    events,
 	}
 }
 
-// connected makes s, whose first server_stats is queued, a receiver of the next ones, unless it
-// has ended meanwhile. The first receiver starts the counts and the timer.
+// connected makes s a receiver of server_stats, unless it has ended meanwhile, and starts the
+// worker of a development client, which sends them. In production mode the first one is queued. The
+// first receiver starts the counts and the timer.
 func (a *Admin) connected(s *socketio.Socket, c *client) {
 	a.mu.Lock()
 	defer a.mu.Unlock()
@@ -64,12 +78,18 @@ func (a *Admin) connected(s *socketio.Socket, c *client) {
 		return
 	}
 	c.receives = true
+	if a.cfg.Mode == ModeDevelopment {
+		c.view = newView(a.cfg, a.transport)
+		w := &worker{a: a, s: s, ctx: s.Context(), view: c.view}
+		a.leaving.Add(1) // the entry of s in clients keeps it above zero until here, as below
+		go w.run()
+	}
 	if a.receivers++; a.receivers > 1 {
 		return
 	}
 	a.counts.start()
 	a.stop = make(chan struct{})
-	a.leaving.Add(1) // the entry of s in clients keeps it above zero until here
+	a.leaving.Add(1)
 	go a.sendStats(time.NewTicker(statsInterval), a.stop)
 }
 
@@ -99,8 +119,14 @@ func (a *Admin) sendStats(ticker *time.Ticker, stop chan struct{}) {
 		if len(to) == 0 {
 			return
 		}
+		if a.cfg.Mode == ModeDevelopment {
+			for _, c := range to {
+				c.view.tick(events)
+			}
+			continue
+		}
 		stats := a.stats(events)
-		for _, s := range to {
+		for s := range to {
 			// It does not wait for the client, and fails only when that has ended or ends.
 			_ = statsEvent.Emit(context.Background(), s, stats)
 		}
@@ -109,16 +135,16 @@ func (a *Admin) sendStats(ticker *time.Ticker, stop chan struct{}) {
 
 // tick returns the receivers and takes the counts for them. It returns none when stop is closed:
 // the counts can then belong to the timer of a later client.
-func (a *Admin) tick(stop chan struct{}) ([]*socketio.Socket, []aggregated) {
+func (a *Admin) tick(stop chan struct{}) (map[*socketio.Socket]*client, []aggregated) {
 	a.mu.Lock()
 	defer a.mu.Unlock()
 	if a.stop != stop {
 		return nil, nil
 	}
-	to := make([]*socketio.Socket, 0, a.receivers)
+	to := make(map[*socketio.Socket]*client, a.receivers)
 	for s, c := range a.clients {
 		if c.receives {
-			to = append(to, s)
+			to[s] = c
 		}
 	}
 	return to, a.counts.take()
@@ -129,6 +155,9 @@ func (a *Admin) tick(stop chan struct{}) ([]*socketio.Socket, []aggregated) {
 type counters struct {
 	polling  atomic.Int64 // the open sessions on polling, also while no admin client is connected
 	counting atomic.Bool
+
+	upgraded func(sid, transport string) // nil in production mode, which needs no transports
+	sessions sync.Map                    // the transport of each open session by its ID
 
 	mu      sync.Mutex
 	seconds []perSecond // since the last take, about statsInterval of them
@@ -147,11 +176,15 @@ func (c *counters) hooks() *engineio.Hooks {
 	return &engineio.Hooks{
 		SessionOpen: func(ctx context.Context, s engineio.SessionInfo) context.Context {
 			c.move("", s.Transport)
+			if c.upgraded != nil {
+				c.sessions.Store(s.SID, s.Transport)
+			}
 			c.count(func(n *perSecond) { n.opened++ })
 			return context.WithValue(ctx, sidKey{}, s.SID)
 		},
 		SessionClose: func(_ context.Context, s engineio.SessionInfo, reason engineio.CloseReason, _ error, _ time.Duration) {
 			c.move(s.Transport, "")
+			c.sessions.Delete(s.SID)
 			c.count(func(n *perSecond) {
 				if n.closed == nil {
 					n.closed = make(map[engineio.CloseReason]int)
@@ -159,9 +192,14 @@ func (c *counters) hooks() *engineio.Hooks {
 				n.closed[reason]++
 			})
 		},
-		UpgradeEnd: func(_ context.Context, _ engineio.SessionInfo, from, to string, err error) {
-			if err == nil {
-				c.move(from, to)
+		UpgradeEnd: func(_ context.Context, s engineio.SessionInfo, from, to string, err error) {
+			if err != nil {
+				return
+			}
+			c.move(from, to)
+			if c.upgraded != nil {
+				c.sessions.CompareAndSwap(s.SID, from, to)
+				c.upgraded(s.SID, to)
 			}
 		},
 		PacketRead: func(_ context.Context, _ engineio.SessionInfo, p engineio.PacketInfo) {
@@ -175,6 +213,14 @@ func (c *counters) hooks() *engineio.Hooks {
 			}
 		},
 	}
+}
+
+// transport returns the transport of a session, polling for one that is not open.
+func (c *counters) transport(sid string) string {
+	if t, ok := c.sessions.Load(sid); ok {
+		return t.(string)
+	}
+	return pollingTransport
 }
 
 // move records that a session has changed its transport, or has opened or closed.

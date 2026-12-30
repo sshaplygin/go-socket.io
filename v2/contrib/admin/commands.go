@@ -3,6 +3,7 @@ package admin
 import (
 	"context"
 	"encoding/json"
+	"slices"
 	"strings"
 
 	socketio "github.com/sshaplygin/go-socket.io/v2"
@@ -37,7 +38,11 @@ func (a *Admin) features() []string {
 			list = append(list, "JOIN", "LEAVE", "DISCONNECT", "MJOIN", "MLEAVE", "MDISCONNECT")
 		}
 	}
-	return append(list, "AGGREGATED_EVENTS")
+	list = append(list, "AGGREGATED_EVENTS")
+	if a.cfg.Mode == ModeDevelopment {
+		list = append(list, "ALL_EVENTS")
+	}
+	return list
 }
 
 // command is a command whose arguments are complete.
@@ -130,7 +135,7 @@ func (a *Admin) event(ctx context.Context, s *socketio.Socket, e socketio.RawEve
 	}
 	var nsp *socketio.Namespace
 	if ignored == "" {
-		nsp, ignored = a.target(c)
+		nsp, ignored = a.target(run, c)
 	}
 	if ignored != "" {
 		log.DebugContext(ctx, "admin: command ignored", "sid", ctx.Value(sidKey{}), "command", clip(e.Name, maxCommandName), "reason", ignored)
@@ -169,12 +174,14 @@ func (a *Admin) begin(ctx context.Context, s *socketio.Socket) (run context.Cont
 }
 
 // target returns the namespace that c selects, or why c is ignored. It creates none.
-func (a *Admin) target(c command) (nsp *socketio.Namespace, ignored string) {
-	a.mu.Lock()
-	nsp = a.namespaces[c.target]
-	a.mu.Unlock()
+func (a *Admin) target(ctx context.Context, c command) (nsp *socketio.Namespace, ignored string) {
+	srv := a.server()
+	if !slices.ContainsFunc(srv.Namespaces(), func(n socketio.NamespaceInfo) bool { return n.Name == c.target }) {
+		return nil, ignoredNamespace
+	}
+	nsp, err := srv.Namespace(ctx, c.target) // a registered one, whatever the state of ctx is
 	switch {
-	case nsp == nil:
+	case err != nil: // the server is shutting down
 		return nil, ignoredNamespace
 	case c.name == commandEmit && c.target == a.cfg.Namespace:
 		return nil, ignoredAdmin

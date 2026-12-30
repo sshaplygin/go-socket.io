@@ -304,11 +304,12 @@ func (a answering) RequestAck(context.Context, parser.Packet) (parser.Arguments,
 func TestObservabilityDocLists(t *testing.T) {
 	raw, err := os.ReadFile("../docs/OBSERVABILITY.md")
 	require.NoError(t, err)
-	hooks, rest, found := strings.Cut(string(raw), "\n## Socket.IO hooks\n")
+	doc := strings.ReplaceAll(string(raw), "\r\n", "\n") // of a checkout on Windows
+	hooks, rest, found := strings.Cut(doc, "\n## Socket.IO hooks\n")
 	require.True(t, found)
 	root, _, found := strings.Cut(rest, "\n## Previews of payloads\n")
 	require.True(t, found)
-	_, records, found := strings.Cut(string(raw), "\n## Records\n")
+	_, records, found := strings.Cut(doc, "\n## Records\n")
 	require.True(t, found)
 	for f := range reflect.TypeFor[engineio.Hooks]().Fields() {
 		require.Contains(t, hooks, "\n| `"+f.Name+"` | ")

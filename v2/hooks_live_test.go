@@ -140,14 +140,14 @@ func TestHooksCoverEveryHookPoint(t *testing.T) {
 			"Disconnect " + reasonClientDisconnect,
 		}, o.story(SocketID(of[SocketInfo](socket).SocketID)))
 		require.NoError(t, socket.ctx.Err())
-		require.Positive(t, of[time.Duration](socket))
+		measured(t, of[time.Duration](socket))
 		for i, c := range o.find("EventEnd") {
 			e, r := of[EventInfo](c), of[EventResult](c)
 			require.Equal(t, i < 3, e.HandlerFound)
 			require.True(t, e.NeedAck)
 			require.Equal(t, uint64(i), e.AckID)
 			require.True(t, r.AckQueued)
-			require.Positive(t, r.Duration)
+			measured(t, r.Duration)
 			require.Equal(t, i == 0, r.Err == nil)
 		}
 		var refused []SocketInfo
@@ -484,6 +484,16 @@ func TestHooksCoverEveryHookPoint(t *testing.T) {
 	})
 }
 
+// measured requires that a hook has got a duration. The clock of Windows advances in steps, within
+// which a short one is zero.
+func measured(t *testing.T, d time.Duration) {
+	t.Helper()
+	require.GreaterOrEqual(t, d, time.Duration(0))
+	if runtime.GOOS != "windows" {
+		require.NotZero(t, d)
+	}
+}
+
 // connected returns a channel that is closed once the CONNECT ack of s was queued.
 func connected(s *Socket) <-chan struct{} {
 	c := make(chan struct{})
@@ -682,7 +692,7 @@ func TestEmitWithAckEndsOnDisconnect(t *testing.T) {
 			require.Equal(t, err, of[error](end[0]))
 			require.Equal(t, id, fmt.Sprint(of[EmitInfo](end[0]).AckID))
 			require.Equal(t, "ask", of[EmitInfo](end[0]).Event)
-			require.Positive(t, of[time.Duration](end[0]))
+			measured(t, of[time.Duration](end[0]))
 			queued := o.find("MessageQueued")
 			require.Len(t, queued, 1)
 			require.NotNil(t, queued[0].ctx.Value(startKey("EmitStart")))

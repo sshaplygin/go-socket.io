@@ -589,22 +589,27 @@ func TestWithout(t *testing.T) {
 	})
 }
 
-// TestNoopAllocations bounds what the bridge costs an event when the providers are no-ops: the
-// 4 allocations that docs/ROADMAP.md 2.4 allows.
-func TestNoopAllocations(t *testing.T) {
+// noopEvent returns what the server calls of the bridge for one event with an acknowledgement and
+// one emit, when the providers are no-ops.
+func noopEvent() func() {
 	engine, socket := otelsocketio.NewHooks(
 		otelsocketio.WithTracerProvider(tracenoop.NewTracerProvider()), otelsocketio.WithMeterProvider(metricnoop.NewMeterProvider()))
 	ctx := engine.SessionOpen(context.Background(), onWebsocket)
 	e := socketio.EventInfo{Socket: chat, Event: "message", HandlerFound: true, NeedAck: true, AckID: 5}
 	r := socketio.EventResult{Result: socketio.EventResultOK, AckQueued: true}
 	p := engineio.PacketInfo{Type: packet.MESSAGE, Bytes: 20}
-	allocs := testing.AllocsPerRun(100, func() {
+	return func() {
 		engine.PacketRead(ctx, onWebsocket, p)
 		socket.EventEnd(socket.EventStart(ctx, e), e, r)
 		socket.MessageQueued(ctx, socketio.EmitInfo{Socket: chat, Event: "message"})
 		engine.PacketWrite(ctx, onWebsocket, p)
-	})
-	if allocs > 4 {
+	}
+}
+
+// TestNoopAllocations bounds what the bridge costs an event when the providers are no-ops: the
+// 4 allocations that docs/ROADMAP.md 2.4 allows.
+func TestNoopAllocations(t *testing.T) {
+	if allocs := testing.AllocsPerRun(100, noopEvent()); allocs > 4 {
 		t.Errorf("%v allocations for an event, want at most 4", allocs)
 	}
 }

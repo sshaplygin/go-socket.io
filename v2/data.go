@@ -66,7 +66,7 @@ func (s *Socket) remoteData(d *storedData) json.RawMessage {
 	}
 	if d.failed.CompareAndSwap(false, true) {
 		// OnError (S2) does not get this error, so the record is always a WARN.
-		s.nsp.srv.log.Warn("socketio: unhandled error",
+		s.nsp.srv.log.WarnContext(s.ses.ctx, "socketio: unhandled error",
 			"sid", s.ses.conn.ID(), "nsp", clip(s.nsp.name, loggedName), "err", err)
 	}
 	return nil

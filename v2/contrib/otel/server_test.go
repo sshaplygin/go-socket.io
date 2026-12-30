@@ -72,37 +72,41 @@ func TestHandshakeParentsUnderMiddlewareSpan(t *testing.T) {
 	t.Error("no span of the handshake")
 }
 
-// upgrade moves the session sid to websocket: the probe, its answer and UPGRADE.
-func upgrade(t *testing.T, server, sid string) {
+func write(t *testing.T, conn transport.Conn, p packet.Type, data string) {
+	t.Helper()
+	w, err := conn.NextWriter(frame.String, p)
+	if err == nil {
+		_, err = io.WriteString(w, data)
+	}
+	if err == nil {
+		err = w.Close()
+	}
+	if err != nil {
+		t.Fatal(err)
+	}
+}
+
+// upgrade moves the session sid to websocket: the probe, its answer and UPGRADE. It returns the
+// new connection.
+func upgrade(t *testing.T, tr *websocket.Transport, server, sid string) transport.Conn {
 	t.Helper()
 	u, err := url.Parse(server + "/engine.io/?EIO=4&sid=" + sid)
 	if err != nil {
 		t.Fatal(err)
 	}
-	conn, err := websocket.Default.Dial(u, nil)
+	conn, err := tr.Dial(u, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { _ = conn.Close() })
-	send := func(p packet.Type, data string) {
-		w, err := conn.NextWriter(frame.String, p)
-		if err == nil {
-			_, err = io.WriteString(w, data)
-		}
-		if err == nil {
-			err = w.Close()
-		}
-		if err != nil {
-			t.Fatal(err)
-		}
-	}
-	send(packet.PING, "probe")
+	write(t, conn, packet.PING, "probe")
 	_, p, r, err := conn.NextReader()
 	if err != nil || p != packet.PONG {
 		t.Fatalf("answer to the probe: %v %v", p, err)
 	}
 	_ = r.Close()
-	send(packet.UPGRADE, "")
+	write(t, conn, packet.UPGRADE, "")
+	return conn
 }
 
 // TestEngineServer runs a session with an upgrade: every record of the server has the IDs of a
@@ -137,7 +141,7 @@ func TestEngineServer(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	upgrade(t, ts.URL, accepted.ID())
+	upgrade(t, websocket.Default, ts.URL, accepted.ID())
 	if err := <-upgraded; err != nil {
 		t.Fatal(err)
 	}

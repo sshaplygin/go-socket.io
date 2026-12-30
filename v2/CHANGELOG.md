@@ -50,11 +50,14 @@ are recorded in Git commits and PRs; see the [contribution policy](../CONTRIBUTI
   Admin UI. `admin.Instrument` and `Admin.Start` create the admin namespace, which admits a client
   only after the check of `Options.Authenticate`: `admin.BasicAuth` with a bcrypt hash, or a
   function of the application. A login creates a session, kept by a `SessionStore`. A client gets
-  the statistics of the server every two seconds: the open connections, and the connections,
-  packets and bytes of each second. With `Options.AllowCommands` it can join, leave and disconnect
+  the statistics of the server every two seconds: the namespaces, the open connections, and the
+  connections, packets and bytes of each second. With `ModeDevelopment` it also gets the sockets of
+  the server, with their handshakes, data and rooms, and every event as it happens, up to
+  `Options.MaxSockets`, through a bounded queue for each client that delays no socket of the
+  application. `Options.RedactNames`, `RedactData` and `RedactArguments` hide values. With `Options.AllowCommands` it can join, leave and disconnect
   sockets and send events to them, each command within `Options.CommandTimeout`; by default the
   module is read-only and ignores every command. The packets of the admin namespace have no payload
-  previews. The namespaces, sockets and events of the UI are not shown yet.
+  previews.
 - `MemoryAdapter`, the `AdapterFactory` that a nil `Options.Adapter` selects, for a factory that
   wraps it.
 - `Namespace.Logger` (roadmap 2D-R) returns the logger of the server, for the records of an

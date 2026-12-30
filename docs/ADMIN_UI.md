@@ -8,14 +8,12 @@ cluster contract is added by stage 5C ([ROADMAP.md](ROADMAP.md), Stage 5).
 
 **Status:** in development by the stages B1 to B5 of [ROADMAP.md](ROADMAP.md). The module
 [contrib/admin](#module-contribadmin) has `Instrument`, `Start`, `Close`, the admission, the
-[authentication](#authentication) with its sessions and records, and the read-only production
-mode: `session`, `config`, `server_stats` without its member `namespaces`, and a record for each
-ignored command; with `AllowCommands`, the [commands](#ui-to-server) and their features. The
-packets of the admin namespace have no previews. Not implemented are `namespaces`, without which
-the UI shows no namespaces, and the development mode: `Instrument` checks its options and then
-refuses `ModeDevelopment`, so the options for [redaction](#redaction) have no effect yet. The
-[root package](#root-package-additions) has all its declarations: the observation and the snapshot
-of a server in `v2/observer.go` (stage B1), the commands in `v2/commands.go` (B2) and
+[authentication](#authentication) with its sessions and records, both [modes](#modes), the
+[commands](#ui-to-server) and the [redaction](#redaction). Not implemented yet: the wait before the
+synchronization that follows an overflow is always 1 s and does not grow. Of the tests of
+[Verification](#verification), `TestDesignLoad`, `TestOverload` and `TestTruncatedView` are not
+written. The [root package](#root-package-additions) has all its declarations: the observation and
+the snapshot of a server in `v2/observer.go` (stage B1), the commands in `v2/commands.go` (B2) and
 `MemoryAdapter` (B3).
 
 ## Pinned upstream
@@ -237,7 +235,7 @@ table, that table applies first and the rules for every step to the rest.
 | `server_stats` | the Go server sends it by its own timer: where the fixture step has none it is ignored, where it has one the last one of the step is compared, once the counts have settled. The one that follows an admission is required by the second table and is not ignored. The period and the first `aggregatedEvents` have a test of their own ([Verification](#verification), statistics) |
 | `adminView` | `data` of the admin's own socket in `all_sockets` is compared without this member, and a `socket_updated` of that socket is ignored in every step; the truncation test checks both |
 | `rawConnection`, `rawDisconnection`, `packetsIn` | the test clients send and close as `socket.io-client` does, and close while the server writes nothing to them; per type and subtype, the sum since the previous step with `server_stats` equals the sum of the fixture, whose entries with the timestamp of the step in which the first admin client connects, or an earlier one, are left out |
-| `packetsOut` | not compared with the fixture, whose admin events differ in number; the sum of the scenario equals the number of Socket.IO messages, each attachment one more, that all clients of the test received from the CONNECT answer of the first admin client on, up to the last `server_stats` and without it |
+| `packetsOut` | not compared with the fixture, whose admin events differ in number; the sum of the scenario equals the number of Socket.IO messages, each attachment one more, that all clients of the test received from the CONNECT answer of the first admin client on, up to the last `server_stats` and without it and the `adminView` before it, which are sent when the counts are taken. The counts are those of the first admin client, which stays connected |
 | `bytesIn`, `bytesOut` | present and positive in exactly the seconds that have `packetsIn` or `packetsOut` |
 
 **Expected deviations**
@@ -465,6 +463,10 @@ a client. One worker per admin client encodes, redacts and sends.
   lasts nothing is collected for the client, which still gets `server_stats`. Under a
   constant overload the wait therefore stays at 60 s: the view is refreshed about once a
   minute, is marked as stale in between and costs one snapshot a minute.
+- While the worker waits for a client that takes no messages, the `server_stats` that are due
+  become one with the counts of all, at most 500 entries, about 100 seconds; the oldest are lost.
+- An event that no message can hold, such as `room_joined` with a room name of nearly
+  `MaxEventBytes`, is not sent and counts as dropped.
 - A client that stops reading while the server writes to it is ended after `WriteTimeout`
   (10 s by default) with `transport error`, on both transports. A client that only stops
   polling, or whose connection still takes the data while it answers no PING, is ended by
@@ -484,10 +486,10 @@ about 1000 sockets of browsers. The view of an admin client has at most `MaxSock
 - The snapshot takes the admin's own socket and then others, in no particular order, up to
   `MaxSockets`; those whose records do not fit in the message are left out. The view is then
   *truncated*.
-- A record above half of `MaxEventBytes` is sent with empty `headers`, `query`, `url` and
-  `data`; one that is still above it is left out, except the own socket. That keeps its
-  `adminView`, and is then listed with the room of its ID only and an empty `address`, which a
-  header can make as large.
+- A record above half of `MaxEventBytes`, or above what a message of a smaller `Engine.MaxPayload`
+  carries, is sent with empty `headers`, `query`, `url` and `data`; one that is still above it is
+  left out, except the own socket. That keeps its `adminView`, and is then listed with the room of
+  its ID only and an empty `address`, which a header can make as large.
 - Live updates and events are sent for the sockets of the view only. A socket that connects
   joins the view while it has fewer than `MaxSockets`, otherwise the view becomes truncated.
   A socket that was left out does not appear before the next synchronization, which follows
@@ -544,7 +546,8 @@ after the wait. Above this load the rules of the overflow apply.
   `OutboundQueueBytes` is below twice `MaxEventBytes`, so that `all_sockets` would not fit
   half of it; `OutboundQueueGroups` is below 16; `MaxEventBytes` is below 64 KiB;
   `MaxPayloadBytes` is above half of `MaxEventBytes`; `QueueBytes` is below twice
-  `MaxPayloadBytes`.
+  `MaxPayloadBytes`; the largest message of the server, which is `Engine.MaxPayload` or else the
+  `MaxPayload` of its websocket transport, is below 64 KiB or below twice `MaxPayloadBytes`.
 
 A larger view needs a larger `MaxSockets` and a larger `MaxEventBytes`, which is also the
 inbound limit of every client of the server.
@@ -623,7 +626,9 @@ observed state holds it for reading, from the change to the return of the observ
   of the server. `Data` is encoded by `Socket.Snapshot` later and may be newer than W, which
   the following `ObserveDataUpdated` repeats.
 
-The module keeps the same order. One mutex serializes the arrival of the first development
+The module keeps the same order. An upgrade stores the new transport of its session and then takes
+the lock of each queue; the callback reads the transport of a new socket under that lock, so one of
+the two tells the client. One mutex serializes the arrival of the first development
 client with `Observe` and the departure of the last with `stop`; `Notify` never takes it. The
 list of clients is replaced as a whole and read by `Notify` without a lock, and the lock of
 each queue is held only to test or change the view and to append or take records. The worker
@@ -641,8 +646,8 @@ with the sockets of the server, and [CHANGELOG](../v2/CHANGELOG.md) has the numb
 `Instrument` is called before `NewServer`: it adds hooks and wraps the adapter factory.
 `Start` creates the admin namespace and admits clients. Goroutines and the ticker exist only
 while an admin client is connected, and the observer is registered only while one is connected
-in development mode. Without one, the hooks keep the number of polling sessions and the
-transport of each session, and nothing else.
+in development mode. Without one, the hooks keep the number of polling sessions and, in
+development mode, the transport of each session, and nothing else.
 
 - One `Instrument` belongs to one server, and one server has one. `Instrument` returns an
   error for options that an earlier call returned: it recognizes its own factory in
@@ -676,6 +681,8 @@ transport of each session, and nothing else.
 - `Admin.Close` waits for a worker that may run `RedactData`, `RedactArguments` or a
   `MarshalJSON` of the application. It must not be called from one of them, nor from a hook or a
   log handler of the server, which can run on a goroutine that it waits for.
+- `RedactData` and `RedactArguments` must not panic, which ends the process as in a handler, nor
+  end their goroutine with `runtime.Goexit`: the admin client is then disconnected.
 
 ## Connecting the UI
 

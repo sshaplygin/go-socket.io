@@ -51,7 +51,9 @@ described in [PROTOCOL.md](PROTOCOL.md#engineio-protocol-v3).
   write timeout below. A `PONG` counts only as the answer to a `PING` that has been written, and
   once; any other one is ignored. A polling client that sends `PONG`s and never polls gets no
   `PING`, so its session ends with `ping timeout`, where the Node server lets each `PONG`
-  extend it. A `PING` from the
+  extend it. Only a `PONG` ends the wait: the Node server also starts `pingTimeout` again, once for each
+  `PING`, when another packet arrives while the `PONG` is due, so a client whose large message delays its
+  `PONG` for longer than `pingTimeout` keeps its session there and loses it here. A `PING` from the
   client is not answered: it closes the session with reason `transport error` and
   `invalid heartbeat direction`, as on the Node server. The Go client (`engineio/client`)
   sends no `PING`; its `NextReader` answers each `PING` with `PONG`, and when no `PING`
@@ -163,7 +165,9 @@ described in [PROTOCOL.md](PROTOCOL.md#engineio-protocol-v3).
   body is UTF-8, whatever charset the header names. A POST body is read up to the transport's `MaxPayload` (default 1 MiB,
   `polling.Transport.MaxPayload`) before it is decoded: an announced or actual size over it is
   HTTP 413 and delivers nothing; a malformed body is HTTP 400, delivers nothing and ends
-  the session. The server does not limit its responses: a response carries every packet the
+  the session. A POST refused for its content type or its size does not end the session: the server goes
+  on until the client sends `CLOSE` or the ping timeout, where the Node server ends it at once with
+  `transport error`. The server does not limit its responses: a response carries every packet the
   session writers hand over at once. The Go client reads a response (and the open
   response) up to the same `MaxPayload`; a longer one ends the session with
   `payload.ErrTooLarge`, which readers see, and a longer poll response also with `CLOSE`. The client batches its POSTs up to the
@@ -285,7 +289,9 @@ server->>server: close old conn
   as a CORS preflight (HTTP 200, with the CORS headers unless `DisableCORS` is set). On the websocket transport it gets
   the WebSocket transport's rejection of a request that is not an upgrade (HTTP 405 from
   `gobwas/ws`, below) and is logged with `reason="accept"`.
-  A failed transport accept (HTTP 502), a writer without `http.Hijacker` (HTTP 501), a
+  A handshake with a server that has been closed (`engineio.Server.Close`; `Shutdown` or `Close` of a
+  Socket.IO server from its beginning) gets HTTP 503 with the plain text `server shutting down`, before
+  any other check. A failed transport accept (HTTP 502), a writer without `http.Hijacker` (HTTP 501), a
   rejected polling POST (HTTP 400 or 413, above) and a poll whose write deadline has passed
   (HTTP 500) are plain text.
   So are the WebSocket transport's own handshake answers: HTTP 403 when `CheckOrigin` refuses

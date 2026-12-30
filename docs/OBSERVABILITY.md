@@ -418,8 +418,13 @@ the hook, so that a handler can add the trace of the application. A failed opera
 
 `transport` in `handshake start` and `request rejected` is the name in the request. `dir` is `in` or
 `out`, seen from the server, `frame` is `text` or `binary`, and `payload` is the preview, present
-only when there is one. The other records of the engineio packages name a failure with `err` that no
-hook has, such as a connection that does not close. They are at DEBUG, except
+only when there is one. The other records of the engineio packages name with `err` a failure of one
+step, such as a connection that does not close, and most of these have no hook. Three come in addition to
+the record of a hook, so do not count them: `engineio: unsupported content type` and
+`engineio: post payload failed` before the `request rejected` of the same POST, and
+`engineio: upgrade probe failed` before an `upgrade end`, whose `err` is that failure unless the upgrade
+timed out or the session closed. `engineio: upgrade noop failed` is no fault: a `NOOP` that waits for a
+poll when `UPGRADE` arrives or the session closes ends so. These records are at DEBUG, except
 `engineio: close reader failed` of a client, at WARN when its `Dial` cannot close the reader of the
 `OPEN` packet. On the server they have the context of the request, session or upgrade. A record of
 a client has `context.Background()`.

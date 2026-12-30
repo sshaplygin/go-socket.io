@@ -485,7 +485,11 @@ Differences from the Node server:
   websocket often: the end arrives before their handlers have started. Node handles them when
   the client closes its connection, and also loses some when the client calls `disconnect()`.
   The handler that runs goes on, and at most 64 such sockets of a session may have one: with
-  the 65th the session ends with `handler queue full`. Node has no limit.
+  the 65th the session ends with `handler queue full`. Node has no limit. A hook of `Options.Hooks`
+  for the end of a socket, and the record that the server writes behind it, count as such a handler.
+  The hooks and records of the CONNECTs that the server refuses have a bound of 64 as well:
+  [OBSERVABILITY.md](OBSERVABILITY.md#socketio-hooks) (*Goroutines*) says when a slow log handler
+  reaches them.
 - An event without a handler is acknowledged with `unknown_event` when the namespace has no
   `OnRaw`, one whose payload does not decode with `invalid_payload`, and one whose handler
   failed with `internal_error`; the text of the error stays on the server. A handler without a

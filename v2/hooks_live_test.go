@@ -479,6 +479,7 @@ func TestHooksCoverEveryHookPoint(t *testing.T) {
 		done, cancel := context.WithCancel(bg)
 		cancel()
 		f.queued(f.session(p.conn.ID()), 0)
+		receive(t, f.srv.userCode.returned()) // the task of the last CONNECT has returned
 		require.NoError(t, f.srv.Shutdown(done))
 	})
 }

@@ -89,10 +89,11 @@ freeze:
 .PHONY: g2
 g2: graph freeze fixtures
 
-# The compile fixtures and the inventory check of g2.
+# The compile fixtures and the inventory check of g2, and the hook and record lists of
+# docs/OBSERVABILITY.md.
 .PHONY: fixtures
 fixtures:
-	go test -count=1 -run '^(TestCompileContracts|TestInventory.*)$$' .
+	go test -count=1 -run '^(TestCompileContracts|TestInventory.*|TestObservabilityDocLists)$$' .
 
 # First the isolation check (the Stage 1b DoD line "_experiments stays standalone", see
 # docs/ROADMAP.md): no root-module import of an _experiments package, no go.work, every

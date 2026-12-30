@@ -10,6 +10,14 @@ are recorded in Git commits and PRs; see the [contribution policy](../CONTRIBUTI
 
 ### Added
 
+- Commands on a selection of sockets (roadmap stage 5, B2). `Namespace.Commands` returns the
+  `SocketCommander` of the adapter, an optional capability that the in-memory adapter has:
+  `SocketsJoin`, `SocketsLeave` and `DisconnectSockets`, which ends the sockets or closes their
+  connections. `LocalCommander`, which `Namespace.LocalSockets` implements, applies a command to
+  one socket for an adapter of another module.
+- `BroadcastOperator.SendPacket` broadcasts an event with any number of arguments.
+- `Socket.Flush` waits until the messages queued before it are written, so that a sender can stay
+  below the limits of the outbound queue.
 - The state of a socket (roadmap 2.3, stage S3). `Socket.Handshake` returns a copy of the
   request that opened the connection, which an upgrade does not change, and the `auth` payload;
   `RemoteHeader` and `URL` return its header and URL, `RemoteAddr` and `LocalAddr` the addresses

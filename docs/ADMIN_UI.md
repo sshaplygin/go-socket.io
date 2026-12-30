@@ -6,7 +6,9 @@ supported features, authentication, redaction, buffering, synchronization and th
 declarations of roadmap stage 5L-B. It covers one server with the memory adapter; the
 cluster contract is added by stage 5C ([ROADMAP.md](ROADMAP.md), Stage 5).
 
-**Status:** nothing described here is implemented. The declarations in
+**Status:** the commands of the root package are implemented (`v2/commands.go`, stage B2):
+`SocketCommander`, `CommandResult`, `Namespace.Commands`, `LocalCommander`, `Socket.Flush` and
+`BroadcastOperator.SendPacket`. The other declarations in
 [Root package](#root-package-additions) and [Module contrib/admin](#module-contribadmin)
 are contract text of 5L-B; no Go file declares them.
 
@@ -660,8 +662,8 @@ and WebSocket-only are advanced options. The UI requests with credentials, polli
 
 ## Root package additions
 
-Contract of 5L-B, not declared yet. All are additive to the frozen contract
-([API.md](API.md#frozen-contract)).
+Contract of 5L-B; the status above names what is declared. All are additive to the frozen
+contract ([API.md](API.md#frozen-contract)).
 
 ```go
 package socketio
@@ -756,11 +758,14 @@ func (s *Server) Namespaces() []NamespaceInfo
 func (s *Socket) Snapshot() RemoteSocket
 
 // Flush waits until the messages queued on the session before the call have been written
-// to the transport; those of a socket whose CONNECT is not answered yet wait for the answer.
-// It returns the error of ctx, or one matching ErrSocketClosed.
+// to the transport. The messages of a socket whose CONNECT is not answered yet wait for the
+// answer; its Flush waits for them, and that of another socket of the session does not.
+// It returns the error of ctx, or one matching ErrSocketClosed, also when the socket ends
+// before its messages are written.
 func (s *Socket) Flush(ctx context.Context) error
 
-// SendPacket broadcasts the EVENT p, without an acknowledgement ID, to the selection.
+// SendPacket broadcasts the EVENT p, without an acknowledgement ID, to the selection. A packet
+// that cannot be encoded or is over a limit of Options does not reach the adapter.
 func (b BroadcastOperator) SendPacket(ctx context.Context, p parser.Packet) (BroadcastResult, error)
 
 // MemoryAdapter is the AdapterFactory that a nil Options.Adapter selects.

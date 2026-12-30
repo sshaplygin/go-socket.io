@@ -442,8 +442,11 @@ func (s *Server) begin() (open []*session, refused <-chan struct{}) {
 // when ctx ends.
 //
 // A nil error means that the queues were written to the connections, not that the clients
-// have received them. Over websocket the connection is closed right after the last message,
-// and a client that is sending at that moment can lose messages it has not read yet.
+// have received them. Over websocket a close frame and a FIN follow the last message, and the
+// socket stays open in the background to discard what the client still sends: until the client
+// closes, at most 1 MiB and at most about a second. This goes on after Shutdown has returned. A
+// client that is sending can lose messages it has not read yet when it sends more than that, or
+// when the process exits right after Shutdown, because the connection is then reset.
 //
 // The error also carries the errors of the Adapter.Close calls that have returned. Shutdown is
 // idempotent, may be called together with Close and closes each adapter once.

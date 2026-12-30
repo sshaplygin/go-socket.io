@@ -686,7 +686,14 @@ func (s *Session) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 
 func (s *Session) nextReader() (frame.Type, packet.Type, io.ReadCloser, error) {
 	for {
-		conn, name := s.current()
+		s.upgradeLocker.RLock()
+		conn, name, closed := s.conn, s.transport, s.closed
+		s.upgradeLocker.RUnlock()
+		if closed {
+			// What a closed session has not read is dropped, the rest of a body too: its
+			// connection may still have it.
+			return 0, 0, nil, io.EOF
+		}
 		ft, pt, r, err := conn.NextReader()
 		if err != nil {
 			if op, ok := err.(payload.Error); ok && op.Temporary() {

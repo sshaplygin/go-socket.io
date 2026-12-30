@@ -458,3 +458,24 @@ func TestUpgradeWaitsBehindReaderHook(t *testing.T) {
 		})
 	}
 }
+
+// TestClosedSessionReadsNoMore: a session that is closed while its reader is inside a body reads
+// and reports no other packet of that body.
+func TestClosedSessionReadsNoMore(t *testing.T) {
+	const noops, last = 1000, 10
+	var conn engineio.Conn
+	var calls atomic.Int32
+	f := newGuardFixture(t, &engineio.Options{Hooks: &engineio.Hooks{
+		PacketRead: func(context.Context, engineio.SessionInfo, engineio.PacketInfo) {
+			if calls.Add(1) == last {
+				assert.NoError(t, conn.Close())
+			}
+		},
+	}})
+	conn = f.openPolling(t)
+	read := make(chan struct{})
+	go readMessages(conn, read)
+	request(t, http.MethodPost, f.url+"/?EIO=4&transport=polling&sid="+conn.ID(), strings.TrimSuffix(strings.Repeat("6\x1e", noops), "\x1e"), nil)
+	receive(t, read, "end of the reader")
+	require.Equal(t, int32(last), calls.Load())
+}

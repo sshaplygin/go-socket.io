@@ -57,7 +57,7 @@ func TestNewSessionRegistersBeforeHandshake(t *testing.T) {
 
 	var hs handshake
 	s.startHandshake(&hs, httptest.NewRequest(http.MethodGet, "/", nil), "polling")
-	ses, err := s.newSession(&hs, conn, "polling")
+	ses, err := s.newSession(&hs, conn, "polling", nil)
 	require.NoError(t, err)
 
 	_, ok := s.sessions.Get(ses.ID())

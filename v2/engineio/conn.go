@@ -31,6 +31,8 @@ type Conn interface {
 	LocalAddr() net.Addr
 	RemoteAddr() net.Addr
 	RemoteHeader() http.Header
+	// SetContext sets the value that Context returns, nil until then. The two must not be called
+	// at the same time.
 	SetContext(v interface{})
 	Context() interface{}
 }

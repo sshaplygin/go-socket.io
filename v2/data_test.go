@@ -177,79 +177,8 @@ func TestData(t *testing.T) {
 		require.Equal(t, []Room{"Error", "logged"}, roomsOf(s))
 	})
 
-	// A MarshalJSON that blocks delays its caller and nothing of the socket.
-	t.Run("blocked encoding", func(t *testing.T) {
-		f := start(t, Options{Engine: engineio.Options{PingInterval: 10 * time.Millisecond, PingTimeout: time.Hour}})
-		n := f.namespace("/")
-		handled := make(chan *Socket, 1)
-		require.NoError(t, NewEvent[string]("x").Handle(n, func(_ context.Context, s *Socket, _ string) error { handled <- s; return nil }))
-		p := f.poller()
-		f.waitStack("(*Session).ping(") // the PING waits for a poll and precedes the CONNECT ack
-		s := f.join(p)
-		h := newHold(t)
-		SetData(s, encodes(func() (any, error) { return "encoded", h.run(bg, s) }))
-		count := make(chan int, 1)
-		go func() {
-			n, _ := n.RoomLen(bg, s.ID())
-			count <- n
-		}()
-		h.next()
-		require.Equal(t, http.StatusOK, p.post(`42["x","1"]`))
-		require.Same(t, s, receive(t, handled))
-		for range 5 {
-			require.Equal(t, []string{"2"}, p.raw())
-			require.Equal(t, http.StatusOK, p.post("3"))
-		}
-		require.NoError(t, s.Join("a"))
-		SetData(s, "another")
-		require.Empty(t, count)
-		h.let(nil)
-		require.Equal(t, 1, receive(t, count))
-	})
-
-	// A MarshalJSON uses its socket while an event of the socket arrives and is handled.
-	t.Run("encoding uses the socket", func(t *testing.T) {
-		overTransports(t, func(t *testing.T, tr transport.Transport) {
-			f := start(t, Options{})
-			n := f.namespace("/")
-			handled := make(chan struct{}, 1)
-			require.NoError(t, NewEvent[string]("x").Handle(n, func(context.Context, *Socket, string) error { handled <- struct{}{}; return nil }))
-			p := f.dial(tr)
-			s := f.connect(p, "/")
-			h := newHold(t)
-			rooms := func() []Room {
-				rooms := s.Rooms()
-				slices.Sort(rooms)
-				return rooms
-			}
-			SetData(s, encodes(func() (any, error) {
-				before := rooms()
-				err := news.Emit(bg, s, "before")
-				_ = h.run(bg, s) // an event arrives and is handled
-				return [][]Room{before, rooms()}, errors.Join(err, news.Emit(bg, s, "after"))
-			}))
-			type result struct {
-				found []RemoteSocket
-				err   error
-			}
-			done := make(chan result, 1)
-			go func() {
-				found, err := n.adapter.FetchSockets(bg, BroadcastOptions{})
-				done <- result{found, err}
-			}()
-			h.next()
-			p.send(`2["x","1"]`)
-			receive(t, handled)
-			require.NoError(t, s.Join(s.ID()+"+"))
-			h.let(nil)
-			got := receive(t, done)
-			require.NoError(t, got.err)
-			require.Len(t, got.found, 1)
-			require.JSONEq(t, fmt.Sprintf(`[[%q],[%q,%q]]`, s.ID(), s.ID(), s.ID()+"+"), string(got.found[0].Data))
-			require.Equal(t, `2["news","before"]`, p.next())
-			require.Equal(t, `2["news","after"]`, p.next())
-		})
-	})
+	t.Run("blocked encoding", func(t *testing.T) { blockedEncoding(t, func(*fixture) {}) })
+	t.Run("encoding uses the socket", func(t *testing.T) { busyEncoding(t, func(*fixture) {}) })
 
 	t.Run("at the same time", func(t *testing.T) {
 		f := start(t, Options{})
@@ -283,4 +212,80 @@ func TestData(t *testing.T) {
 			require.False(t, ok)
 		})
 	}
+}
+
+// blockedEncoding: a MarshalJSON that blocks delays its caller and nothing of the socket.
+func blockedEncoding(t *testing.T, prepare func(*fixture)) {
+	f := start(t, Options{Engine: engineio.Options{PingInterval: 10 * time.Millisecond, PingTimeout: time.Hour}})
+	prepare(f)
+	n := f.namespace("/")
+	handled := make(chan *Socket, 1)
+	require.NoError(t, NewEvent[string]("x").Handle(n, func(_ context.Context, s *Socket, _ string) error { handled <- s; return nil }))
+	p := f.poller()
+	f.waitStack("(*Session).ping(") // the PING waits for a poll and precedes the CONNECT ack
+	s := f.join(p)
+	h := newHold(t)
+	SetData(s, encodes(func() (any, error) { return "encoded", h.run(bg, s) }))
+	count := make(chan int, 1)
+	go func() {
+		n, _ := n.RoomLen(bg, s.ID())
+		count <- n
+	}()
+	h.next()
+	require.Equal(t, http.StatusOK, p.post(`42["x","1"]`))
+	require.Same(t, s, receive(t, handled))
+	for range 5 {
+		require.Equal(t, []string{"2"}, p.raw())
+		require.Equal(t, http.StatusOK, p.post("3"))
+	}
+	require.NoError(t, s.Join("a"))
+	SetData(s, "another")
+	require.Empty(t, count)
+	h.let(nil)
+	require.Equal(t, 1, receive(t, count))
+}
+
+// busyEncoding: a MarshalJSON uses its socket while an event of the socket arrives and is handled.
+func busyEncoding(t *testing.T, prepare func(*fixture)) {
+	overTransports(t, func(t *testing.T, tr transport.Transport) {
+		f := start(t, Options{})
+		prepare(f)
+		n := f.namespace("/")
+		handled := make(chan struct{}, 1)
+		require.NoError(t, NewEvent[string]("x").Handle(n, func(context.Context, *Socket, string) error { handled <- struct{}{}; return nil }))
+		p := f.dial(tr)
+		s := f.connect(p, "/")
+		h := newHold(t)
+		rooms := func() []Room {
+			rooms := s.Rooms()
+			slices.Sort(rooms)
+			return rooms
+		}
+		SetData(s, encodes(func() (any, error) {
+			before := rooms()
+			err := news.Emit(bg, s, "before")
+			_ = h.run(bg, s) // an event arrives and is handled
+			return [][]Room{before, rooms()}, errors.Join(err, news.Emit(bg, s, "after"))
+		}))
+		type result struct {
+			found []RemoteSocket
+			err   error
+		}
+		done := make(chan result, 1)
+		go func() {
+			found, err := n.adapter.FetchSockets(bg, BroadcastOptions{})
+			done <- result{found, err}
+		}()
+		h.next()
+		p.send(`2["x","1"]`)
+		receive(t, handled)
+		require.NoError(t, s.Join(s.ID()+"+"))
+		h.let(nil)
+		got := receive(t, done)
+		require.NoError(t, got.err)
+		require.Len(t, got.found, 1)
+		require.JSONEq(t, fmt.Sprintf(`[[%q],[%q,%q]]`, s.ID(), s.ID(), s.ID()+"+"), string(got.found[0].Data))
+		require.Equal(t, `2["news","before"]`, p.next())
+		require.Equal(t, `2["news","after"]`, p.next())
+	})
 }

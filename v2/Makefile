@@ -1,5 +1,5 @@
 # The example applications of the v2 API. All others are written against the v1 API.
-EXAMPLES := _examples/observability
+EXAMPLES := _examples/admin _examples/observability
 LEGACY_EXAMPLES := $(filter-out $(EXAMPLES),$(patsubst %/go.mod,%,$(wildcard _examples/*/go.mod)))
 EXPERIMENTS := $(patsubst %/go.mod,%,$(wildcard _experiments/*/go.mod))
 CONTRIB := $(patsubst %/go.mod,%,$(wildcard contrib/*/go.mod))
@@ -133,3 +133,18 @@ contrib:
 			&& golangci-lint run --config "$(CURDIR)/.golangci.yml" ./... \
 			&& go test -race -count=1 ./... && go test -count=1 ./...); \
 	done
+	cd contrib/admin && go vet -tags browsertest ./browsertest \
+		&& golangci-lint run --config "$(CURDIR)/.golangci.yml" --build-tags browsertest ./browsertest
+
+# The tests of contrib/admin with the official Admin UI in a headless Chrome: $CHROME, or the
+# google-chrome, chromium or chrome of PATH. Needs admin-browser-deps, which needs Node.
+# ADMIN_BROWSER_COUNT repeats the tests; ADMIN_BROWSER_SHOTS=<directory> keeps pictures of the pages.
+ADMIN_BROWSER_COUNT ?= 1
+
+.PHONY: admin-browser
+admin-browser:
+	cd contrib/admin && go test -race -tags browsertest -count=$(ADMIN_BROWSER_COUNT) -timeout 30m -v ./browsertest
+
+.PHONY: admin-browser-deps
+admin-browser-deps:
+	npm ci --ignore-scripts --no-audit --no-fund --prefix contrib/admin/testdata

@@ -69,6 +69,7 @@ func outputs(dir string, d *decision) ([]output, error) {
 			add("experiments_v2", r.experiments)
 			add("contrib_v2", r.contrib)
 			add("conformance_v2", r.conformance)
+			add("browser_v2", r.browser)
 		}
 		add("bench_"+mod, benchList)
 		bench = bench || benchList != ""

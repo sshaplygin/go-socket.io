@@ -40,6 +40,7 @@ jobs:
       experiments_v2: ${{ steps.classify.outputs.experiments_v2 }}
       contrib_v2: ${{ steps.classify.outputs.contrib_v2 }}
       conformance_v2: ${{ steps.classify.outputs.conformance_v2 }}
+      browser_v2: ${{ steps.classify.outputs.browser_v2 }}
       sync: ${{ steps.classify.outputs.sync }}
     steps:
       - uses: actions/checkout@v7
@@ -624,6 +625,7 @@ jobs:
           check-latest: true
           cache-dependency-path: |
             v2/go.sum
+            v2/_examples/admin/go.sum
             v2/_examples/observability/go.sum
       - name: Install golangci-lint
         # As in experiments-v2: make examples lints each module.
@@ -679,9 +681,40 @@ jobs:
       - name: Vet, format, lint and test every contrib module
         run: make contrib
 
+  # contrib/admin with the official Admin UI, which contrib/admin/testdata/package-lock.json pins, in
+  # headless Chrome. ubuntu-latest has Chrome installed.
+  test-v2-browser:
+    name: Test v2 browser (Admin UI, Chrome)
+    needs: changes
+    if: needs.changes.outputs.browser_v2 == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    defaults:
+      run:
+        working-directory: v2
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-go@v7
+        with:
+          go-version: stable
+          check-latest: true
+          cache-dependency-path: |
+            v2/go.sum
+            v2/contrib/admin/go.sum
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 'lts/*'
+      # As in test-v1-browser.
+      - name: Allow the Chrome sandbox
+        run: sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
+      - name: Install the pinned Admin UI and client
+        run: make admin-browser-deps
+      - name: Browser tests
+        run: make admin-browser
+
   ci-ok:
     name: ci-ok
-    needs: [changes, conformance, sync-check, gates-v1, gates-v2, lint-v1, lint-v2, test-v1, test-v2, test-v1-browser, stress-v1, jsonv2-v1, min-go-v1, min-go-v2, conformance-v2, examples-v1, examples-v2, experiments-v2, contrib-v2]
+    needs: [changes, conformance, sync-check, gates-v1, gates-v2, lint-v1, lint-v2, test-v1, test-v2, test-v1-browser, stress-v1, jsonv2-v1, min-go-v1, min-go-v2, conformance-v2, examples-v1, examples-v2, experiments-v2, contrib-v2, test-v2-browser]
     if: always()
     runs-on: ubuntu-latest
     timeout-minutes: 5

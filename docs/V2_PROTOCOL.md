@@ -308,8 +308,9 @@ Deliberate differences from the Node.js parser:
 
 - Missing EVENT, ACK or CONNECT_ERROR data is rejected, although Node's decoder
   accepts an absent payload. CONNECT may omit data; DISCONNECT must omit it.
-- A namespace in a header must start with `/` and end its header with a comma, and
-  contains no comma, NUL, CR or LF. The default namespace is returned as `/`.
+- A namespace in a header must start with `/` and contains no comma, NUL, CR or LF. The
+  default namespace is returned as `/`. The comma behind a namespace that ends the envelope
+  is written and, as by Node, not required.
 - Attachment counts are unsigned decimal digits and positive; `1.0` and `1e0` are
   rejected, and so is a count of zero, as by 4.2.7.
 - An acknowledgement ID above 2^53-1 is rejected. Leading zeros are accepted and

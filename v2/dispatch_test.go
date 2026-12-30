@@ -659,17 +659,18 @@ func TestOrdering(t *testing.T) {
 		}
 	})
 
-	// The events race with Disconnect: none starts after it has returned.
+	// The events race with Disconnect: after it has returned only the first line of a handler can
+	// follow whose start was decided before.
 	t.Run("events and Disconnect", func(t *testing.T) {
 		f := start(t, Options{})
 		n := f.namespace("/")
-		var ended, started, after atomic.Int32
-		f.raw(n, func(ctx context.Context, _ *Socket, _ RawEvent) error {
-			started.Add(1)
-			// One that was decided before the end can still reach its first line.
-			if ended.Load() != 0 && ctx.Err() == nil {
+		var ended atomic.Bool
+		var after atomic.Int32
+		f.raw(n, func(context.Context, *Socket, RawEvent) error {
+			if ended.Load() {
 				after.Add(1)
 			}
+			runtime.Gosched() // so that events wait
 			return nil
 		})
 		p := f.dial(nil)
@@ -677,19 +678,24 @@ func TestOrdering(t *testing.T) {
 		for range 200 {
 			s = f.connect(p, "/")
 			var wg sync.WaitGroup
+			some := make(chan struct{})
 			wg.Go(func() {
-				for range 20 {
+				for i := range 40 {
 					s.receive(event(`["x"]`))
+					if i == 10 {
+						close(some)
+					}
 				}
 			})
+			<-some
 			require.NoError(t, s.Disconnect())
-			ended.Store(1)
+			ended.Store(true)
 			wg.Wait()
 			f.idle()
-			ended.Store(0)
+			require.LessOrEqual(t, after.Swap(0), int32(1))
+			ended.Store(false)
 			require.Equal(t, "1", p.next())
 		}
-		require.Zero(t, after.Load())
 		f.quiet(s.ses, s)
 	})
 }

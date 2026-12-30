@@ -533,7 +533,10 @@ Differences from the Node server:
 - The JSON of a message nests at most 64 levels of arrays and objects, the array of the event or
   acknowledgement and the placeholder of an attachment included. No option changes that. The
   session of a client that sends more ends with `parse error`, and an event to send with more is
-  refused with `parser.ErrDepth`, after which the session goes on. Node has no limit.
+  refused with `parser.ErrDepth`, after which the session goes on. Node has no limit for a message
+  without attachments. `socket.io-parser` 4.2.8, and not 4.2.7, refuses a message with attachments
+  whose arrays nest deeper than 100 levels, the array of the event included, which is above this
+  limit.
 - `Engine.MaxPayload` applies before these limits: over websocket to each message, the type
   byte included, and over polling to the body of a request, with attachments in base64. With
   the default options an envelope of 1 MiB therefore never reaches `MaxEventBytes`, and

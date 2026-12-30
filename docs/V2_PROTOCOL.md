@@ -332,8 +332,10 @@ one client. Compared with `socket.io` 4.8.4 on `engine.io` 6.6.13, with `socket.
   `timeout()` `(timeoutError, err, result)`. `Namespace.OnRaw` and `Socket.RequestAck` leave the
   arguments to the application. An event that is an `Args2` has two arguments, a `struct{}`
   none, and every other type one.
-- Acknowledgement IDs start at 0. A session does not use one twice, whatever the namespace and
-  however often it connects; Node counts in each namespace.
+- Acknowledgement IDs start at 0 and are counted in each namespace for all its clients. An
+  answer that a client sends late, also over a new connection, completes no other request. That
+  holds while the server lives: after a restart, or when the client reaches another server
+  behind the same address, the IDs begin again and an old answer can meet a new request.
 - `Socket.Join`, `Leave` and the selection of a broadcast work as in Node, the room of the
   socket ID included. A socket that has ended is in no room.
 - `Server.Shutdown` and `Server.Close` send no DISCONNECT: the client sees a lost transport

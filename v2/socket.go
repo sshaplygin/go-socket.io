@@ -269,11 +269,13 @@ func (s *Socket) submit(g group, id uint64, reply chan parser.Packet) error {
 //
 // Besides the errors of SendPacket, the error matches ErrTooManyPendingAcks when
 // Options.MaxPendingAcks requests of the socket wait already, and ErrAckIDExhausted when the
-// session has used every ID; nothing is sent then. A request that is refused with an error of
-// SendPacket or with ErrTooManyPendingAcks can use up an ID, so the IDs that a client sees can
-// have gaps. The wait ends with an error that matches
+// namespace has used every ID; nothing is sent then. The namespace counts the requests of all
+// its sockets, and one that is refused with an error of SendPacket or with
+// ErrTooManyPendingAcks can use up an ID, so the IDs that a client sees have gaps. The wait ends with an error that matches
 // ErrAckTimeout after Options.AckTimeout, ErrSocketClosed when the socket ends, or the error
-// of ctx when ctx ends first. An answer that arrives later is dropped.
+// of ctx when ctx ends first. An answer that arrives later is dropped, also when the client
+// has connected again and sends it over the new connection. Only a server that was started
+// anew counts from 0 again and can take such an answer for that to a request of its own.
 //
 // Before the client has its CONNECT ack it cannot answer, so a wait in Namespace.OnConnect
 // lasts until its ctx ends, and the client is then rejected: the error matches that of ctx or
@@ -287,7 +289,7 @@ func (s *Socket) RequestAck(ctx context.Context, p parser.Packet) (parser.Argume
 	}
 	timeout := time.NewTimer(s.nsp.srv.opts.AckTimeout)
 	defer timeout.Stop()
-	id, err := s.ses.ackID()
+	id, err := s.nsp.ackID()
 	if err != nil {
 		return parser.Arguments{}, err
 	}

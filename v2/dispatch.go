@@ -266,7 +266,7 @@ func (r *responder) send(g group) error {
 }
 
 // resolve completes the request that p answers. A late, repeated or unknown ID completes
-// nothing: an ID is used once in a session. It runs on the reader.
+// nothing: an ID is used once in a namespace. It runs on the reader.
 func (s *Socket) resolve(p parser.Packet) {
 	if p.ID == nil || !s.settleAck(*p.ID, &p) {
 		s.ses.dropped(p)

@@ -35,7 +35,7 @@ var (
 	// ErrTooManyAttachments rejects a message past Options.MaxAttachments.
 	ErrTooManyAttachments = errors.New("socketio: too many attachments")
 
-	// ErrAckIDExhausted rejects new ack requests once the IDs of an Engine.IO
-	// connection reached the JavaScript safe integer maximum (2^53-1).
+	// ErrAckIDExhausted rejects new ack requests to the sockets of a namespace once its
+	// IDs reached the JavaScript safe integer maximum (2^53-1).
 	ErrAckIDExhausted = errors.New("socketio: ack ID space exhausted")
 )

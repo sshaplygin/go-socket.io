@@ -268,21 +268,22 @@ func TestEmitWithAck(t *testing.T) {
 		require.Equal(t, answer{value: "B"}, receive(t, b))
 		p.send(`31[null,"repeated"]`)
 
-		// An ID is not used again in the session: neither in another namespace nor after
-		// the namespace has connected again.
+		// An ID is not used again in the namespace, also after the client has connected to
+		// it again. Another namespace counts its own.
 		other := f.connect(p, "/b")
 		c := request(bg, other, "C")
-		require.Equal(t, `2/b,2["ask","C"]`, p.next())
+		require.Equal(t, `2/b,0["ask","C"]`, p.next())
 		p.send("1")
 		s = f.connect(p, "/")
 		d := request(bg, s, "D")
-		require.Equal(t, `23["ask","D"]`, p.next())
-		p.send(`32[null,"C"]`) // of the other namespace
-		p.send(`31[null,"B"]`) // of the socket before
+		require.Equal(t, `22["ask","D"]`, p.next())
+		p.send(`30[null,"A"]`) // of the socket before, and the ID of C in the other namespace
+		p.send(`31[null,"B"]`)
 		p.alive()
-		require.Equal(t, []uint64{3}, pending(s))
-		p.send(`3/b,2[null,"C"]`)
-		p.send(`33[null,"D"]`)
+		require.Equal(t, []uint64{2}, pending(s))
+		require.Equal(t, []uint64{0}, pending(other))
+		p.send(`3/b,0[null,"C"]`)
+		p.send(`32[null,"D"]`)
 		require.Equal(t, answer{value: "C"}, receive(t, c))
 		require.Equal(t, answer{value: "D"}, receive(t, d))
 		f.quiet(s.ses, s, other)
@@ -293,6 +294,31 @@ func TestEmitWithAck(t *testing.T) {
 			}
 		}
 		require.Equal(t, 6, dropped, "one record for each answer to no request")
+	})
+
+	// A client that has lost its session answers A over the next one, as a Node client does
+	// when the callback is called after it has reconnected.
+	t.Run("late answer over a new session", func(t *testing.T) {
+		overTransports(t, func(t *testing.T, tr transport.Transport) {
+			f := start(t, Options{})
+			f.namespace("/")
+			p := f.dial(tr)
+			a := request(bg, f.connect(p, "/"), "A")
+			require.Equal(t, `20["ask","A"]`, p.next())
+			require.NoError(t, p.conn.Close())
+			require.ErrorIs(t, receive(t, a).err, ErrSocketClosed)
+
+			p = f.dial(tr)
+			s := f.connect(p, "/")
+			b := request(bg, s, "B")
+			require.Equal(t, `21["ask","B"]`, p.next())
+			p.send(`30[null,"A"]`)
+			p.alive()
+			require.Equal(t, []uint64{1}, pending(s))
+			p.send(`31[null,"B"]`)
+			require.Equal(t, answer{value: "B"}, receive(t, b))
+			f.quiet(s.ses, s)
+		})
 	})
 
 	// Two ends of a request at the same time: whoever takes it out decides, and the caller
@@ -439,16 +465,16 @@ func TestAckLimits(t *testing.T) {
 		require.True(t, s.Connected())
 		require.Equal(t, []uint64{0, 1}, pending(s))
 		c := request(bg, other, "c") // each socket has its own
-		require.Equal(t, `2/b,3["ask","c"]`, p.next(), "the refused request was not sent")
+		require.Equal(t, `2/b,0["ask","c"]`, p.next(), "the refused request was not sent")
 		require.NoError(t, s.SendPacket(bg, event(`["plain"]`)))
 		require.Equal(t, `2["plain"]`, p.next())
 		p.send(`30[null,"A"]`)
 		require.Equal(t, answer{value: "A"}, receive(t, a))
 		d := request(bg, s, "d")
-		require.Equal(t, `24["ask","d"]`, p.next())
-		p.send(`34[null,"D"]`)
+		require.Equal(t, `23["ask","d"]`, p.next(), "the refused request has used up its ID")
+		p.send(`33[null,"D"]`)
 		p.send(`31[null,"B"]`)
-		p.send(`3/b,3[null,"C"]`)
+		p.send(`3/b,0[null,"C"]`)
 		require.Equal(t, answer{value: "B"}, receive(t, b))
 		require.Equal(t, answer{value: "C"}, receive(t, c))
 		require.Equal(t, answer{value: "D"}, receive(t, d))
@@ -456,21 +482,23 @@ func TestAckLimits(t *testing.T) {
 
 	t.Run("IDs", func(t *testing.T) {
 		f := start(t, Options{})
-		f.namespace("/")
+		n := f.namespace("/")
 		f.namespace("/b")
 		p := f.dial(nil)
 		s := f.connect(p, "/")
-		s.ses.mu.Lock()
-		s.ses.nextAck = parser.MaxID
-		s.ses.mu.Unlock()
+		n.acks.Store(parser.MaxID)
 		last := request(bg, s, "last")
 		require.Equal(t, fmt.Sprintf(`2%d["ask","last"]`, uint64(parser.MaxID)), p.next())
 		for range 3 {
 			_, err := ask.EmitWithAck(bg, s, "more")
 			require.ErrorIs(t, err, ErrAckIDExhausted)
 		}
-		_, err := ask.EmitWithAck(bg, f.connect(p, "/b"), "more")
-		require.ErrorIs(t, err, ErrAckIDExhausted, "the IDs are of the session")
+		_, err := ask.EmitWithAck(bg, f.connect(f.dial(nil), "/"), "more")
+		require.ErrorIs(t, err, ErrAckIDExhausted, "the IDs are of the namespace")
+		other := request(bg, f.connect(p, "/b"), "other")
+		require.Equal(t, `2/b,0["ask","other"]`, p.next())
+		p.send(`3/b,0[null,"yes"]`)
+		require.Equal(t, answer{value: "yes"}, receive(t, other))
 		p.send(fmt.Sprintf(`3%d[null,"yes"]`, uint64(parser.MaxID)))
 		require.Equal(t, answer{value: "yes"}, receive(t, last))
 		p.alive()

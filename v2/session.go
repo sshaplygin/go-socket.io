@@ -94,8 +94,7 @@ type session struct {
 	tasks     map[*Socket]struct{} // at most Options.MaxConcurrentConnects
 	authBytes int                  // of waiting and of the pending sockets, at most Options.HandlerQueueBytes
 
-	nextAck  uint64 // the acknowledgement ID of the next request of any socket; an ID is used once
-	outlived int    // sockets that have ended and whose worker has not
+	outlived int // sockets that have ended and whose worker has not
 }
 
 // maxOutlived bounds session.outlived while the session is open. Without it a client could
@@ -250,18 +249,6 @@ func (ses *session) workerReturned() {
 	ses.mu.Lock()
 	defer ses.mu.Unlock()
 	ses.outlived--
-}
-
-// ackID returns the ID of a new request. None is used twice in the session, so a late answer
-// completes no other request, also after a namespace has connected again.
-func (ses *session) ackID() (uint64, error) {
-	ses.mu.Lock()
-	defer ses.mu.Unlock()
-	if ses.nextAck > parser.MaxID {
-		return 0, ErrAckIDExhausted
-	}
-	ses.nextAck++
-	return ses.nextAck - 1, nil
 }
 
 // read is the only reader of the connection. It runs until the connection ends, also while

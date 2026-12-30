@@ -17,6 +17,8 @@ are recorded in Git commits and PRs; see the [contribution policy](../CONTRIBUTI
   or an error with the code `internal_error`, `invalid_payload` or `unknown_event`.
   `Event.Emit`, `AckEvent.EmitWithAck` and `Socket.RequestAck` send to one socket, with one
   end for each request: the answer, `Options.AckTimeout`, its `ctx` or the end of the socket.
+  A namespace uses an acknowledgement ID once for all its sockets, so an answer that a client
+  sends after it has connected again completes no other request.
 - `Socket.Join`, `Socket.Leave` and `Event.EmitTo`. A broadcast is encoded once and its
   recipients share the bytes. `Namespace.LocalSockets` reaches the sockets that every
   middleware has accepted. A room joined in a middleware takes effect when all have passed,

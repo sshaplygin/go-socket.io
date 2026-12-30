@@ -8,6 +8,8 @@ import (
 	"log/slog"
 	"sync"
 	"sync/atomic"
+
+	"github.com/sshaplygin/go-socket.io/v2/parser"
 )
 
 // Namespace is a Socket.IO namespace. Server.Namespace is the only call that creates
@@ -34,6 +36,7 @@ type Namespace struct {
 	local      LocalSockets // nil only in the zero Namespace
 	adapter    Adapter      // set before registered
 	registered atomic.Bool
+	acks       atomic.Uint64 // the acknowledgement IDs taken (ackID)
 
 	mu       sync.RWMutex // see session for the lock order
 	calls    callbacks
@@ -93,6 +96,17 @@ func (n *Namespace) handler(name string) (handler, RawHandler) {
 	n.mu.RLock()
 	defer n.mu.RUnlock()
 	return n.handlers[name], n.raw
+}
+
+// ackID returns the ID of a new request to any socket of the namespace. None is used twice:
+// a client that reconnects can send an old answer over its new connection, and that then
+// completes no other request.
+func (n *Namespace) ackID() (uint64, error) {
+	id := n.acks.Add(1) - 1 // no process counts as far as the overflow of 64 bits
+	if id > parser.MaxID {
+		return 0, ErrAckIDExhausted
+	}
+	return id, nil
 }
 
 // Name returns the namespace name, or "" for a nil Namespace.

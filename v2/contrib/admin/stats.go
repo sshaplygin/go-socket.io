@@ -105,10 +105,25 @@ func (a *Admin) left(c *client) {
 	}
 }
 
-// sendStats sends server_stats to every receiver until stop is closed.
+// sendStats is the goroutine of the statistics. A hook or a log handler of the application that ends
+// it costs one tick at most: another one goes on with the ticker.
 func (a *Admin) sendStats(ticker *time.Ticker, stop chan struct{}) {
 	defer a.leaving.Done()
-	defer ticker.Stop()
+	returned := false
+	defer func() {
+		if returned {
+			ticker.Stop()
+			return
+		}
+		a.leaving.Add(1)
+		go a.sendStats(ticker, stop)
+	}()
+	a.sendTicks(ticker, stop)
+	returned = true
+}
+
+// sendTicks sends server_stats to every receiver until stop is closed.
+func (a *Admin) sendTicks(ticker *time.Ticker, stop chan struct{}) {
 	for {
 		select {
 		case <-stop:

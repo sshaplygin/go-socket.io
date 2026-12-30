@@ -1,11 +1,13 @@
 package admin
 
 import (
+	"context"
 	"encoding/json"
 	"maps"
 	"runtime"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"testing/synctest"
 	"time"
@@ -277,6 +279,47 @@ func TestReceiverChurn(t *testing.T) {
 		if receivers != 0 || stop != nil || counting || a.marks() != 0 {
 			t.Errorf("%d receivers, timer %v, counting %v, %d marks", receivers, stop != nil, counting, a.marks())
 		}
+	})
+}
+
+// TestStatsAfterExit has a hook of the application that ends the goroutine of the statistics. Their
+// timer goes on, for the clients that are there and for later ones.
+func TestStatsAfterExit(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		var exit atomic.Bool
+		srv, a, _ := start(t, socketio.Options{Hooks: &socketio.Hooks{MessageQueued: func(context.Context, socketio.EmitInfo) {
+			if exit.CompareAndSwap(true, false) {
+				runtime.Goexit()
+			}
+		}}}, Options{DisableAuth: true})
+		n := serve(t, srv)
+		first := n.connect(t)
+		first.send("0/admin,")
+		exit.Store(true)
+		time.Sleep(statsInterval)
+		synctest.Wait()
+		if exit.Load() {
+			t.Fatal("the hook was not called")
+		}
+		second := n.connect(t)
+		second.send("0/admin,")
+		received := func(c *app) (n int) {
+			for _, m := range c.messages() {
+				if strings.HasPrefix(m, `2/admin,["server_stats",`) {
+					n++
+				}
+			}
+			return n
+		}
+		before, beforeSecond := received(first), received(second)
+		time.Sleep(5 * statsInterval)
+		if n, m := received(first)-before, received(second)-beforeSecond; n != 5 || m != 5 {
+			t.Errorf("in 10 s one client got %d server_stats and the later one %d, want 5", n, m)
+		}
+		if err := a.Close(); err != nil {
+			t.Fatal(err)
+		}
+		noGoroutine(t)
 	})
 }
 

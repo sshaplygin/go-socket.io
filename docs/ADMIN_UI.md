@@ -687,6 +687,8 @@ development mode, the transport of each session, and nothing else.
 - The worker of a client that has ended calls functions of the application for the socket or the event
   at which it is and for no other one, and then ends. The place of the client in
   `MaxDevelopmentClients` is free before that.
+- A hook or a log handler that ends the goroutine of the statistics with `runtime.Goexit` costs the
+  clients one `server_stats` at most.
 - `Admin.Close` waits for a worker that may run `RedactData`, `RedactArguments` or a
   `MarshalJSON` of the application. It must not be called from one of them, nor from a hook or a
   log handler of the server, which can run on a goroutine that it waits for.

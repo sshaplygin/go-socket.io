@@ -131,6 +131,17 @@ type outbound struct {
 	sealed   bool
 	finished bool
 	closed   bool
+
+	added   uint64 // groups queued since the start
+	written uint64 // of these, in the same order
+	flushes []flush
+}
+
+// flush is a call of Socket.Flush that waits until the first position groups of the queue are
+// written.
+type flush struct {
+	position uint64
+	written  chan struct{} // closed then
 }
 
 func newOutbound(maxGroups, maxBytes int) *outbound {
@@ -202,6 +213,7 @@ func (q *outbound) settle(kept, size int, groups ...group) {
 // add queues g; mu is held.
 func (q *outbound) add(g group) {
 	q.count++
+	q.added++
 	q.bytes += g.size
 	q.groups = append(q.groups, g)
 	q.signal()
@@ -243,14 +255,45 @@ func (q *outbound) take(limit int) []group {
 	return groups
 }
 
-// done returns the budget of groups, which take returned.
-func (q *outbound) done(groups []group) {
+// done returns the budget of groups, which take returned, and tells the calls of flush when
+// they are written. After a failed write the session ends, and with it these calls.
+func (q *outbound) done(groups []group, written bool) {
 	q.mu.Lock()
 	defer q.mu.Unlock()
 	for i := range groups {
 		q.count--
 		q.bytes -= groups[i].size
 	}
+	if !written {
+		return
+	}
+	q.written += uint64(len(groups))
+	n := 0
+	for ; n < len(q.flushes) && q.flushes[n].position <= q.written; n++ {
+		close(q.flushes[n].written)
+	}
+	q.flushes = slices.Delete(q.flushes, 0, n)
+}
+
+// flush closes written once every group queued so far is written. A closed queue never does:
+// whoever closed it ends the socket that waits.
+func (q *outbound) flush(written chan struct{}) {
+	q.mu.Lock()
+	defer q.mu.Unlock()
+	switch {
+	case q.closed:
+	case q.written == q.added:
+		close(written)
+	default:
+		q.flushes = append(q.flushes, flush{q.added, written})
+	}
+}
+
+// unflush forgets a call of flush that no longer waits.
+func (q *outbound) unflush(written chan struct{}) {
+	q.mu.Lock()
+	defer q.mu.Unlock()
+	q.flushes = slices.DeleteFunc(q.flushes, func(f flush) bool { return f.written == written })
 }
 
 // seal stops the queue for the groups of the senders.
@@ -292,7 +335,7 @@ func (q *outbound) discard() {
 		q.count--
 		q.bytes -= q.groups[i].size
 	}
-	q.groups = nil
+	q.groups, q.flushes = nil, nil
 	q.closed = true
 	q.signal()
 }

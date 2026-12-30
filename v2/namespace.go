@@ -342,7 +342,8 @@ func (n *Namespace) Hooks() *Hooks {
 // LocalSockets returns the seam an adapter uses to reach the sockets of this server,
 // for adapters in other modules. It is never nil for a namespace that Server.Namespace
 // creates, from the call of the adapter factory on, and nil for a nil or zero Namespace.
-// It reaches the sockets that every middleware has accepted and that have not ended.
+// It reaches the sockets that every middleware has accepted and that have not ended. The value
+// also implements LocalCommander.
 func (n *Namespace) LocalSockets() LocalSockets {
 	if n == nil {
 		return nil

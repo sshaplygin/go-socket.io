@@ -51,7 +51,7 @@ type Socket struct {
 	acked     bool   // the CONNECT ack was queued
 	ended     bool
 	reason    string  // of the end
-	leaving   leaving // written only while the CONNECT is pending (connected)
+	leaving   leaving // written only while the CONNECT is pending (exit)
 	held      []group // sent while the CONNECT is pending, in order
 	kept      int     // groups reserved in the queue of the session: the answer and held
 	keptBytes int     // of these groups
@@ -68,6 +68,8 @@ type Socket struct {
 
 	data   *storedData // of SetData, nil without one
 	remote remoteHandshake
+
+	flushes []chan struct{} // the calls of Flush while the CONNECT is pending (outbound.flush)
 }
 
 var _ Endpoint = (*Socket)(nil)
@@ -162,7 +164,7 @@ func (s *Socket) finish(reason string, farewell *group) (crowded bool) {
 	}
 	s.held, s.early = nil, nil
 	s.queue, s.queued = nil, 0
-	s.acks = nil
+	s.acks, s.flushes = nil, nil
 	s.cancel()
 	// session.endSockets takes the absence of s for its end, and Shutdown then waits for the
 	// callbacks that are counted, so the worker is counted before the release.
@@ -194,9 +196,7 @@ func (s *Socket) farewell() *group {
 // packets already sent and the DISCONNECT, and OnDisconnect runs. An error of the callback, or
 // Options.ConnectTimeout, rejects the client as without the call.
 func (s *Socket) Disconnect() error {
-	if s.connected(leaveNamespace) {
-		s.leave(reasonServerDisconnect)
-	}
+	s.exit(leaveNamespace)
 	return nil
 }
 
@@ -219,27 +219,33 @@ func (s *Socket) Disconnect() error {
 // as with Disconnect: it takes effect when the CONNECT has ended, also when that is for
 // another reason, and the client gets the same packets for this namespace.
 func (s *Socket) Close() error {
-	if s.connected(leaveSession) {
-		s.ses.drain(reasonServerDisconnect)
-	}
+	s.exit(leaveSession)
 	return nil
 }
 
-// connected reports whether the client has the CONNECT ack and the socket has not ended. While
-// the CONNECT is pending, it records how the application leaves; the farther end stays.
-func (s *Socket) connected(how leaving) bool {
+// exit is Disconnect, or Close with leaveSession. While the CONNECT is pending, it records how
+// the application leaves; the farther end stays. It reports whether it found a socket that had
+// not ended.
+func (s *Socket) exit(how leaving) bool {
 	if s == nil || s.ses == nil {
 		return false
 	}
 	s.mu.Lock()
-	defer s.mu.Unlock()
-	if s.ended {
-		return false
-	}
-	if !s.acked {
+	ended, acked := s.ended, s.acked
+	if !ended && !acked {
 		s.leaving = max(s.leaving, how)
 	}
-	return s.acked
+	s.mu.Unlock()
+	switch {
+	case ended:
+		return false
+	case !acked:
+		return true
+	case how == leaveSession:
+		s.ses.drain(reasonServerDisconnect)
+		return true
+	}
+	return s.leave(reasonServerDisconnect)
 }
 
 // SendPacket implements Endpoint. It accepts an EVENT without an acknowledgement ID and
@@ -365,7 +371,18 @@ func (s *Socket) RequestAck(ctx context.Context, p parser.Packet) (parser.Argume
 // Join adds the socket to rooms. In a middleware it takes effect when every middleware has
 // accepted the socket, and is forgotten when one rejects it. It returns ErrSocketClosed once
 // the socket has ended.
-func (s *Socket) Join(rooms ...Room) error {
+func (s *Socket) Join(rooms ...Room) error { return s.updateRooms(rooms, nil) }
+
+// Leave removes the socket from rooms, also from the room of its ID when that is one of them.
+// It returns nil, also for a room that the socket is not in and for a socket that has ended,
+// which is in no room.
+func (s *Socket) Leave(rooms ...Room) error {
+	_ = s.updateRooms(nil, rooms) // only ErrSocketClosed
+	return nil
+}
+
+// updateRooms is changeRooms under the lock. It returns ErrSocketClosed when s has ended.
+func (s *Socket) updateRooms(join, leave []Room) error {
 	if s == nil || s.ses == nil {
 		return ErrSocketClosed
 	}
@@ -374,22 +391,7 @@ func (s *Socket) Join(rooms ...Room) error {
 	if s.ended {
 		return ErrSocketClosed
 	}
-	s.changeRooms(rooms, nil)
-	return nil
-}
-
-// Leave removes the socket from rooms, also from the room of its ID when that is one of them.
-// It returns nil, also for a room that the socket is not in and for a socket that has ended,
-// which is in no room.
-func (s *Socket) Leave(rooms ...Room) error {
-	if s == nil || s.ses == nil {
-		return nil
-	}
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	if !s.ended {
-		s.changeRooms(nil, rooms)
-	}
+	s.changeRooms(join, leave)
 	return nil
 }
 

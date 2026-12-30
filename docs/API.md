@@ -16,8 +16,9 @@ and broadcasts of the server (2.3S, stage S1b: the methods of `Event` and `AckEv
 `Socket.RemoteHeader`, `Socket.RemoteAddr`, `Socket.LocalAddr`, `Socket.URL`, `Socket.Rooms`,
 `Socket.LeaveAll`, `Socket.To`, `SetData`, `Data`, `Namespace.RoomLen`, `Namespace.Sockets`), the
 errors of the application (2.3S, stage S2: `Namespace.OnError`, `AckError`, `ConnectError` and
-`PlainAck` of both descriptors) and the close of a connection by the application (2.3S, stage S4:
-`Socket.Close` and `Server.Count`).
+`PlainAck` of both descriptors), the close of a connection by the application (2.3S, stage S4:
+`Socket.Close` and `Server.Count`) and the commands of the Admin UI (5L-B, stage B2:
+`Namespace.Commands`, `BroadcastOperator.SendPacket` and `Socket.Flush`).
 Behaviour is specified in
 [ROADMAP.md](ROADMAP.md) (sections 2.0 to 2.4) and, once it exists, in the godoc of each
 declaration. This file lists signatures and does not restate behaviour. A signature
@@ -82,6 +83,12 @@ from the declaration, and `make graph` checks the package graph.
 | `namespace.go` | `Namespace.Logger` | `(*Namespace) Logger() *slog.Logger`; the logger of the server (2D: `Options.Logger`, else `Options.Engine.Logger`, else `logger.Log`), nil for a nil or zero `Namespace` |
 | `rooms.go` | `Namespace.RoomLen` | `(*Namespace) RoomLen(ctx, Room) (int, error)`; cluster-wide |
 | `rooms.go` | `Namespace.Sockets` | `(*Namespace) Sockets(ctx, ...Room) ([]SocketID, error)`; cluster-wide |
+| `commands.go` | `Namespace.Commands` | `(*Namespace) Commands() SocketCommander`; nil when the adapter has no such capability |
+| `commands.go` | `BroadcastOperator.SendPacket` | `(BroadcastOperator) SendPacket(ctx, parser.Packet) (BroadcastResult, error)` |
+| `commands.go` | `Socket.Flush` | `(*Socket) Flush(ctx) error`; waits until the queued messages are written |
+| `commands.go` | `SocketCommander` | optional capability of an `Adapter`: `SocketsJoin(ctx, BroadcastOptions, []Room) (CommandResult, error)`; `SocketsLeave(ctx, BroadcastOptions, []Room) (CommandResult, error)`; `DisconnectSockets(ctx, BroadcastOptions, closeSession bool) (CommandResult, error)` |
+| `commands.go` | `CommandResult` | `{LocalSockets int; Published bool}` |
+| `commands.go` | `LocalCommander` | implemented by the value of `Namespace.LocalSockets`: `Join(SocketID, []Room) error`; `Leave(SocketID, []Room) error`; `Disconnect(SocketID, closeSession bool) error` |
 | `namespace.go` | `Namespace` | namespace type |
 | `namespace.go` | `Middleware` | `func(ctx, *Socket, json.RawMessage) error` |
 | `namespace.go` | `Auth` | `Auth[T any](func(ctx, *Socket, T) error) Middleware`; nil for a nil function |
@@ -301,7 +308,7 @@ defined by the stage named; all are additions to the frozen declarations.
 | Every hook fire point of the root | 2.4S ([OBSERVABILITY.md](OBSERVABILITY.md)) |
 | The in-memory adapter and the runtime behind every declaration | 2.2, 2.1 to 2.4 |
 | `client/`, with the v1 names of ROADMAP 2.3 *v1 continuity*: `New`, the v1 `With*` options except `WithPerMessageDeflate`, with `WithAuth` and the reconnection options, `Client.Connect`, `Client.Close`, `Client.OnConnect`, `Client.OnDisconnect`, `Client.OnError` and the reconnect callbacks; `*Client` implements `ClientRegistration` | 2.3C |
-| The root additions of the Admin UI: `Server.Observe`, `Server.Snapshot`, `Server.Namespaces`, `Socket.Snapshot`, `Socket.Flush`, `BroadcastOperator.SendPacket`, `Namespace.Commands`, `SocketCommander`, `LocalCommander` and their types, and `MemoryAdapter`; `docs/ADMIN_UI.md`, written by 5L-A, owns their contract | 5L-B (B1, B2; `MemoryAdapter` B3) |
+| The root additions of the Admin UI: `Server.Observe`, `Server.Snapshot`, `Server.Namespaces`, `Socket.Snapshot` and their types, and `MemoryAdapter`; `docs/ADMIN_UI.md`, written by 5L-A, owns their contract, and that of the declarations of `commands.go` | 5L-B (B1; `MemoryAdapter` B3) |
 | The legacy fields of `engineio.Options` outside the two above, including `WriteBufferSize` | 2.1 |
 | `parser.Format` with `FormatJSON` (the zero value) and `FormatMessagePack`, `parser.EncodeMessagePack` and `parser.DecodeMessagePack`; the field `Options.Parser` and the client option `WithParser` ([ROADMAP 2.3M](ROADMAP.md#23m-opt-in-messagepack-parser)) | 2.3M, after M3A |
 

@@ -15,6 +15,7 @@ import (
 type Adapter struct{}
 
 var _ sio.Adapter = (*Adapter)(nil)
+var _ sio.SocketCommander = (*Adapter)(nil)
 var _ sio.AdapterFactory = New
 
 // New has the AdapterFactory signature, including the ctx of the readiness contract.
@@ -24,6 +25,8 @@ func New(ctx context.Context, n *sio.Namespace) (sio.Adapter, error) {
 	_ = n.Logger()
 	// ...and the local sockets they deliver a received broadcast to.
 	_ = n.LocalSockets()
+	// ...and apply a command to.
+	_, _ = n.LocalSockets().(sio.LocalCommander)
 	return nil, sio.ErrNotImplemented
 }
 
@@ -54,14 +57,28 @@ func Publish(ctx context.Context, n *sio.Namespace, kind string, message []byte,
 	return err
 }
 
+func (*Adapter) SocketsJoin(context.Context, sio.BroadcastOptions, []sio.Room) (sio.CommandResult, error) {
+	return sio.CommandResult{}, sio.ErrNotImplemented
+}
+func (*Adapter) SocketsLeave(context.Context, sio.BroadcastOptions, []sio.Room) (sio.CommandResult, error) {
+	return sio.CommandResult{}, sio.ErrNotImplemented
+}
+func (*Adapter) DisconnectSockets(context.Context, sio.BroadcastOptions, bool) (sio.CommandResult, error) {
+	return sio.CommandResult{}, sio.ErrNotImplemented
+}
+
 // Local is a test double of the namespace side of the seam, as the conformance suite
 // of the memory adapter uses it before the runtime exists.
 type Local struct{}
 
 var _ sio.LocalSockets = (*Local)(nil)
+var _ sio.LocalCommander = (*Local)(nil)
 
 func (*Local) Deliver(context.Context, sio.SocketID, parser.Packet) error { return nil }
 func (*Local) Snapshot(sio.SocketID) (sio.RemoteSocket, bool)             { return sio.RemoteSocket{}, false }
+func (*Local) Join(sio.SocketID, []sio.Room) error                        { return nil }
+func (*Local) Leave(sio.SocketID, []sio.Room) error                       { return nil }
+func (*Local) Disconnect(sio.SocketID, bool) error                        { return nil }
 
 // FromPeer builds a RemoteSocket from the fields of a snapshot decoded off the wire
 // (the decoding is adapter/codec's job and imports no root type). The adapter, not the

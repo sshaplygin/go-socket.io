@@ -487,7 +487,7 @@ func TestOutboundLimits(t *testing.T) {
 		taken := q.take(pollingBody)
 		require.Len(t, taken, 2)
 		require.Equal(t, [2]int{2, 10}, [2]int{q.count, q.bytes})
-		q.done(taken)
+		q.done(taken, true)
 		require.Equal(t, [2]int{0, 0}, [2]int{q.count, q.bytes})
 		require.NoError(t, q.push(group{size: 10}))
 		require.True(t, q.unsent())
@@ -501,7 +501,7 @@ func TestOutboundLimits(t *testing.T) {
 		q.seal()
 		q.finish()
 		require.True(t, q.unsent())
-		q.done(q.take(0))
+		q.done(q.take(0), true)
 		require.False(t, q.unsent(), "written")
 	})
 
@@ -522,7 +522,7 @@ func TestOutboundLimits(t *testing.T) {
 		require.False(t, q.wait(), "nothing is left to write")
 		require.Empty(t, q.take(0))
 		require.Nil(t, q.groups)
-		q.done(taken)
+		q.done(taken, true)
 		require.Equal(t, [2]int{0, 0}, [2]int{q.count, q.bytes})
 	})
 

@@ -218,20 +218,28 @@ func TestTwoServers(t *testing.T) {
 
 // TestServerEnd ends the server while its statistics are sent.
 func TestServerEnd(t *testing.T) {
-	for name, end := range map[string]func(*socketio.Server) error{
-		"Close":    (*socketio.Server).Close,
-		"Shutdown": func(s *socketio.Server) error { return s.Shutdown(bg) },
+	closes := (*socketio.Server).Close
+	shutsDown := func(s *socketio.Server) error { return s.Shutdown(bg) }
+	for name, c := range map[string]struct {
+		end      func(*socketio.Server) error
+		mode     Mode
+		messages int
+	}{
+		"Close":                {closes, ModeProduction, 5},
+		"Shutdown":             {shutsDown, ModeProduction, 5},
+		"Close/development":    {closes, ModeDevelopment, 6},
+		"Shutdown/development": {shutsDown, ModeDevelopment, 6},
 	} {
 		t.Run(name, func(t *testing.T) {
 			synctest.Test(t, func(t *testing.T) {
-				srv, a, _ := start(t, socketio.Options{}, Options{Authenticate: accept})
+				srv, a, _ := start(t, socketio.Options{}, Options{Authenticate: accept, Mode: c.mode})
 				admin := serve(t, srv).connect(t)
 				admin.send(strings.TrimPrefix(login, "4"))
 				time.Sleep(3 * time.Second)
-				if got := admin.messages(); len(got) != 5 {
+				if got := admin.messages(); len(got) != c.messages {
 					t.Fatalf("got %v", got)
 				}
-				if err := end(srv); err != nil {
+				if err := c.end(srv); err != nil {
 					t.Fatal(err)
 				}
 				noGoroutine(t) // also without Admin.Close

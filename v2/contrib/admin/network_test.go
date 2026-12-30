@@ -214,6 +214,23 @@ func (n *network) probe(t *testing.T, sid string) transport.Conn {
 	return conn
 }
 
+// stalled opens a websocket session whose client reads nothing after the OPEN packet.
+func (n *network) stalled(t *testing.T) transport.Conn {
+	t.Helper()
+	conn, err := n.websocket().Dial(&url.URL{Scheme: "http", Host: "server", Path: "/socket.io/", RawQuery: "EIO=4"}, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = conn.Close() })
+	_, _, r, err := conn.NextReader()
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, _ = io.Copy(io.Discard, r)
+	_ = r.Close()
+	return conn
+}
+
 func write(t *testing.T, conn transport.Conn, kind packet.Type, text string) {
 	t.Helper()
 	w, err := conn.NextWriter(frame.String, kind)

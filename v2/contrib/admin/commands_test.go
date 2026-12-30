@@ -485,3 +485,29 @@ func TestCommandsWithoutCapability(t *testing.T) {
 		})
 	})
 }
+
+// TestCommandNamespaces has a namespace whose adapter does not come from the factory of the module.
+func TestCommandNamespaces(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		opts, a := instrument(t, socketio.Options{}, Options{DisableAuth: true, AllowCommands: true})
+		instrumented := opts.Adapter
+		opts.Adapter = func(ctx context.Context, nsp *socketio.Namespace) (socketio.Adapter, error) {
+			if nsp.Name() == "/own" {
+				return socketio.MemoryAdapter(ctx, nsp)
+			}
+			return instrumented(ctx, nsp)
+		}
+		srv := newServer(t, opts)
+		if err := a.Start(bg, srv); err != nil {
+			t.Fatal(err)
+		}
+		n := serve(t, srv)
+		own := application(t, srv, n, "/own")()
+		admin := n.connect(t)
+		admin.send("0/admin,")
+		admin.send(`2/admin,["join","own","red"]`)
+		if rooms := own.socket.Rooms(); !slices.Contains(rooms, "red") {
+			t.Errorf("rooms %v", rooms)
+		}
+	})
+}

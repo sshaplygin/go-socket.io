@@ -11,7 +11,9 @@ import (
 	"io"
 	"maps"
 	"net/http/httptest"
+	"os"
 	"os/exec"
+	"path/filepath"
 	"regexp"
 	"runtime"
 	"slices"
@@ -70,6 +72,7 @@ type nodeCase struct {
 // library or of a process is left.
 func runNodeCases(t *testing.T, cases []nodeCase) {
 	t.Helper()
+	checkModules(t)
 	t.Run("cases", func(t *testing.T) {
 		for _, c := range cases {
 			for _, tr := range transports {
@@ -103,6 +106,29 @@ func goroutinesLeft() []string {
 	return slices.DeleteFunc(stacks[1:], func(stack string) bool { // the first one is this goroutine
 		return !strings.Contains(stack, "go-socket.io/v2") && !strings.Contains(stack, "os/exec.")
 	})
+}
+
+// checkModules fails unless the modules that package.json names are installed in its versions.
+func checkModules(t *testing.T) {
+	t.Helper()
+	var want struct{ DevDependencies map[string]string }
+	if err := readJSON("package.json", &want); err != nil {
+		t.Fatal(err)
+	}
+	for name, version := range want.DevDependencies {
+		var got struct{ Version string }
+		if err := readJSON("node_modules/"+name+"/package.json", &got); err != nil || got.Version != version {
+			t.Fatalf("%s: installed is %q (%v), package.json has %q: run make conformance-deps", name, got.Version, err, version)
+		}
+	}
+}
+
+func readJSON(name string, v any) error {
+	data, err := os.ReadFile(filepath.Join(nodeDir, name))
+	if err != nil {
+		return err
+	}
+	return json.Unmarshal(data, v)
 }
 
 // server is the server of a case: the Go server, or the one of Node as a reference.
@@ -228,11 +254,7 @@ func (p *process) wait(ctx context.Context, err error) error {
 	case exit == nil:
 		return nil
 	}
-	hint := ""
-	if strings.Contains(p.stderr.String(), "ERR_MODULE_NOT_FOUND") {
-		hint = " (make conformance-deps installs the modules)"
-	}
-	return fmt.Errorf("%s: %w%s\n%s", p.cmd.Args[1], exit, hint, p.stderr.String())
+	return fmt.Errorf("%s: %w\n%s", p.cmd.Args[1], exit, p.stderr.String())
 }
 
 // startReference starts server.mjs, which has no steps.

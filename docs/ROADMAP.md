@@ -917,7 +917,7 @@ nsp.OnRaw(func(ctx context.Context, s *socketio.Socket, e socketio.RawEvent) err
     says so.
   - *Packets by state.* What a packet does follows from the state of its namespace on the
     session. A namespace that is not registered is always free, and a CONNECT to it is
-    refused as unknown (2.2):
+    refused as unknown (2.2), except through a rule of 2.3F:
 
     | State of the namespace | CONNECT | DISCONNECT | EVENT, ACK |
     | --- | --- | --- | --- |
@@ -1527,6 +1527,7 @@ type DynamicNamespace struct {
 }
 func (s *Server) NamespaceFunc(d DynamicNamespace) error
 func (s *Server) DynamicNamespaces(pattern string) []*Namespace
+func (n *Namespace) Pattern() string // of its rule, "" for an ordinary namespace
 
 // Several namespaces on one connection, in client/.
 func (c *Client) Socket(name string) *Socket
@@ -1546,12 +1547,16 @@ func (s *Socket) Volatile() socketio.Endpoint
   its middleware had passed. The server takes them in the step that removes the socket from
   the adapter, so no `Join` or `Leave` falls between the two. It serves the `disconnecting`
   event of v1 and Node: `OnDisconnect` calls `nsp.To(s.LastRooms()...)` to tell the rooms who
-  left. The difference is that the socket is already out of them (*Adapter membership*): a
+  left. The result is empty for a socket that had left every room, its ID room too, and `To`
+  without rooms selects the whole namespace: the godoc and `docs/MIGRATION.md` show the check
+  of the length. The difference is that the socket is already out of them (*Adapter membership*): a
   callback that runs while it is still a member would hold up its end on user code.
 - **Volatile messages.** A volatile message is dropped, for each recipient on its own, unless
   the outbound queue of the session holds no group and writes none at that moment. It never
-  waits behind another message, so it never closes a session with `write buffer full`. It is
-  also dropped while the CONNECT ack of the socket is pending. Over polling one volatile
+  waits behind another message, so it never closes a session with `write buffer full`. The
+  reservation of a CONNECT task (2.3 *CONNECT tasks*) is not a group here; a volatile message
+  that does not fit beside the reservations or the byte budget is dropped too, and does not
+  close the queue. It is also dropped while the CONNECT ack of the socket is pending. Over polling one volatile
   message can wait for the next poll, where Node drops it when no poll is open: the queue does
   not know the state of the transport.
   - A drop is not an error: `Emit` and `SendPacket` return nil. `RequestAck`, and so
@@ -1565,33 +1570,59 @@ func (s *Socket) Volatile() socketio.Endpoint
 - **Dynamic namespaces.** `NamespaceFunc` registers a rule for names the application has not
   created. A registered namespace always wins; otherwise the rules are asked in the order of
   registration, and the first whose `Match` returns true creates a *child*.
+  - *Registration.* `NamespaceFunc` returns an error for an empty or duplicate `Pattern`, a nil
+    `Match` and a negative `Max`, and one matching `ErrNamespaceClosed` after shutdown began. A
+    nil `Setup` registers nothing on a child.
   - *Task.* With at least one rule, a CONNECT to an unregistered name is a CONNECT task (2.3
     *CONNECT tasks*) with the same slots, bounds and states: `Match`, the creation, then the
     middleware and `OnConnect` of the child. None of them runs on the reader, and
-    `ConnectTimeout` covers them all. Without a rule such a CONNECT is refused at once.
-    `Match` gets the handshake with the `auth` of the CONNECT and should check what it can:
-    the middleware of a child runs only after the child exists.
+    `ConnectTimeout` covers them all. The `*Socket` is created, and captures the callbacks,
+    once the child exists. Without a rule such a CONNECT is refused at once.
+  - *Trust.* `Match` gets the handshake with the `auth` of the CONNECT. It is not asked for a
+    child that exists, so it does not authorize a join: that is the work of the middleware
+    that `Setup` registers. A CONNECT that the middleware rejects leaves its child until
+    `Idle` ends, so one client can fill `Max` with names that `Match` accepts, and new names of
+    the rule are then refused for everyone. The godoc of `Match` and `Max` says both, and that
+    `Match` leaves out the namespace of the Admin UI, as a factory that registers callbacks on
+    every namespace does (ADMIN_UI.md, *Admission*).
   - *Creation.* It follows 2.2 *Creation*, with `Setup` before the adapter factory. `Setup`
     registers middleware, callbacks and handlers, under the rules of 2.2 *Registration in the
     factory* and with the context of the factory. CONNECTs for one name share one creation. A
-    task that ends first leaves the creation running.
+    task that ends first leaves the creation running. A CONNECT that a rule matched joins a
+    creation of that name that the application started; the namespace is then an ordinary one
+    and `Max` does not apply.
   - *Refusals.* No match and a reached `Max` answer `Invalid namespace`, as an unknown
     namespace; an error of `Setup` or of the factory answers `internal error` and registers
     nothing, so the next CONNECT tries again. The last three write the record
     `socketio: unhandled error`; `OnError` has no socket to be called with.
   - *Bound and removal.* `Max` counts children and creations in progress of its rule. A child
-    with no socket and no CONNECT task for `Idle` is unregistered, and its adapter closed after
-    its last `DelAll`. The decision and the start of a task for that name exclude each other,
-    so no CONNECT meets a child that is being removed: it creates a new one. A `*Namespace`
-    kept from a removed child returns errors matching `ErrNamespaceClosed`. V1 never removes
-    a child, and Node only with `cleanupEmptyChildNamespaces`.
+    in use has a socket, a CONNECT task, a CONNECT that waits for a slot, or a socket whose
+    `OnDisconnect` has not returned. One that was not in use for `Idle` is unregistered, and
+    its adapter closed after its last `DelAll`. The decision and the arrival of a CONNECT for
+    that name exclude each other, so no CONNECT meets a child that is being removed: it
+    creates a new one. A `*Namespace` kept from a removed child returns errors matching
+    `ErrNamespaceClosed`. V1 never removes a child, and Node only with
+    `cleanupEmptyChildNamespaces`.
+  - *Observation and close.* The removal is a change of observed state: it happens under the
+    synchronization boundary of ADMIN_UI.md and is reported as the new kind
+    `ObserveNamespaceRemoved`, after the last observation of a socket of the child. An error of
+    its `Adapter.Close` is logged as `socketio: unhandled error` and not kept for `Shutdown`.
+    `Shutdown` and `Close` treat a removal in progress as the close of any other adapter, and
+    each adapter is closed once.
   - *Access.* `DynamicNamespaces` lists the children of a rule on this server; a broadcast to
     all of them, `io.of(/regex/).emit()` in Node, is a loop over it. `Server.Namespace` with
-    the name of a child returns it and does not keep it from being removed; with another name
-    it creates an ordinary namespace, also when a rule matches.
+    the name of a child, or of one being created, returns it and makes it permanent in the step
+    that finds it: `Idle` no longer applies, it no longer counts toward `Max` and
+    `DynamicNamespaces` still lists it. With another name it creates an ordinary namespace,
+    also when a rule matches. What the application gets thus lives until the shutdown,
+    whatever a client did first.
   - *Metrics.* `SocketInfo`, `BroadcastInfo` and `AdapterMessage` gain `Pattern string`, empty
-    for an ordinary namespace. `contrib/otel` uses it in place of the name in the `nsp`
-    attribute of every metric (2.4); spans and records keep the name.
+    for an ordinary namespace; an adapter copies `Namespace.Pattern` into the last one.
+    `contrib/otel` uses it in place of the name in the `nsp` attribute of every metric (2.4);
+    spans and records keep the name. The error that `ConnectEnd` gets matches
+    `ErrUnknownNamespace` for every CONNECT that ended before a rule matched, whatever ended
+    it, and at a reached `Max`; the bridge counts these as `_unknown`. After a match `Pattern`
+    is set, also when `Setup` or the factory failed.
 - **Several namespaces on one connection.** `Client.Socket` returns the `*Socket` of a
   namespace, the same one for the same name, and sends nothing. Names follow 2.2 *Names*.
   `*Socket` implements `socketio.ClientRegistration`, so descriptors work on it. For the
@@ -1601,12 +1632,18 @@ func (s *Socket) Volatile() socketio.Endpoint
     `Connect` until `Disconnect`, a CONNECT_ERROR, an `OnConnect` error or a DISCONNECT of the
     server. `Socket.Connect` follows the rules of `Client.Connect` in 2.3 *v1 continuity* for
     its namespace: it dials when there is no session and joins a dial in progress.
+  - *End during a CONNECT.* `Disconnect`, or the end of the `ctx` or `WithTimeout` of `Connect`,
+    before the answer to the CONNECT ends the socket at once and sends nothing: Node's server
+    closes the session for a DISCONNECT of a pending namespace. While other sockets keep the
+    session open, the client answers a CONNECT ack that still arrives with a DISCONNECT and
+    drops a CONNECT_ERROR, and a new `Connect` of that socket sends its CONNECT only after that.
   - *End of one namespace.* It ends that socket only, with its queued emits and pending acks.
     Where 2.3 says that the client closes, this holds when no other socket is wanted: the
     session closes with the last one, as Node's manager does.
   - *Loss of the session.* There is one reconnection loop, and its callbacks on `*Client` run
     once per attempt. After it opened, every wanted namespace sends its CONNECT. A
-    failed first dial and `OnReconnectFailed` end every socket; `Client.Close` ends them all
+    failed first dial, `OnReconnectFailed` and a loss with `WithReconnection(false)` end every
+    socket; `Client.Close` ends them all
     with one DISCONNECT each.
   - *Limits.* The outbound budget is that of the session; the handler queue, the pending acks
     and the worker belong to one namespace, so a blocked handler holds up no other one.
@@ -1616,21 +1653,22 @@ func (s *Socket) Volatile() socketio.Endpoint
     namespace is not connected.
 
 One stage is one PR, under the rules and the common DoD of *Stages to the single server with
-Admin UI*. F1 to F3 may run beside 2.3C.
+Admin UI*, and records its differences from Node in `docs/V2_PROTOCOL.md`. F1, F2 and F3
+follow each other, because they change the same files, and may run beside 2.3C.
 
 | Stage | After | Content | Owned files | Budget |
 | --- | --- | --- | --- | --- |
-| F1 | 5L-B | `LastRooms` | `rooms.go`, `socket.go`, `rooms_test.go` | 40/150 |
-| F2 | F1 | `Volatile` on sockets and broadcasts, `VolatileDeliverer`, the memory adapter | `outbound.go`, `socket.go`, `local.go`, `adapter.go`, `errors.go`, new `volatile_test.go`, `internal/conformance/` | 180/500 |
-| F3 | F1 | `NamespaceFunc`, `DynamicNamespaces`, removal, `Pattern` in the hooks and in `contrib/otel` | new `dynamic.go` and `dynamic_test.go`, `server.go`, `namespace.go`, `connect.go`, `session.go`, `options.go`, `contrib/otel/`, `internal/conformance/` | 450/1200 |
+| F1 | 5L-B | `LastRooms` | `rooms.go`, `socket.go`, `observer.go`, `rooms_test.go` | 40/150 |
+| F2 | F1 | `Volatile` on sockets and broadcasts, `VolatileDeliverer`, the memory adapter | `outbound.go`, `socket.go`, `event.go` (the hooks of an emit on `Volatile()`), `namespace.go`, `local.go`, `adapter.go`, `errors.go`, new `volatile_test.go`, `internal/conformance/` | 180/500 |
+| F3 | F2 | `NamespaceFunc`, `DynamicNamespaces`, removal and its observation, `Pattern` in the hooks and in `contrib/otel` | new `dynamic.go` and `dynamic_test.go`, `server.go`, `namespace.go`, `connect.go`, `session.go`, `socket.go`, `local.go`, `observer.go`, `options.go`, `contrib/otel/`, `contrib/admin/` (the new observation), `internal/conformance/`, `docs/OBSERVABILITY.md`, `docs/ADMIN_UI.md` | 500/1400 |
 | F4 | F2, 2.3C | `Client.Socket`, `Volatile` on the client | `client/` | 350/1000 |
 
 | Stage | Command of the DoD | Accepted when |
 | --- | --- | --- |
 | F1 | `go test -race -run '^TestLastRooms$' .` | in `OnDisconnect` it returns the rooms joined before the end for each disconnect reason that a peer or the application causes, while `Rooms` is empty; it is nil on a connected socket; a change of the returned slice is not seen by the next call; under concurrent `Join` and `Leave` it equals the rooms the adapter removed; a broadcast to it reaches the other members once and not the socket |
-| F2 | `go test -race -run '^TestVolatile$' .` and `make conformance` | on both transports: with a peer that stopped reading, 10 000 volatile emits leave the session open and at most one of them queued, and the next normal emit arrives; a volatile broadcast reaches the free recipients, skips the blocked one, and `LocalRecipients` and `MessageQueued` count the free ones only; `EmitWithAck` to a blocked socket returns `ErrVolatileDropped` at once and leaves no pending ack; one emitted in `OnConnect` is dropped; a Node client that reads gets a volatile event and its ack; an adapter that ignores the flag delivers to all |
-| F3 | `go test -race -run '^TestDynamicNamespaces$' .`, `make contrib` and `make conformance` | two rules and an ordinary namespace resolve in the stated order; 16 concurrent CONNECTs of different sessions for one name run `Setup` once and all connect; a blocked `Match` and a blocked `Setup` leave heartbeat and the other namespaces working and end at `ConnectTimeout`; each refusal gives its message and record, and a CONNECT after a failed `Setup` succeeds; `Max` holds under 100 names from one session and a removed child frees its place; an idle child is removed, its adapter closed once and a new CONNECT gets a new child, also under a churn of connects and disconnects with `Idle` of 1 ms; `Shutdown` during `Setup` returns within its deadline; 100 children of one rule give one `nsp` value in the metrics; a Node client connects to two children on one manager |
-| F4 | `go test -race -run '^(TestSockets\|TestClientVolatile)$' ./client/` and the Node cases of 2.3C | three namespaces connect over one handshake, against the Go server and a Node server; a CONNECT_ERROR, an `OnConnect` error, `Disconnect` and a server DISCONNECT of one leave the other two working; the session closes with the last one; after a server restart all wanted ones reconnect in one loop, each with its own `auth`, and an ended one does not; a blocked handler of one delays no event of another; `Close` ends all and leaves no goroutine; `Socket` with the name of `addr` and the methods of `*Client` act on one namespace; a volatile emit while disconnected does not arrive later |
+| F2 | `go test -race -run '^TestVolatile$' .` and `make conformance` | on both transports: with a peer that stopped reading and a writer that is already blocked, 10 000 volatile emits leave the session open, with at most one of them queued at any moment, and a normal emit after them arrives once the peer reads; a full reservation by CONNECT tasks and a message above the free bytes give a drop and an open session; a volatile broadcast reaches the free recipients, skips the blocked one, and `LocalRecipients` and `MessageQueued` count the free ones only; `EmitWithAck` to a blocked socket returns `ErrVolatileDropped` at once and leaves no pending ack, and one that is answered with an error envelope gives it to `EmitEnd`; one emitted in `OnConnect` is dropped; a Node client that reads gets a volatile event and its ack; an adapter that ignores the flag delivers to all |
+| F3 | `go test -race -run '^TestDynamicNamespaces$' .`, `make contrib` and `make conformance` | two rules and an ordinary namespace resolve in the stated order; 16 concurrent CONNECTs of different sessions for one name run `Setup` once and all connect; a blocked `Match` and a blocked `Setup` leave heartbeat and the other namespaces working and end at `ConnectTimeout`; each refusal gives its message and record, and a CONNECT after a failed `Setup` succeeds; `Max` of 10 holds under 100 names that one session sends in turn, and a removed child frees its place; an idle child is removed, its adapter closed once and a new CONNECT gets a new child, also under a churn of connects and disconnects with `Idle` of 1 ms, where replaying the observations over a snapshot gives the final set of namespaces and `OnDisconnect` can always broadcast; a child that `Server.Namespace` returned outlives `Idle`; `Shutdown` during `Setup` and during a removal returns within its deadline; 100 children of one rule give one `nsp` value in the metrics, the adapter metrics included, and 100 names whose `Match` times out and 100 that no rule matches add only `_unknown`; a Node client connects to two children on one manager |
+| F4 | `go test -race -run '^(TestSockets\|TestClientVolatile)$' ./client/` and the Node cases of 2.3C | three namespaces connect over one handshake, against the Go server and a Node server; a CONNECT_ERROR, an `OnConnect` error, `Disconnect` and a server DISCONNECT of one leave the other two working; so do a `Disconnect` and a `ctx` that ends while a middleware of the server blocks, each followed by a `Connect` that succeeds; the session closes with the last one; after a server restart all wanted ones reconnect in one loop, each with its own `auth`, and an ended one does not; a blocked handler of one delays no event of another; `Close` ends all and leaves no goroutine; `Socket` with the name of `addr` and the methods of `*Client` act on one namespace; a volatile emit while disconnected does not arrive later |
 
 ### 2.3M Opt-in MessagePack parser
 
@@ -2614,7 +2652,8 @@ single call cannot be required to hit.
 - **`adapters/nats`**: subjects `<prefix>.<encoded-nsp>.broadcast` and
   `<prefix>.<encoded-nsp>.room.<encoded-room>`. Encode each arbitrary UTF-8 name as
   `b` plus unpadded base64url of its bytes (empty name becomes `b`); dots, wildcards
-  and whitespace never become subject syntax. Validate the configured prefix and
+  and whitespace never become subject syntax. A volatile broadcast carries its flag and is
+  delivered as in `adapters/redis` (2.3F). Validate the configured prefix and
   test empty, Unicode, dotted and wildcard-containing names. Broadcasts use the
   shared msgpack body. `Sockets`/`FetchSockets` use an explicit reply-inbox
   subscription for multiple responses, unique request IDs and a bounded deadline;

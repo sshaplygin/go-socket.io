@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"slices"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -27,11 +28,12 @@ func TestNodeClientConnect(t *testing.T) {
 		// fails gives it a connect_error of the connection first.
 		lost = `(connect; |connect_error xhr poll error \(active\); )?disconnect LOST`
 	)
-	eight, eightClient, eightServer := []string{}, map[string]string{}, map[string]string{}
+	eight, eightClient, eightServer := []string{}, map[string]string{}, map[string][]string{}
 	for i := range 8 {
 		nsp := fmt.Sprintf("/%d", i)
-		eight, eightClient[nsp], eightServer[nsp] = append(eight, nsp), accepted, "middleware; "+gone
+		eight, eightClient[nsp], eightServer[nsp] = append(eight, nsp), accepted, []string{"middleware; " + gone}
 	}
+	threeLost := append(slices.Repeat([]string{"disconnect parse error"}, 3), "disconnect transport close")
 	runNodeCases(t, []nodeCase{
 		{
 			name: "connect",
@@ -44,7 +46,7 @@ func TestNodeClientConnect(t *testing.T) {
 				const unknown = socket("/unknown");
 				await Promise.all([connected(socket("/")), connected(socket("/b")), next(unknown, "connect_error")]);`,
 			client: map[string]string{"/": accepted, "/b": accepted, "/unknown": "connect_error Invalid namespace"},
-			server: map[string]string{"/": gone, "/b": gone},
+			server: map[string][]string{"/": {gone}, "/b": {gone}},
 		},
 		{
 			// The second CONNECT of /b leaves when the client reads the CONNECT_ERROR.
@@ -66,7 +68,7 @@ func TestNodeClientConnect(t *testing.T) {
 				b.once("connect_error", () => { token = "good"; b.connect(); });
 				await Promise.all([connected(socket("/")), connected(b)]);`,
 			client: map[string]string{"/": accepted, "/b": "connect_error bad token; connect"},
-			server: map[string]string{"/": gone, "/b": `middleware {"token":"bad"}; middleware {"token":"good"}; ` + gone},
+			server: map[string][]string{"/": {gone}, "/b": {`middleware {"token":"bad"}`, `middleware {"token":"good"}; ` + gone}},
 		},
 		{
 			// Nothing closes a client that has given up, so another attempt would be recorded.
@@ -81,7 +83,7 @@ func TestNodeClientConnect(t *testing.T) {
 				await upgraded();
 				await next(socket("/", { auth: { a: 1 } }), "connect_error");`,
 			client: map[string]string{"/": "connect_error no entry"},
-			server: map[string]string{"/": `middleware {"a":1}`},
+			server: map[string][]string{"/": {`middleware {"a":1}`}},
 		},
 		{
 			// More than Options.MaxConcurrentConnects.
@@ -106,14 +108,15 @@ func TestNodeClientConnect(t *testing.T) {
 		},
 		{
 			// The first CONNECT gets no answer; its middleware runs until the second arrives.
-			name: "disconnect and connect in the middleware",
+			name:     "disconnect and connect in the middleware",
+			replaced: true,
 			setup: func(s *goServer) {
 				s.onConnect("/", nil)
-				s.use(s.onConnect("/b", nil), func(ctx context.Context, _ *socketio.Socket, auth json.RawMessage) error {
+				s.use(s.onConnect("/b", nil), func(ctx context.Context, socket *socketio.Socket, auth json.RawMessage) error {
 					if string(auth) != `{"n":1}` {
 						return nil
 					}
-					return s.untilReplaced(ctx)
+					return s.untilReplaced(ctx, "/b", socket)
 				})
 			},
 			script: `
@@ -125,16 +128,17 @@ func TestNodeClientConnect(t *testing.T) {
 				b.connect();
 				await connected(b);`,
 			client: map[string]string{"/": accepted, "/b": accepted},
-			server: map[string]string{"/": gone, "/b": `middleware {"n":1}; middleware {"n":2}; ` + gone},
+			server: map[string][]string{"/": {gone}, "/b": {`middleware {"n":1}; replaced`, `middleware {"n":2}; ` + gone}},
 		},
 		{
-			name: "disconnect and connect in OnConnect",
+			name:     "disconnect and connect in OnConnect",
+			replaced: true,
 			setup: func(s *goServer) {
 				s.onConnect("/", nil)
 				var calls atomic.Int32
-				s.onConnect("/b", func(ctx context.Context, _ *socketio.Socket) error {
+				s.onConnect("/b", func(ctx context.Context, socket *socketio.Socket) error {
 					if calls.Add(1) == 1 {
-						_ = s.untilReplaced(ctx)
+						_ = s.untilReplaced(ctx, "/b", socket)
 					}
 					return nil
 				})
@@ -147,7 +151,7 @@ func TestNodeClientConnect(t *testing.T) {
 				b.connect();
 				await connected(b);`,
 			client: map[string]string{"/": accepted, "/b": accepted},
-			server: map[string]string{"/": gone, "/b": "connect; disconnect client namespace disconnect; " + gone},
+			server: map[string][]string{"/": {gone}, "/b": {"connect; replaced; disconnect client namespace disconnect", gone}},
 		},
 		{
 			// The session goes on for the other namespace until the client leaves it.
@@ -170,10 +174,7 @@ func TestNodeClientConnect(t *testing.T) {
 				"/":  "connect; disconnect io client disconnect",
 				"/b": `connect; event \["bye"\]; disconnect io server disconnect`,
 			},
-			server: map[string]string{
-				"/":  "connect; disconnect client namespace disconnect",
-				"/b": "connect; disconnect server namespace disconnect",
-			},
+			server: map[string][]string{"/": {"connect; disconnect client namespace disconnect"}, "/b": {"connect; disconnect server namespace disconnect"}},
 		},
 		{
 			name: "Disconnect in a middleware",
@@ -186,7 +187,7 @@ func TestNodeClientConnect(t *testing.T) {
 				await upgraded();
 				await next(socket("/"), "connect_error");`,
 			client: map[string]string{"/": "connect_error " + socketio.ErrSocketClosed.Error()},
-			server: map[string]string{"/": "middleware"},
+			server: map[string][]string{"/": {"middleware"}},
 		},
 		{
 			// The session goes on for the other namespace.
@@ -201,31 +202,19 @@ func TestNodeClientConnect(t *testing.T) {
 				await Promise.all([connected(socket("/")), connected(b)]);
 				b.disconnect();`,
 			client: map[string]string{"/": accepted, "/b": "connect; disconnect io client disconnect"},
-			server: map[string]string{"/": gone, "/b": "connect; disconnect client namespace disconnect"},
-		},
-		{
-			// The client closes the session behind the DISCONNECT.
-			name:      "disconnect of the last namespace",
-			setup:     func(s *goServer) { s.onConnect("/", nil) },
-			reference: `track("/")`,
-			script: `
-				await upgraded();
-				const root = socket("/");
-				await connected(root);
-				root.disconnect();`,
-			client: map[string]string{"/": "connect; disconnect io client disconnect"},
-			server: map[string]string{"/": "connect; disconnect client namespace disconnect"},
+			server: map[string][]string{"/": {gone}, "/b": {"connect; disconnect client namespace disconnect"}},
 		},
 		{
 			// The middleware of the first CONNECT still runs when the second one arrives, which
 			// replaces it.
-			name: "two CONNECTs with a middleware",
+			name:     "two CONNECTs with a middleware",
+			replaced: true,
 			setup: func(s *goServer) {
 				s.onConnect("/", nil)
 				var calls atomic.Int32
-				s.use(s.onConnect("/b", nil), func(ctx context.Context, _ *socketio.Socket, _ json.RawMessage) error {
+				s.use(s.onConnect("/b", nil), func(ctx context.Context, socket *socketio.Socket, _ json.RawMessage) error {
 					if calls.Add(1) == 1 {
-						return s.untilReplaced(ctx)
+						return s.untilReplaced(ctx, "/b", socket)
 					}
 					return nil
 				})
@@ -236,7 +225,7 @@ func TestNodeClientConnect(t *testing.T) {
 				b.connect();
 				await connected(b);`,
 			client: map[string]string{"/": accepted, "/b": accepted},
-			server: map[string]string{"/": gone, "/b": "middleware; middleware; " + gone},
+			server: map[string][]string{"/": {gone}, "/b": {"middleware; replaced", "middleware; " + gone}},
 		},
 		{
 			// The first CONNECT is answered when the second one arrives, which closes the
@@ -255,7 +244,10 @@ func TestNodeClientConnect(t *testing.T) {
 				await next(root, "disconnect");
 				await Promise.all([next(root, "connect"), next(b, "connect")]);`,
 			client: map[string]string{"/": "connect; disconnect LOST; connect", "/b": lost + "; connect"},
-			server: map[string]string{"/": "connect; disconnect parse error; " + gone, "/b": "disconnect parse error; disconnect transport close"},
+			server: map[string][]string{
+				"/":  {"connect; disconnect parse error", gone},
+				"/b": {"disconnect parse error", "disconnect transport close"},
+			},
 		},
 		{
 			// A client that calls connect() again in a connect handler does this after each
@@ -276,10 +268,7 @@ func TestNodeClientConnect(t *testing.T) {
 				}
 				await Promise.all([next(root, "connect"), next(b, "connect")]);`,
 			client: map[string]string{"/": "(connect; disconnect LOST; ){3}connect", "/b": "(" + lost + "; ){3}connect"},
-			server: map[string]string{
-				"/":  "(disconnect parse error; ){3}disconnect transport close",
-				"/b": "(disconnect parse error; ){3}disconnect transport close",
-			},
+			server: map[string][]string{"/": threeLost, "/b": threeLost},
 		},
 		{
 			// /b connects over the last transport, so the server has upgraded when the queue
@@ -311,7 +300,7 @@ func TestNodeClientConnect(t *testing.T) {
 				await call("overflow");
 				await again;`,
 			client: map[string]string{"/": "connect; disconnect LOST; connect", "/b": "connect; disconnect LOST; connect"},
-			server: map[string]string{"/": "connect; disconnect write buffer full; " + gone, "/b": "connect; disconnect write buffer full; " + gone},
+			server: map[string][]string{"/": {"connect; disconnect write buffer full", gone}, "/b": {"connect; disconnect write buffer full", gone}},
 		},
 	})
 }

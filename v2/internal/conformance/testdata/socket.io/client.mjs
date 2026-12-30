@@ -1,6 +1,8 @@
 // The client of one case: node client.mjs <url> <transports> <script>. It prints one JSON
 // line for each event of a socket, {nsp, event}, and for each step that the script asks of
-// the server, {call}. The README has what a script can use.
+// the server, {call, id}. The README has what a script can use.
+import assert from "node:assert/strict";
+import { createInterface } from "node:readline";
 import { Manager } from "socket.io-client";
 
 const [url, transports, script] = process.argv.slice(2);
@@ -26,7 +28,7 @@ function socket(nsp, options) {
   s.on("connect", () => record("connect"));
   s.on("disconnect", (reason) => record(`disconnect ${reason}`));
   // An active socket connects again by itself, an inactive one has given up.
-  s.on("connect_error", (e) => record(`connect_error ${e.message}${s.active ? " (active)" : ""}`));
+  s.on("connect_error", (e) => record(`connect_error ${e.message}${e.data ? " " + JSON.stringify(e.data) : ""}${s.active ? " (active)" : ""}`));
   s.onAny((...args) => record(`event ${JSON.stringify(args)}`));
   return s;
 }
@@ -48,20 +50,29 @@ async function upgraded() {
 }
 
 // call runs a step of the case on the server and waits for its end. The server answers with
-// a line; nothing else arrives on stdin, whose end means that the test is gone. Only a call
+// the id of the call in a line. The end of stdin means that the test is gone. Only a call
 // keeps the process alive.
-async function call(step) {
+const calls = new Map();
+let lastCall = 0;
+function call(step) {
   process.stdin.ref();
-  const done = next(process.stdin, "data");
-  print({ call: step });
-  await done;
-  process.stdin.unref();
+  return new Promise((resolve) => {
+    calls.set(++lastCall, resolve);
+    print({ call: step, id: lastCall });
+  });
 }
-process.stdin.on("end", () => process.exit(1)).resume().unref();
+createInterface({ input: process.stdin })
+  .on("line", (id) => {
+    calls.get(Number(id))();
+    calls.delete(Number(id));
+    if (calls.size === 0) process.stdin.unref();
+  })
+  .on("close", () => process.exit(1));
+process.stdin.unref();
 
 const AsyncFunction = (async () => {}).constructor;
-await new AsyncFunction("socket", "manager", "next", "connected", "upgraded", "call", script)(
-  socket, manager, next, connected, upgraded, call,
+await new AsyncFunction("socket", "manager", "next", "connected", "upgraded", "call", "assert", script)(
+  socket, manager, next, connected, upgraded, call, assert,
 );
 
 // A client whose sockets have all given up has closed its connection itself. It is left

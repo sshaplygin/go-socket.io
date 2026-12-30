@@ -1,5 +1,5 @@
 // The reference server of one case: node server.mjs <script>. It prints its port, {port},
-// and one JSON line for each event of a socket, {nsp, event}, in the words of the Go server
+// and one JSON line for each event, {nsp, socket, event}, in the words of the Go server
 // of node_test.go. It ends with its stdin.
 import { createServer } from "node:http";
 import { Server } from "socket.io";
@@ -13,7 +13,7 @@ const io = new Server(http);
 function use(name, middleware) {
   io.of(name).use(async (socket, next) => {
     const { auth } = socket.handshake;
-    print({ nsp: name, event: ["middleware", ...(Object.keys(auth).length ? [JSON.stringify(auth)] : [])].join(" ") });
+    print({ nsp: name, socket: socket.id, event: ["middleware", ...(Object.keys(auth).length ? [JSON.stringify(auth)] : [])].join(" ") });
     const message = await middleware(auth);
     next(message ? new Error(message) : undefined);
   });
@@ -23,8 +23,8 @@ function use(name, middleware) {
 function track(...names) {
   for (const name of names) {
     io.of(name).on("connection", (socket) => {
-      print({ nsp: name, event: "connect" });
-      socket.on("disconnect", (reason) => print({ nsp: name, event: `disconnect ${reason}` }));
+      print({ nsp: name, socket: socket.id, event: "connect" });
+      socket.on("disconnect", (reason) => print({ nsp: name, socket: socket.id, event: `disconnect ${reason}` }));
     });
   }
 }

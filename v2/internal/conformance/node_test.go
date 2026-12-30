@@ -3,7 +3,6 @@
 package conformance
 
 import (
-	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
@@ -32,14 +31,13 @@ const (
 	// does not depend on it: it takes well under a second on an idle machine.
 	caseLimit = 20 * time.Second
 
-	// maxEvents ends a case whose client reconnects without end.
-	maxEvents = 200
+	// outputLimit bounds what a process prints, so that one that floods events cannot fill the
+	// memory before the limit of the case. stderrKept is the end of its stderr that is kept.
+	outputLimit = 1 << 20
+	stderrKept  = 8 << 10
 )
 
-var (
-	errLimit  = fmt.Errorf("stopped after %v; the events below show what was missing", caseLimit)
-	errEvents = fmt.Errorf("stopped after %d events", maxEvents)
-)
+var errLimit = fmt.Errorf("stopped after %v", caseLimit)
 
 // transports are the transports of the client by the name of the subtest.
 var transports = []struct{ name, list string }{
@@ -50,18 +48,25 @@ var transports = []struct{ name, list string }{
 
 // nodeCase is one client of socket.io-client and its server.
 //
-// The expected events of the client and of the server are regular expressions by the name of
-// the namespace, for the events of its sockets joined with "; ". Sockets of different
-// namespaces have no common order. A namespace that is not listed has no events. LOST is the
-// reason of a client that lost its transport: over polling it depends on whether a poll was
-// waiting (docs/V2_PROTOCOL.md).
+// The expected events are those of each socket, joined with "; ", by the name of its namespace.
+// A namespace that is not listed has no events. The client has one socket for a namespace, and
+// its events are a regular expression, in which LOST is the reason of a client that lost its
+// transport: over polling it depends on whether a poll was waiting (docs/V2_PROTOCOL.md). The
+// server has a socket for each CONNECT. Their events are in the order of each socket; nothing
+// orders the callbacks of two sockets, except what replaced is about, so the order of the list
+// has no meaning.
 type nodeCase struct {
 	name    string
 	options socketio.Options
 	setup   func(s *goServer)
 	script  string // testdata/socket.io/client.mjs
 	client  map[string]string
-	server  map[string]string
+	server  map[string][]string
+
+	// replaced is a case in which a CONNECT replaces a pending one. It waits for the callbacks
+	// of the pending one (docs/ROADMAP.md, "Packets by state"): the events of the two sockets
+	// must not mix.
+	replaced bool
 
 	// reference is the same server for testdata/socket.io/server.mjs. The case then runs
 	// against Node too, with the same expected events. It is empty where Node differs.
@@ -131,11 +136,15 @@ func readJSON(name string, v any) error {
 	return json.Unmarshal(data, v)
 }
 
+// step is what the script of a client can call. Its context ends with the case, and its error
+// fails the case.
+type step = func(context.Context) error
+
 // server is the server of a case: the Go server, or the one of Node as a reference.
 type server struct {
 	url    string
 	events *journal
-	steps  map[string]func(context.Context) error
+	steps  map[string]step
 	end    func() error // returns when the callbacks of the sockets have returned
 }
 
@@ -146,138 +155,204 @@ func (c nodeCase) run(t *testing.T, transport, list string, srv *server) {
 	}
 	ctx, stop := context.WithTimeoutCause(context.Background(), caseLimit, errLimit)
 	defer stop()
-	ctx, cancel := context.WithCancelCause(ctx)
-	defer cancel(nil)
-	client := newJournal(func() { cancel(errEvents) })
-	err := runClient(ctx, client, srv.steps, srv.url, list, c.script)
+	client := newJournal()
+	// freeze keeps the events of the end that a failure causes out of the message.
+	freeze := func() { client.freeze(); srv.events.freeze() }
+	err := runClient(ctx, client, freeze, srv.steps, srv.url, list, c.script)
 	if err != nil {
 		t.Errorf("client: %v", err)
-	} else if err = srv.events.wait(ctx, c.server, lost); err != nil {
+	} else if err = srv.events.wait(ctx, func(got map[string][]string) bool { return diff(got, c.server, sameSockets) == "" }); err != nil {
+		freeze()
 		t.Errorf("server: %v", err)
 	}
 	if err := srv.end(); err != nil {
 		t.Errorf("server: %v", err)
 	}
-	for _, side := range []struct {
-		name string
-		got  *journal
-		want map[string]string
-	}{{"client", client, c.client}, {"server", srv.events, c.server}} {
-		if diff := side.got.diff(side.want, lost); diff != "" {
-			t.Errorf("events of the %s:\n%s", side.name, diff)
-		}
+	if d := diff(client.sockets(), c.client, func(got []string, want string) bool {
+		return regexp.MustCompile("^(" + strings.ReplaceAll(want, "LOST", lost) + ")$").MatchString(strings.Join(got, "; "))
+	}); d != "" {
+		t.Errorf("events of the client:\n%s", d)
+	}
+	if d := diff(srv.events.sockets(), c.server, sameSockets); d != "" {
+		t.Errorf("events of the server:\n%s", d)
 	}
 }
 
-// message is one line of client.mjs or server.mjs.
-type message struct {
-	NSP, Event, Call string
-	Port             int
+// diff returns the events of each namespace for which same is false.
+func diff[W any](got map[string][]string, want map[string]W, same func(got []string, want W) bool) string {
+	names := map[string]bool{}
+	for nsp := range got {
+		names[nsp] = true
+	}
+	for nsp := range want {
+		names[nsp] = true
+	}
+	var lines strings.Builder
+	for _, nsp := range slices.Sorted(maps.Keys(names)) {
+		if !same(got[nsp], want[nsp]) {
+			fmt.Fprintf(&lines, "  %s\n    got  %q\n    want %q\n", nsp, got[nsp], any(want[nsp]))
+		}
+	}
+	return lines.String()
 }
 
-// runClient runs client.mjs until it ends by itself or ctx ends.
-func runClient(ctx context.Context, events *journal, steps map[string]func(context.Context) error, args ...string) error {
-	p, err := startNode(ctx, append([]string{"client.mjs"}, args...)...)
+// sameSockets compares the sockets of a namespace in any order.
+func sameSockets(got, want []string) bool {
+	return slices.Equal(slices.Sorted(slices.Values(got)), slices.Sorted(slices.Values(want)))
+}
+
+// message is one line of client.mjs or server.mjs: an event, a call of a step or a port.
+type message struct {
+	NSP, Socket, Event string
+	Call               string
+	ID, Port           int
+}
+
+// runClient runs client.mjs until it ends by itself. When ctx ends or a step fails, it calls
+// freeze and then stops the process.
+func runClient(ctx context.Context, events *journal, freeze func(), steps map[string]step, args ...string) error {
+	p, err := startNode(append([]string{"client.mjs"}, args...)...)
 	if err != nil {
 		return err
 	}
-	err = p.serve(ctx, events, steps)
-	if err != nil {
-		p.kill()
+	ctx, fail := context.WithCancelCause(ctx)
+	defer fail(nil)
+	stopped := make(chan struct{})
+	undo := context.AfterFunc(ctx, func() { defer close(stopped); freeze(); p.kill() })
+
+	var mu sync.Mutex
+	running := map[int]string{} // the steps that have not returned nil
+	call := func(m message) {
+		f, ok := steps[m.Call]
+		if !ok {
+			fail(fmt.Errorf("the server has no step %q", m.Call))
+			return
+		}
+		mu.Lock()
+		running[m.ID] = m.Call
+		mu.Unlock()
+		go func() {
+			if err := f(ctx); err != nil {
+				fail(fmt.Errorf("step %q: %w", m.Call, err))
+				return
+			}
+			mu.Lock()
+			delete(running, m.ID)
+			mu.Unlock()
+			_, _ = fmt.Fprintln(p.in, m.ID) // the exit status tells why a client is gone
+		}()
 	}
-	return p.wait(ctx, err)
+	if err := p.read(events, call); err != nil {
+		fail(err)
+	}
+	exit := p.cmd.Wait()
+	if undo() {
+		return p.explain(exit)
+	}
+	<-stopped
+	err = context.Cause(ctx)
+	mu.Lock()
+	defer mu.Unlock()
+	if errors.Is(err, errLimit) && len(running) > 0 {
+		err = fmt.Errorf("%w in the steps %q", err, slices.Sorted(maps.Values(running)))
+	}
+	return p.explain(err)
 }
 
-// process is a Node process. It ends with its stdin, so it does not outlive the test binary.
+// process is a Node process. It ends with its stdin, and so with the test binary, unless it
+// is in a loop that never returns to its event loop.
 type process struct {
 	cmd    *exec.Cmd
 	in     io.WriteCloser
-	out    *json.Decoder
-	stderr bytes.Buffer
-	kill   context.CancelFunc
+	out    io.LimitedReader
+	lines  *json.Decoder // of out
+	stderr tail
+	kill   func()
 }
 
-func startNode(ctx context.Context, args ...string) (*process, error) {
+func startNode(args ...string) (*process, error) {
 	p := &process{}
-	ctx, p.kill = context.WithCancel(ctx)
+	ctx, cancel := context.WithCancel(context.Background())
 	p.cmd = exec.CommandContext(ctx, "node", args...)
 	p.cmd.Dir = nodeDir
 	p.cmd.Stderr = &p.stderr
+	p.cmd.WaitDelay = 2 * time.Second // for a child of node, which is not killed and has the pipes
 	in, errIn := p.cmd.StdinPipe()
 	out, errOut := p.cmd.StdoutPipe()
 	if err := errors.Join(errIn, errOut, p.cmd.Start()); err != nil {
-		p.kill()
+		cancel()
 		return nil, fmt.Errorf("start node: %w", err)
 	}
-	p.in, p.out = in, json.NewDecoder(out)
+	p.in, p.out = in, io.LimitedReader{R: out, N: outputLimit}
+	p.lines = json.NewDecoder(&p.out)
+	p.kill = func() { cancel(); _ = in.Close(); _ = out.Close() }
 	return p, nil
 }
 
-// serve records the events that the process prints and runs the steps that it calls, until
-// the process closes its output.
-func (p *process) serve(ctx context.Context, events *journal, steps map[string]func(context.Context) error) error {
+// read records the events that the process prints, and passes its calls to call, until the
+// process closes its output.
+func (p *process) read(events *journal, call func(message)) error {
 	for {
 		var m message
-		if err := p.out.Decode(&m); err == io.EOF {
+		err := p.lines.Decode(&m)
+		switch {
+		case p.out.N <= 0:
+			return fmt.Errorf("more than %d bytes of output", outputLimit)
+		case err == io.EOF:
 			return nil
-		} else if err != nil {
+		case err != nil:
 			return fmt.Errorf("output: %w", err)
-		}
-		if m.Call == "" {
-			events.add(m.NSP, m.Event)
-			continue
-		}
-		step, ok := steps[m.Call]
-		if !ok {
-			return fmt.Errorf("the server has no step %q", m.Call)
-		}
-		if err := step(ctx); err != nil {
-			return fmt.Errorf("step %q: %w", m.Call, err)
-		}
-		if _, err := io.WriteString(p.in, "\n"); err != nil {
-			return fmt.Errorf("answer to step %q: %w", m.Call, err)
+		case m.Call != "":
+			call(m)
+		default:
+			events.add(m.NSP, m.Socket, m.Event)
 		}
 	}
 }
 
-// wait returns when the process has ended. Its output has been read, or err is why not. The
-// error is the first cause: the end of ctx, err, or the exit status with what the process
-// wrote to stderr.
-func (p *process) wait(ctx context.Context, err error) error {
-	exit := p.cmd.Wait()
-	p.kill()
-	switch {
-	case ctx.Err() != nil:
-		return context.Cause(ctx)
-	case err != nil:
-		return err
-	case exit == nil:
+// explain adds the name and the stderr of the process, which has ended, to err.
+func (p *process) explain(err error) error {
+	if err == nil {
 		return nil
 	}
-	return fmt.Errorf("%s: %w\n%s", p.cmd.Args[1], exit, p.stderr.String())
+	return fmt.Errorf("%s: %w\n%s", p.cmd.Args[1], err, p.stderr)
+}
+
+// tail keeps the last stderrKept bytes that are written to it.
+type tail []byte
+
+func (t *tail) Write(b []byte) (int, error) {
+	*t = append(*t, b...)
+	*t = slices.Delete(*t, 0, max(0, len(*t)-stderrKept))
+	return len(b), nil
 }
 
 // startReference starts server.mjs, which has no steps.
 func startReference(t *testing.T, c nodeCase) *server {
 	t.Helper()
-	// Every start is followed by end, whose wait ends with this context at the latest.
-	ctx, stop := context.WithTimeoutCause(context.Background(), 2*caseLimit, errors.New("the reference server did not end"))
-	t.Cleanup(stop)
-	p, err := startNode(ctx, "server.mjs", c.reference)
+	p, err := startNode("server.mjs", c.reference)
 	if err != nil {
 		t.Fatal(err)
 	}
+	limit := time.AfterFunc(2*caseLimit, p.kill)
+	t.Cleanup(func() { limit.Stop(); p.kill() })
 	var m message
-	if err := p.out.Decode(&m); err != nil {
+	if err := p.lines.Decode(&m); err != nil {
 		_ = p.in.Close()
-		t.Fatalf("server.mjs printed no port (%v): %v", err, p.wait(ctx, nil))
+		t.Fatalf("no port (%v): %v", err, p.explain(p.cmd.Wait()))
 	}
-	events := newJournal(func() {})
-	served := make(chan error, 1)
-	go func() { served <- p.serve(ctx, events, nil) }()
+	events := newJournal()
+	read := make(chan error, 1)
+	go func() {
+		read <- p.read(events, func(message) {})
+	}()
 	return &server{url: fmt.Sprintf("http://127.0.0.1:%d", m.Port), events: events, end: func() error {
 		_ = p.in.Close()
-		return p.wait(ctx, <-served)
+		err := <-read
+		if err != nil {
+			p.kill()
+		}
+		return p.explain(errors.Join(err, p.cmd.Wait()))
 	}}
 }
 
@@ -286,10 +361,8 @@ func startReference(t *testing.T, c nodeCase) *server {
 type goServer struct {
 	*socketio.Server
 	*journal
-	t *testing.T
-	// steps are what the script of the client can call. A step gets a context that ends with
-	// the case, and its error fails the case.
-	steps map[string]func(context.Context) error
+	t     *testing.T
+	steps map[string]step
 	// running gets a token from untilReplaced. The step "pending" waits for it.
 	running chan struct{}
 }
@@ -305,8 +378,9 @@ func startGo(t *testing.T, c nodeCase) *server {
 		_ = srv.Close()
 		ts.Close()
 	})
-	s := &goServer{Server: srv, journal: newJournal(func() {}), t: t, running: make(chan struct{}, 1)}
-	s.steps = map[string]func(context.Context) error{"pending": func(ctx context.Context) error {
+	s := &goServer{Server: srv, journal: newJournal(), t: t, running: make(chan struct{}, 1)}
+	s.apart = c.replaced
+	s.steps = map[string]step{"pending": func(ctx context.Context) error {
 		select {
 		case <-s.running:
 			return nil
@@ -328,8 +402,8 @@ func (s *goServer) namespace(name string) *socketio.Namespace {
 	s.t.Helper()
 	n, err := s.Namespace(context.Background(), name)
 	if err == nil {
-		err = n.OnDisconnect(func(_ context.Context, _ *socketio.Socket, reason string) {
-			s.add(name, "disconnect "+reason)
+		err = n.OnDisconnect(func(_ context.Context, socket *socketio.Socket, reason string) {
+			s.record(name, socket, "disconnect "+reason)
 		})
 	}
 	if err != nil {
@@ -344,7 +418,7 @@ func (s *goServer) onConnect(name string, f func(context.Context, *socketio.Sock
 	s.t.Helper()
 	n := s.namespace(name)
 	if err := n.OnConnect(func(ctx context.Context, socket *socketio.Socket) error {
-		s.add(name, "connect")
+		s.record(name, socket, "connect")
 		if f == nil {
 			return nil
 		}
@@ -359,7 +433,7 @@ func (s *goServer) onConnect(name string, f func(context.Context, *socketio.Sock
 func (s *goServer) use(n *socketio.Namespace, f socketio.Middleware) {
 	s.t.Helper()
 	if err := n.Use(func(ctx context.Context, socket *socketio.Socket, auth json.RawMessage) error {
-		s.add(n.Name(), strings.TrimSpace("middleware "+string(auth)))
+		s.record(n.Name(), socket, strings.TrimSpace("middleware "+string(auth)))
 		return f(ctx, socket, auth)
 	}); err != nil {
 		s.t.Fatal(err)
@@ -367,64 +441,84 @@ func (s *goServer) use(n *socketio.Namespace, f socketio.Middleware) {
 }
 
 // untilReplaced is the body of a callback that ends when a later CONNECT of its client
-// replaces it. The step "pending" returns once it runs.
-func (s *goServer) untilReplaced(ctx context.Context) error {
+// replaces it. The step "pending" returns once it runs. It stays for a moment, in which a
+// server that does not wait for it calls the callbacks of that CONNECT; the time cannot fail a
+// server that waits.
+func (s *goServer) untilReplaced(ctx context.Context, nsp string, socket *socketio.Socket) error {
 	s.running <- struct{}{}
 	<-ctx.Done()
+	time.Sleep(50 * time.Millisecond)
+	s.record(nsp, socket, "replaced")
 	return ctx.Err()
 }
 
-// journal is the events of one side by namespace.
-type journal struct {
-	overflow func() // called once more than maxEvents arrive
+func (s *goServer) record(nsp string, socket *socketio.Socket, event string) {
+	s.add(nsp, string(socket.ID()), event)
+}
 
+// journal is the events of one side.
+type journal struct {
 	mu      sync.Mutex
-	events  map[string][]string
-	count   int
+	events  map[string][]*socketEvents // by namespace, in the order of the first events
+	apart   bool                       // an event after one of another socket starts a new entry
+	frozen  bool
 	changed chan struct{} // closed and replaced by the next event
 }
 
-func newJournal(overflow func()) *journal {
-	return &journal{overflow: overflow, events: map[string][]string{}, changed: make(chan struct{})}
+type socketEvents struct {
+	socket string
+	events []string
 }
 
-func (j *journal) add(nsp, event string) {
+func newJournal() *journal {
+	return &journal{events: map[string][]*socketEvents{}, changed: make(chan struct{})}
+}
+
+func (j *journal) add(nsp, socket, event string) {
 	j.mu.Lock()
 	defer j.mu.Unlock()
-	j.events[nsp] = append(j.events[nsp], event)
+	if j.frozen {
+		return
+	}
+	sockets := j.events[nsp]
+	i := slices.IndexFunc(sockets, func(s *socketEvents) bool { return s.socket == socket })
+	if i < 0 || j.apart && i != len(sockets)-1 {
+		i = len(sockets)
+		sockets = append(sockets, &socketEvents{socket: socket})
+		j.events[nsp] = sockets
+	}
+	sockets[i].events = append(sockets[i].events, event)
 	close(j.changed)
 	j.changed = make(chan struct{})
-	if j.count++; j.count > maxEvents {
-		j.overflow()
-	}
 }
 
-// diff returns a line for each namespace whose events are not the expected ones.
-func (j *journal) diff(want map[string]string, lost string) string {
+// freeze ends the journal: it ignores the events that follow.
+func (j *journal) freeze() {
 	j.mu.Lock()
 	defer j.mu.Unlock()
-	names := maps.Clone(want)
-	for nsp := range j.events {
-		names[nsp] = want[nsp]
-	}
-	var lines strings.Builder
-	for _, nsp := range slices.Sorted(maps.Keys(names)) {
-		got, want := strings.Join(j.events[nsp], "; "), strings.ReplaceAll(names[nsp], "LOST", lost)
-		if !regexp.MustCompile("^(" + want + ")$").MatchString(got) {
-			fmt.Fprintf(&lines, "  %s\n    got  %s\n    want %s\n", nsp, got, want)
-		}
-	}
-	return lines.String()
+	j.frozen = true
 }
 
-// wait waits until the events are the expected ones: the server learns of the end of a
-// client after the client.
-func (j *journal) wait(ctx context.Context, want map[string]string, lost string) error {
+// sockets returns, by namespace, the events of each socket joined with "; ".
+func (j *journal) sockets() map[string][]string {
+	j.mu.Lock()
+	defer j.mu.Unlock()
+	joined := map[string][]string{}
+	for nsp, sockets := range j.events {
+		for _, s := range sockets {
+			joined[nsp] = append(joined[nsp], strings.Join(s.events, "; "))
+		}
+	}
+	return joined
+}
+
+// wait waits until done is true for the events.
+func (j *journal) wait(ctx context.Context, done func(map[string][]string) bool) error {
 	for {
 		j.mu.Lock()
 		changed := j.changed
 		j.mu.Unlock()
-		if j.diff(want, lost) == "" {
+		if done(j.sockets()) {
 			return nil
 		}
 		select {

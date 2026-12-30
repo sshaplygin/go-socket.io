@@ -313,7 +313,9 @@ Deliberate differences from the Node.js parser:
 
 The `v2/` root package, stages S1a and SC of 2.3S. A session carries the packets of all namespaces of
 one client. Compared with `socket.io` 4.8.4 on `engine.io` 6.6.13, with `socket.io-client`
-4.8.4 over websocket, over polling and with the upgrade.
+4.8.4 over websocket, over polling and with the upgrade. The cases of
+[`v2/internal/conformance`](../v2/internal/conformance/testdata/socket.io/README.md) run that
+client against this server in CI, and against `socket.io` where both servers behave the same.
 
 - A CONNECT to a namespace that the application has created is answered
   `0<namespace>,{"sid":"..."}` with an ID of its own, once the middleware and `OnConnect` have

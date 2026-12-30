@@ -75,8 +75,8 @@ and failure checks. Both targets also fail when `--- FAIL` appears anywhere in t
 because `go test` exits 0 when a benchmark fails in a repetition after the first.
 For v2, use `make -C v2 <target>`; `graph`, `freeze` and `fixtures` check its API
 contract, and `experiments` validates its standalone modules. `conformance` runs the
-official Engine.IO v4 test suite against the v2 server under Node, after `conformance-deps`
-has installed its pinned npm packages. The v2 examples
+official Engine.IO v4 test suite and cases of `socket.io-client` 4 against the v2 server under
+Node, after `conformance-deps` has installed their pinned npm packages. The v2 examples
 are not built by its current `examples` target.
 
 ### Interoperability

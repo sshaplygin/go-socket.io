@@ -65,12 +65,16 @@ func exitOnce(panics bool) (code func(), reached <-chan struct{}) {
 }
 
 // handshake sends a request that opens a session on polling, and reads the answer if there is one.
+// A request that fails is no failure, because code of the application that ends the goroutine of
+// the request cuts the connection: its error is in the output of the test.
 func (f *fixture) handshake(query string) {
 	resp, err := http.Get(f.url + query)
-	if err == nil {
-		_, _ = io.Copy(io.Discard, resp.Body)
-		_ = resp.Body.Close()
+	if err != nil {
+		f.t.Logf("handshake %s: %v", query, err)
+		return
 	}
+	_, _ = io.Copy(io.Discard, resp.Body)
+	_ = resp.Body.Close()
 }
 
 // shutdown calls Shutdown without a time bound and returns its result, or fails the test when it
@@ -238,6 +242,7 @@ func TestShutdownCountsHandshakes(t *testing.T) {
 				defer close(answered)
 				f.handshake("?EIO=4&transport=polling")
 			}()
+			t.Cleanup(func() { <-answered }) // the helper writes to the output of the test
 			receive(t, h.entered)
 			count := func(message string) int { return len(log.find(message)) }
 
@@ -297,6 +302,7 @@ func TestShutdownCountsHandshakes(t *testing.T) {
 					defer close(answered)
 					f.handshake("?EIO=4&transport=polling") // its session ends with the server at the latest
 				}()
+				t.Cleanup(func() { <-answered }) // the helper writes to the output of the test
 				receive(t, answered)
 				if where == "SessionClose" || where == "record of the close" {
 					require.NoError(t, shutdownWithin(f.srv, waitFor))

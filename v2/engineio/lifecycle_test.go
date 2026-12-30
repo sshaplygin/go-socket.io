@@ -8,6 +8,7 @@ import (
 	"net/http/httptest"
 	"net/url"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -332,4 +333,40 @@ func TestCloseWhileConnInitorRuns(t *testing.T) {
 	require.NoError(t, f.srv.Close())
 	require.Equal(t, "server shutting down", log.wait(t, "SessionClose", 1)[0].result)
 	require.Zero(t, f.srv.Count())
+}
+
+// TestPanickedConnInitorIsNotAccepted: Accept does not return a session whose ConnInitor panics on
+// websocket, where the session can be open by then, and no goroutine waits to hand it over. The
+// next session is accepted.
+func TestPanickedConnInitorIsNotAccepted(t *testing.T) {
+	var log hookLog
+	var panicked atomic.Bool
+	opened := make(chan struct{}, 2)
+	log.on = func(c hookCall) {
+		if c.name == "SessionOpen" {
+			opened <- struct{}{}
+		}
+	}
+	f := newGuardFixture(t, &engineio.Options{Hooks: log.hooks(), ConnInitor: func(*http.Request, engineio.Conn) {
+		if !panicked.Swap(true) {
+			<-opened
+			panic(http.ErrAbortHandler) // net/http recovers it and logs nothing
+		}
+	}})
+	_, err := f.dial(t, "", nil)
+	require.NoError(t, err)
+	log.wait(t, "SessionClose", 1)
+	require.Eventually(t, func() bool {
+		for _, s := range engineGoroutines(nil) {
+			if strings.Contains(s, "newSession.func") {
+				return false
+			}
+		}
+		return true
+	}, 5*time.Second, time.Millisecond, "a goroutine still waits for ConnInitor")
+
+	_, err = f.dial(t, "", nil)
+	require.NoError(t, err)
+	next := log.wait(t, "SessionOpen", 2)[1]
+	require.Equal(t, next.s.SID, f.accept(t).ID()) // Accept returns the sessions in their order
 }

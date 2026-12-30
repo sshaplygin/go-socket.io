@@ -12,7 +12,8 @@ const rebase = (url) => url.replace("localhost:3000", process.env.ENGINE_IO_HOST
 
 // The suites send CLOSE and a poll together on two TCP connections and expect the poll to
 // arrive first. A concurrent server does not keep that order, so CLOSE leaves 5 ms later, the
-// delay the Engine.IO suite itself puts between two such polls.
+// delay the Engine.IO suite itself puts between two such polls. On a loaded machine that can be
+// too short, so the test is among the retried ones below.
 globalThis.fetch = async (url, options) => {
   if (options?.body === "1") await new Promise((resolve) => setTimeout(resolve, 5));
   return nodeFetch(rebase(url), options);
@@ -31,10 +32,12 @@ globalThis.WebSocket = class extends NodeWebSocket {
 globalThis.chai = chai;
 
 // The outcome of these tests depends on time or order the server does not control: a poll
-// sent within a millisecond or two of the ping timeout, and a poll sent on another TCP
-// connection just after the UPGRADE. Each suite has its own title for them. Every other test
+// sent within a millisecond or two of the ping timeout, a poll sent on another TCP connection
+// just after the UPGRADE, and a CLOSE that has to arrive after a poll. Each suite has its own title for them. Every other test
 // runs once.
 const retried = new Set([
+  "HTTP long-polling forcefully closes the session",
+  "HTTP long-polling should forcefully close the session",
   "HTTP long-polling closes the session upon ping timeout",
   "HTTP long-polling should close the session upon ping timeout",
   "upgrade ignores HTTP requests with same sid after upgrade",

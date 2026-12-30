@@ -22,9 +22,10 @@ of this directory, too.
   where the Node server completes the handshake and closes the connection.
 - The `CLOSE` that a suite sends together with a poll, on another TCP connection, leaves
   5 ms later: the test expects the poll to arrive first.
-- Two tests of each suite may run up to six times, because their outcome depends on time or order the
-  server does not control: a poll within a millisecond or two of the ping timeout, and a
-  poll on another TCP connection just after the `UPGRADE`. The output has a `retry` line with
+- Three tests of each suite may run up to six times, because their outcome depends on time or order the
+  server does not control: a poll within a millisecond or two of the ping timeout, a
+  poll on another TCP connection just after the `UPGRADE`, and that `CLOSE`, which can overtake
+  the poll on a loaded machine in spite of the 5 ms. The output has a `retry` line with
   the error of each failed attempt. Every other test runs once.
 - The echo server writes each message from a goroutine of its own and gives it 5 ms to start
   waiting for a poll before the next one. Writers that wait together share a poll response,

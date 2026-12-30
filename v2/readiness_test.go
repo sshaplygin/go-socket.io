@@ -53,6 +53,11 @@ func (a *fakeAdapter) Close() error {
 	return a.closeErr
 }
 
+// exitError has no text: its Error method ends the goroutine, as t.FailNow does.
+type exitError struct{}
+
+func (exitError) Error() string { runtime.Goexit(); return "" }
+
 // fakeFactory is an AdapterFactory that runs hold in each call and returns its error or a
 // new fakeAdapter.
 type fakeFactory struct {
@@ -377,6 +382,45 @@ func TestNamespaceReadiness(t *testing.T) {
 		require.NoError(t, err)
 		require.Same(t, other, same, "the failure of a creation reached another namespace")
 		require.EqualValues(t, 2, f.calls.Load())
+	})
+
+	// The Error method of an error of the factory or of Adapter.Close ends the goroutine: nobody
+	// waits for the creation or for the adapter for ever.
+	run(t, "ErrorEndsItsGoroutine", func(t *testing.T) {
+		f := newFakeFactory(func(ctx context.Context, call int) error {
+			switch call {
+			case 1:
+				return exitError{}
+			case 3: // it is late, and so is the adapter of call 4
+				<-ctx.Done()
+				return exitError{}
+			case 4:
+				<-ctx.Done()
+			}
+			return nil
+		})
+		f.closeErr = exitError{}
+		srv := newServer(t, f)
+		quickly(t, func() {
+			_, err := srv.Namespace(bg, "/a")
+			require.ErrorContains(t, err, `"/a"`)
+			require.NotErrorIs(t, err, sio.ErrNamespaceClosed)
+			_, err = srv.Namespace(bg, "/a")
+			require.NoError(t, err, "a later call tries again")
+		})
+		late := []<-chan outcome{call(bg, srv, "/late")}
+		synctest.Wait()
+		late = append(late, call(bg, srv, "/adapter"))
+		synctest.Wait()
+		quickly(t, func() {
+			err := srv.Shutdown(bg)
+			require.ErrorContains(t, err, `"/a": close adapter`)
+			require.ErrorContains(t, err, `"/adapter": close adapter`)
+		})
+		for _, c := range late {
+			require.ErrorIs(t, (<-c).err, sio.ErrNamespaceClosed)
+		}
+		f.settled(t, time.Now(), 2)
 	})
 
 	// A factory that calls runtime.Goexit, as t.FailNow does, does not return.

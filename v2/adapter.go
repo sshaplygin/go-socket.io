@@ -63,7 +63,7 @@ type Adapter interface {
 //
 // The server calls the factory on a goroutine of its own and does not recover a panic,
 // which therefore ends the process. A factory that ends that goroutine with runtime.Goexit,
-// as testing.T.FailNow does, has failed.
+// as testing.T.FailNow does, also in the Error method of the error it returned, has failed.
 //
 // A factory may register middleware, callbacks and event handlers on nsp with Namespace.Use,
 // OnConnect, OnDisconnect and OnRaw, Event.Handle and AckEvent.Handle. They are in force for

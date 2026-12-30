@@ -316,15 +316,30 @@ func (s *Server) create(c *creation, name string) {
 	if err == nil && adapter == nil {
 		err = errors.New("the adapter factory returned no adapter")
 	}
+	if err != nil {
+		failure := err
+		err = errors.New("the Error method of the error of the adapter factory ended its goroutine")
+		err = &spokenError{failure, failure.Error()}
+	}
 }
 
 var errAdapterExited = errors.New("the adapter ended its goroutine")
 
+// spokenError is an error of the application with the text that it had when it was returned, so
+// that its Error method, which is code of the application, runs once and in a known place.
+type spokenError struct {
+	error
+	text string
+}
+
+func (e *spokenError) Error() string { return e.text }
+func (e *spokenError) Unwrap() error { return e.error }
+
 // settle ends the creation c of n with the result of the factory. Whether the adapter is
 // registered or closed is decided under the lock that sets closing, so exactly one of
 // settle and finish closes it. The creation stops counting as running in the step that
-// wakes its callers, so a caller that then calls Shutdown finds it complete. The Error
-// method of err is code of the application and runs before the lock is taken.
+// wakes its callers, so a caller that then calls Shutdown finds it complete. It runs no code of
+// the application, except the close of an adapter that is not registered.
 func (s *Server) settle(c *creation, n *Namespace, adapter Adapter, err error) {
 	var failed error
 	if err != nil {
@@ -550,21 +565,25 @@ func (s *Server) adapterErrors() error {
 }
 
 // closeAdapter closes the adapter of the namespace called name and keeps its error for
-// Shutdown and Close. The Error method of that error is code of the application and runs
-// before the lock is taken. Adapter.Close has a goroutine of its own, so that one that ends it
-// with runtime.Goexit has failed and nobody waits for it.
+// Shutdown and Close. Adapter.Close and the Error method of that error are code of the
+// application. They run without the lock and have a goroutine of their own, so that one that ends
+// it with runtime.Goexit has failed and nobody waits for it.
 func (s *Server) closeAdapter(name string, a Adapter) {
 	result := make(chan error, 1)
 	go func() {
-		err := errAdapterExited
+		wrap := func(err error) error { return fmt.Errorf("socketio: namespace %q: close adapter: %w", name, err) }
+		err := wrap(errAdapterExited)
 		defer func() { result <- err }()
-		err = a.Close()
+		if failure := a.Close(); failure != nil {
+			err = wrap(failure)
+		} else {
+			err = nil
+		}
 	}()
 	err := <-result
 	if err == nil {
 		return
 	}
-	err = fmt.Errorf("socketio: namespace %q: close adapter: %w", name, err)
 	s.mu.Lock()
 	s.closeErrs = append(s.closeErrs, err)
 	s.mu.Unlock()

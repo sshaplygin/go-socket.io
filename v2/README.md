@@ -10,8 +10,9 @@ package declares the typed v2 API (signatures in [docs/API.md](../docs/API.md)).
 accepts Engine.IO sessions over polling and websocket, connects their clients to the
 namespaces it has created and shuts down. The application can authenticate a client, accept
 or reject it and learn of its end, handle its events with typed handlers, send events, wait for
-acknowledgements, broadcast to rooms, handle the errors and close the connection of a client. The
-handshake data, the data of a socket, the hooks and the client are missing; the operations on a client return
+acknowledgements, broadcast to rooms, read the handshake of a socket and store data with it,
+handle the errors and close the connection of a client. The hooks and the client are missing; the
+operations on a client return
 `ErrNotImplemented`. The working v1 server and client are the module at the
 repository root, `github.com/sshaplygin/go-socket.io`: see the [v1 README](../README.md).
 

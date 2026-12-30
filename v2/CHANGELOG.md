@@ -10,6 +10,16 @@ are recorded in Git commits and PRs; see the [contribution policy](../CONTRIBUTI
 
 ### Added
 
+- The state of a socket (roadmap 2.3, stage S3). `Socket.Handshake` returns a copy of the
+  request that opened the connection, which an upgrade does not change, and the `auth` payload;
+  `RemoteHeader` and `URL` return its header and URL, `RemoteAddr` and `LocalAddr` the addresses
+  of the current transport connection. `SetData` stores a value with the socket and `Data`
+  returns it. `Socket.Rooms`, `Socket.LeaveAll` and `Socket.To`, which leaves the sender out;
+  `Namespace.RoomLen` and `Namespace.Sockets`, which ask the adapter.
+- `LocalSockets.Snapshot`, and with it `FetchSockets` of the in-memory adapter, returns the
+  handshake with the names and value forms of Node, without `auth`, `authorization`, `cookie`
+  and `proxy-authorization`, and the value of `SetData` as JSON. A value without an encoding
+  gives an entry without data and one `socketio: unhandled error` record.
 - `Namespace.OnError` (roadmap 2.3, stage S2) gets the failures that no caller gets: the error of
   an event handler, a payload that does not decode, an event without a handler, a result that
   cannot be sent and the error of `OnConnect`. The record of a failure that it gets is DEBUG, any

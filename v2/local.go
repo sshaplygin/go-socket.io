@@ -36,18 +36,21 @@ func (l localSockets) deliver(sid SocketID, g group) error {
 	return s.send(g)
 }
 
-// Snapshot has the ID and the rooms; S3 adds the handshake and the data.
+// Snapshot takes what it needs under the lock of the socket and encodes it afterwards: the
+// encoding of the data is code of the application.
 func (l localSockets) Snapshot(sid SocketID) (RemoteSocket, bool) {
 	s := l.n.socket(sid)
 	if s == nil {
 		return RemoteSocket{}, false
 	}
 	s.mu.Lock()
-	defer s.mu.Unlock()
 	if s.ended {
+		s.mu.Unlock()
 		return RemoteSocket{}, false
 	}
-	return RemoteSocket{ID: s.id, Rooms: l.n.adapter.SocketRooms(s.id)}, true
+	rooms, data := l.n.adapter.SocketRooms(s.id), s.data
+	s.mu.Unlock()
+	return RemoteSocket{ID: s.id, Rooms: rooms, Handshake: s.remote.of(s), Data: s.remoteData(data)}, true
 }
 
 // socket returns the socket called sid that the middleware has accepted and that has not
@@ -91,9 +94,9 @@ func (n *Namespace) encodeRequest(p parser.Packet, id uint64) (group, error) {
 	return n.srv.encode(p)
 }
 
-var errNotRegistered = errors.New("socketio: broadcast on a namespace that is not registered")
+var errNotRegistered = errors.New("socketio: the namespace has no adapter before its factory has returned")
 
-// ready reports why the namespace cannot broadcast. It has no adapter until its factory has
+// ready reports why the namespace cannot use its adapter. It has no adapter until its factory has
 // returned, and never gets one when the factory fails.
 func (n *Namespace) ready() error {
 	switch {

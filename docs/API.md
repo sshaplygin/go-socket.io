@@ -12,9 +12,11 @@ stage S1a: `Server.ServeHTTP`, `Socket.Context`, `Socket.Connected`, `Socket.Sen
 `Namespace.OnConnect` and `Namespace.OnDisconnect`) and the events, acknowledgements, rooms
 and broadcasts of the server (2.3S, stage S1b: the methods of `Event` and `AckEvent` except
 `HandleClient`, `Namespace.OnRaw`, `Socket.RequestAck`, `Socket.Join`, `Socket.Leave` and
-`Namespace.LocalSockets`, whose `Snapshot` has no handshake and no data yet), the errors of the
-application (2.3S, stage S2: `Namespace.OnError`, `AckError`, `ConnectError` and `PlainAck` of
-both descriptors) and the close of a connection by the application (2.3S, stage S4:
+`Namespace.LocalSockets`), the state of a socket (2.3S, stage S3: `Socket.Handshake`,
+`Socket.RemoteHeader`, `Socket.RemoteAddr`, `Socket.LocalAddr`, `Socket.URL`, `Socket.Rooms`,
+`Socket.LeaveAll`, `Socket.To`, `SetData`, `Data`, `Namespace.RoomLen`, `Namespace.Sockets`), the
+errors of the application (2.3S, stage S2: `Namespace.OnError`, `AckError`, `ConnectError` and
+`PlainAck` of both descriptors) and the close of a connection by the application (2.3S, stage S4:
 `Socket.Close` and `Server.Count`).
 Behaviour is specified in
 [ROADMAP.md](ROADMAP.md) (sections 2.0 to 2.4) and, once it exists, in the godoc of each
@@ -78,6 +80,8 @@ from the declaration, and `make graph` checks the package graph.
 | `namespace.go` | `Namespace.Hooks` | `(*Namespace) Hooks() *Hooks`; nil-safe, for adapters in other modules |
 | `namespace.go` | `Namespace.LocalSockets` | `(*Namespace) LocalSockets() LocalSockets`; nil-safe, the adapter's seam to local sockets |
 | `namespace.go` | `Namespace.Logger` | `(*Namespace) Logger() *slog.Logger`; nil-safe |
+| `rooms.go` | `Namespace.RoomLen` | `(*Namespace) RoomLen(ctx, Room) (int, error)`; cluster-wide |
+| `rooms.go` | `Namespace.Sockets` | `(*Namespace) Sockets(ctx, ...Room) ([]SocketID, error)`; cluster-wide |
 | `namespace.go` | `Namespace` | namespace type |
 | `namespace.go` | `Middleware` | `func(ctx, *Socket, json.RawMessage) error` |
 | `namespace.go` | `Auth` | `Auth[T any](func(ctx, *Socket, T) error) Middleware`; nil for a nil function |
@@ -95,6 +99,16 @@ from the declaration, and `make graph` checks the package graph.
 | `socket.go` | `Socket.RequestAck` | `(*Socket) RequestAck(ctx, parser.Packet) (parser.Arguments, error)` |
 | `socket.go` | `Socket.Join` | `(*Socket) Join(...Room) error` |
 | `socket.go` | `Socket.Leave` | `(*Socket) Leave(...Room) error` |
+| `rooms.go` | `Socket.Rooms` | `(*Socket) Rooms() []Room` |
+| `rooms.go` | `Socket.LeaveAll` | `(*Socket) LeaveAll() error`; keeps the room of the socket ID |
+| `rooms.go` | `Socket.To` | `(*Socket) To(...Room) BroadcastOperator`; without the socket itself |
+| `handshake.go` | `Socket.Handshake` | `(*Socket) Handshake() Handshake`; a copy, not redacted |
+| `handshake.go` | `Socket.RemoteHeader` | `(*Socket) RemoteHeader() http.Header` |
+| `handshake.go` | `Socket.URL` | `(*Socket) URL() url.URL` |
+| `handshake.go` | `Socket.RemoteAddr`, `Socket.LocalAddr` | `(*Socket) RemoteAddr() net.Addr`; `(*Socket) LocalAddr() net.Addr`; of the current transport connection |
+| `handshake.go` | `Handshake` | `{Headers http.Header; Time time.Time; Address string; XDomain, Secure bool; URL url.URL; Query url.Values; Auth json.RawMessage}` |
+| `data.go` | `SetData` | `SetData[T any](*Socket, T)` |
+| `data.go` | `Data` | `Data[T any](*Socket) (T, bool)` |
 | `socket.go` | `Room` | `type Room string` |
 | `socket.go` | `SocketID` | `type SocketID = Room`, so `nsp.To("room").Except(s.ID())` compiles |
 | `adapter.go` | `Adapter` | `AddAll(SocketID, []Room)`; `Del(SocketID, Room)`; `DelAll(SocketID)`; `Broadcast(ctx, parser.Packet, BroadcastOptions) (BroadcastResult, error)`; `Sockets(ctx, []Room) ([]SocketID, error)`; `SocketRooms(SocketID) []Room`; `FetchSockets(ctx, BroadcastOptions) ([]RemoteSocket, error)`; `ServerSideEmit(ctx, string, ...any) error`; `Close() error` |
@@ -282,7 +296,6 @@ defined by the stage named; all are additions to the frozen declarations.
 | The Socket.IO supplier of `engineio.PayloadRedactor` and `socketio.Options.PreviewExclude` | 2.4S |
 | Binding a codec to an event descriptor; constructors without handler reflection | 2.3S |
 | Lifecycle context of `Namespace` | 2.3S |
-| The v1 continuity declarations of the root ([ROADMAP 2.3](ROADMAP.md#23-socketio-v5-and-the-generic-api), *v1 continuity*): `Namespace.RoomLen`, `Namespace.Sockets`; `Socket.Handshake`, `Socket.RemoteHeader`, `Socket.RemoteAddr`, `Socket.LocalAddr`, `Socket.URL`, `Socket.To`, `Socket.Rooms`, `Socket.LeaveAll`; the type `Handshake`; `SetData` and `Data` | 2.3S |
 | Delivery of a received `ServerSideEmit` to application handlers, and acknowledgements of server-side emits | 4b, additively, with 2.3S for the namespace side |
 | Further broadcast flags: volatile, compress, timeout | a later stage, additive |
 | Disconnect reasons (values in ROADMAP 2.3, *Disconnect reasons*) and adapter results as constants | 2.4S ([OBSERVABILITY.md](OBSERVABILITY.md)) |

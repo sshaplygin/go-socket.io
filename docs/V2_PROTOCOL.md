@@ -328,7 +328,7 @@ Deliberate differences from the Node.js parser:
 
 ## Implemented in `v2/`: Socket.IO sessions of the server
 
-The `v2/` root package, stages S1a, SC, S1b, S2 and S4 of 2.3S. A session carries the packets of all namespaces of
+The `v2/` root package, stages S1a, SC, S1b, S2, S3 and S4 of 2.3S. A session carries the packets of all namespaces of
 one client. Compared with `socket.io` 4.8.4 on `engine.io` 6.6.13, with `socket.io-client`
 4.8.4 over websocket, over polling and with the upgrade. The cases of
 [`v2/internal/conformance`](../v2/internal/conformance/testdata/socket.io/README.md) run that
@@ -364,12 +364,14 @@ client against this server in CI, and against `socket.io` where both servers beh
   behind the same address, the IDs begin again and an old answer can meet a new request.
 - `Socket.Join`, `Leave` and the selection of a broadcast work as in Node, the room of the
   socket ID included. A socket that has ended is in no room.
+- `RemoteSocket.Handshake`, which `FetchSockets` returns, has the keys and the value forms of
+  `handshake` in Node's `fetchSockets()`: `headers` with lower-case names and repeated values
+  joined as Node joins them, `time`, `address` without the port, `xdomain`, `secure`, `issued`,
+  `url` and `query`. `RemoteSocket.Data` is `data`, as JSON.
 - `Server.Shutdown` and `Server.Close` send no DISCONNECT: the client sees a lost transport
   and reconnects, as with Node's `server.close()`.
   While `Shutdown` sends what is queued, a packet that arrives, a CONNECT included, is dropped
-  without an answer. Over websocket it closes the TCP connection right after the last message:
-  a client that is sending at that moment gets a reset and can lose messages it has not read
-  yet, although `Shutdown` returned nil. `Socket.Close` closes the connection in the same way.
+  without an answer.
 
 Differences from the Node server:
 
@@ -470,6 +472,14 @@ Differences from the Node server:
   result acknowledges with `[null]`, or `[]` after `PlainAck`, when it has returned. An
   `AckError` of the handler chooses the code and the message. In Node an acknowledgement is sent
   only when the handler calls the callback.
+- The `handshake` of a `RemoteSocket` has no `auth` and no header `authorization`, `cookie` or
+  `proxy-authorization`; Node sends them all. Of a repeated key `query` has the last value, as
+  with `engine.io` from 6.6.5 on; before, Node had an array. A part of the query that does not
+  decode, such as `a=%zz`, or that contains a `;` is only in `url`, where Node has it in `query`
+  too. `time` ends with the abbreviation of the zone, such as `(CET)`, where Node writes its long
+  name; `Date.parse` reads both.
+- The rooms joined in a middleware show in `Socket.Rooms` when every middleware has accepted
+  the socket. In Node `socket.rooms` has them at once.
 - The outbound queue is limited: `Options.OutboundQueueGroups` (1024 messages) and
   `OutboundQueueBytes` (8 MiB, attachments included), counted until a message is written. A
   message over a limit closes the session, whose client sees `transport close`, or

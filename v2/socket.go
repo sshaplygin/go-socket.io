@@ -65,6 +65,9 @@ type Socket struct {
 	// acks are the requests that wait for an answer, by ID. A request ends in the step that
 	// removes it: with the answer, by its caller, or with the socket.
 	acks map[uint64]chan parser.Packet
+
+	data   *storedData // of SetData, nil without one
+	remote remoteHandshake
 }
 
 var _ Endpoint = (*Socket)(nil)

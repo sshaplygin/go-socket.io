@@ -174,7 +174,8 @@ func TestRoomsAndBroadcast(t *testing.T) {
 		slices.Sort(got.Rooms)
 		want := []Room{"a", s.ID()}
 		slices.Sort(want)
-		require.Equal(t, RemoteSocket{ID: s.ID(), Rooms: want}, got)
+		require.NotEmpty(t, got.Handshake)
+		require.Equal(t, RemoteSocket{ID: s.ID(), Rooms: want, Handshake: got.Handshake}, got)
 		ids, err := n.adapter.Sockets(bg, []Room{"a"})
 		require.NoError(t, err)
 		require.Equal(t, []SocketID{s.ID()}, ids)

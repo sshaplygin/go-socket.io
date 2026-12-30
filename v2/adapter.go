@@ -67,8 +67,8 @@ type Adapter interface {
 // the first client, because nsp accepts one only after the factory returned, and are gone with
 // nsp when the factory fails.
 //
-// Until it has returned, a factory must not broadcast through nsp, for which Event.EmitTo
-// returns an error, call Server.Namespace for the name of nsp, or call Shutdown or Close of
+// Until it has returned, a factory must not broadcast through nsp or ask it for its sockets,
+// for which Event.EmitTo, Namespace.RoomLen and Namespace.Sockets return an error, call Server.Namespace for the name of nsp, or call Shutdown or Close of
 // its server.
 type AdapterFactory func(ctx context.Context, nsp *Namespace) (Adapter, error)
 
@@ -80,7 +80,9 @@ type AdapterFactory func(ctx context.Context, nsp *Namespace) (Adapter, error)
 //
 // Both methods may wait for the lock of the socket, which the server holds while it calls
 // Adapter.AddAll, Del, DelAll or SocketRooms. An adapter therefore calls neither from these
-// four methods, nor while it holds a lock that one of them needs.
+// four methods, nor while it holds a lock that one of them needs. Snapshot also encodes the
+// data of the socket, whose MarshalJSON method can block and can use the server: an adapter
+// holds no lock at all while it calls Snapshot.
 type LocalSockets interface {
 	// Deliver queues pkt on the local socket sid and returns nil only when it was
 	// enqueued; BroadcastResult.LocalRecipients counts those successes. A socket that
@@ -88,7 +90,8 @@ type LocalSockets interface {
 	Deliver(ctx context.Context, sid SocketID, pkt parser.Packet) error
 	// Snapshot returns the RemoteSocket of the local socket sid, with the Handshake
 	// already passed through RedactHandshake as the RemoteSocket godoc requires; false
-	// when the socket is gone.
+	// when the socket is gone. For data that cannot be encoded it returns true and nil Data,
+	// and the server logs the error once for each value of SetData.
 	Snapshot(sid SocketID) (RemoteSocket, bool)
 }
 
@@ -114,10 +117,12 @@ type BroadcastFlags struct{ Local bool }
 // without case); the producer drops them, which for a snapshot decoded from a peer is
 // the adapter that decoded it, by calling RedactHandshake. Nothing else is redacted: url, query, address and every
 // other header may carry credentials and are passed through as Node does. Data is the slot of Node's socket.data: nil
-// means none, otherwise valid JSON; binary values are not representable. A producer
-// that cannot encode Data returns the entries it can and an error. How an application
-// sets Data is defined by stage 2.3S. Producers copy every slice, and mutating a snapshot must not change
-// adapter state.
+// means none, otherwise valid JSON; binary values are not representable. The application sets
+// it with SetData. A producer that encodes Data itself and cannot do so returns the entries it
+// can and an error. A socket of this server, which LocalSockets.Snapshot encodes, has nil Data
+// also when its value has no encoding; the server logs that, and FetchSockets of the in-memory
+// adapter returns the entry without an error. Producers copy every slice, and mutating a
+// snapshot must not change adapter state.
 type RemoteSocket struct {
 	ID        SocketID
 	Rooms     []Room

@@ -5,7 +5,9 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"net"
 	"net/http"
+	"net/url"
 
 	sio "github.com/sshaplygin/go-socket.io/v2"
 	"github.com/sshaplygin/go-socket.io/v2/internal/fixtures/clientstub"
@@ -145,6 +147,37 @@ func SocketLifecycle(s *sio.Socket) error {
 		return err
 	}
 	return s.Close()
+}
+
+// SocketState covers the handshake, the data and the rooms of a socket.
+func SocketState(ctx context.Context, n *sio.Namespace, s *sio.Socket) error {
+	h := s.Handshake()
+	assertType[sio.Handshake](sio.Handshake{
+		Headers: h.Headers, Time: h.Time, Address: h.Address, XDomain: h.XDomain, Secure: h.Secure,
+		URL: h.URL, Query: h.Query, Auth: h.Auth,
+	})
+	assertType[http.Header](s.RemoteHeader())
+	assertType[url.URL](s.URL())
+	assertType[[2]net.Addr]([2]net.Addr{s.RemoteAddr(), s.LocalAddr()})
+	sio.SetData(s, Credentials{Token: "token"})
+	stored, ok := sio.Data[Credentials](s)
+	assertType[Credentials](stored)
+	assertType[bool](ok)
+	assertType[[]sio.Room](s.Rooms())
+	if _, err := MessageEvent.EmitTo(ctx, s.To("room").Except("muted"), Message{}); err != nil {
+		return err
+	}
+	count, err := n.RoomLen(ctx, "room")
+	if err != nil {
+		return err
+	}
+	assertType[int](count)
+	ids, err := n.Sockets(ctx, "room", s.ID())
+	if err != nil {
+		return err
+	}
+	assertType[[]sio.SocketID](ids)
+	return s.LeaveAll()
 }
 
 // assertType proves assignability to the explicitly supplied result type. Like

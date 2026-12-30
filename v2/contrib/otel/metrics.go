@@ -233,7 +233,11 @@ func (b *bridge) messageQueued(ctx context.Context, e socketio.EmitInfo) {
 }
 
 func (b *bridge) writeBufferFull(ctx context.Context, s socketio.SocketInfo) {
-	count(ctx, b.metrics.overflows, nsp(s.Namespace))
+	name := s.Namespace
+	if name == "" { // the answer to a CONNECT for an unknown namespace did not fit
+		name = unknown
+	}
+	count(ctx, b.metrics.overflows, nsp(name))
 }
 
 // closeReason returns the attribute of the reason of a session or a socket. An application can

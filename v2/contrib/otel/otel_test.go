@@ -458,6 +458,7 @@ func TestInstrumentsOfFailures(t *testing.T) {
 	cancel()
 	f.handshake(done, httptest.NewRequest(http.MethodGet, "/", nil), engineio.SessionInfo{}, engineio.HandshakeResultChecker, errors.New("no"))
 	f.receive(ctx, socketio.AdapterMessage{Namespace: "/chat", Kind: socketio.AdapterMessageRequest, Bytes: 9}, errors.New("bad"), nil)
+	f.socket.WriteBufferFull(ctx, socketio.SocketInfo{SID: "s1"})
 	compare(t, f.series(), []string{
 		"counter engineio.handshakes {result=ok transport=polling} 1",
 		"counter engineio.handshakes {result=checker transport=_unknown} 1",
@@ -472,6 +473,7 @@ func TestInstrumentsOfFailures(t *testing.T) {
 		"histogram socketio.ack.rtt s {event=ask nsp=/chat result=canceled} 1/0.003",
 		"histogram socketio.ack.rtt s {event=ask nsp=/chat result=closed} 1/0.003",
 		"histogram socketio.ack.rtt s {event=ask nsp=/chat result=error} 1/0.003",
+		"counter socketio.write_buffer.overflows {nsp=_unknown} 1",
 		"counter socketio.adapter.messages {direction=in kind=request nsp=/chat result=error} 1",
 		"histogram socketio.adapter.message.size By {direction=in nsp=/chat} 1/9",
 	})

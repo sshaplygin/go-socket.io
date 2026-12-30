@@ -366,7 +366,8 @@ socket whose `Disconnect` is called never has `connect timeout`: it had no CONNE
   `LoggingHooks` in `Options.Hooks` counts as a hook, whatever the level of its logger.
 
 TRACE alone turns no preview on. Without one a record has of a payload the names of namespaces and
-events and the text of an acknowledgement failure ([Records](#records)), and nothing else.
+events, the text of an acknowledgement failure ([Records](#records)) and what an error of the
+application says.
 
 The redactor gets the whole payload with the session ID, the direction and the packet type, and
 returns what may be shown; the server cuts that at `PayloadPreviewBytes`. When it returns nothing,
@@ -530,7 +531,7 @@ for:
 - `event` of a received event without a registered handler, also when `OnRaw` handles it;
 - `event` of a sent event after the first 200 names, or longer than 256 bytes. The application
   chooses these names, but can build them from its data;
-- `nsp` of a CONNECT to a namespace that does not exist;
+- `nsp` of a CONNECT to a namespace that does not exist, also when its answer overflows the queue;
 - `transport` of a handshake that named no transport of the server;
 - `reason` when the application closed the session with a reason of its own.
 

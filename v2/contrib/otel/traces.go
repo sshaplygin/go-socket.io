@@ -138,7 +138,11 @@ func (b *bridge) handshakeEnd(ctx context.Context, s engineio.SessionInfo, r eng
 		if s.SID != "" {
 			attrs = append(attrs, attribute.String("sid", s.SID))
 		}
-		end(span, r.Err, attrs...)
+		err := r.Err
+		if err == nil && r.Result != engineio.HandshakeResultOK {
+			err = errors.New(r.Result)
+		}
+		end(span, err, attrs...)
 	}
 }
 

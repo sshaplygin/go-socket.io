@@ -1,4 +1,6 @@
-EXAMPLES := $(patsubst %/go.mod,%,$(wildcard _examples/*/go.mod))
+# The example applications of the v2 API. All others are written against the v1 API.
+EXAMPLES := _examples/admin _examples/observability
+LEGACY_EXAMPLES := $(filter-out $(EXAMPLES),$(patsubst %/go.mod,%,$(wildcard _examples/*/go.mod)))
 EXPERIMENTS := $(patsubst %/go.mod,%,$(wildcard _experiments/*/go.mod))
 CONTRIB := $(patsubst %/go.mod,%,$(wildcard contrib/*/go.mod))
 
@@ -47,14 +49,13 @@ vet:
 	@set -e; for os in linux darwin windows; do echo "==> GOOS=$$os"; GOOS=$$os go vet ./...; done
 	go vet -tags conformance ./internal/conformance
 
-# The legacy _examples modules are not scanned: they are written against the v1 API, which
-# the v2 root package does not have, and do not build until stage 2.5D migrates them
-# (docs/ROADMAP.md, 2.0).
+# LEGACY_EXAMPLES are not scanned: they are written against the v1 API, which the v2 root
+# package does not have, and do not build until stage 2.5D migrates them (docs/ROADMAP.md, 2.0).
 .PHONY: vuln
 vuln:
 	set -e; \
 	govulncheck ./...; \
-	for d in $(EXPERIMENTS) $(CONTRIB); do \
+	for d in $(EXPERIMENTS) $(CONTRIB) $(EXAMPLES); do \
 		(cd "$$d" && govulncheck ./...); \
 	done
 
@@ -62,14 +63,22 @@ vuln:
 cover:
 	go test -count=1 -coverprofile=c.out ./... && go tool cover -html=c.out
 
-# The legacy application examples are written against the v1 API, which stage 2.0 removed
-# from the v2 root package (v1 is the module at the repository root), so they are not built
-# or tested until stage 2.5D migrates them. The check that
-# every chat.go is identical to _examples/default-http/chat.go still runs, on the files
-# only.
+# Vet, format, lint and race tests of every example of the v2 API, each a module of its own that
+# replaces the v2 module, and contrib/otel, with this tree.
+#
+# LEGACY_EXAMPLES are written against the v1 API, which stage 2.0 removed from the v2 root
+# package (v1 is the module at the repository root), so they are not built or tested until stage
+# 2.5D migrates them. The check that every chat.go is identical to
+# _examples/default-http/chat.go still runs, on the files only.
 .PHONY: examples
 examples:
-	@set -e; for d in $(EXAMPLES); do cmp $$d/chat.go _examples/default-http/chat.go; done
+	@set -e; for d in $(LEGACY_EXAMPLES); do cmp $$d/chat.go _examples/default-http/chat.go; done
+	@set -e; for d in $(EXAMPLES); do \
+		echo "==> $$d"; \
+		(cd $$d && go vet ./... && test -z "$$(gofmt -s -l . | tee /dev/stderr)" \
+			&& golangci-lint run --config "$(CURDIR)/.golangci.yml" ./... \
+			&& go test -race -count=1 ./...); \
+	done
 
 # The package graph check of docs/API.md: no import cycle and the layering of the
 # roadmap (the root never imports adapter/, adaptertest/, client/, contrib/ or
@@ -124,3 +133,18 @@ contrib:
 			&& golangci-lint run --config "$(CURDIR)/.golangci.yml" ./... \
 			&& go test -race -count=1 ./... && go test -count=1 ./...); \
 	done
+	cd contrib/admin && go vet -tags browsertest ./browsertest \
+		&& golangci-lint run --config "$(CURDIR)/.golangci.yml" --build-tags browsertest ./browsertest
+
+# The tests of contrib/admin with the official Admin UI in a headless Chrome: $CHROME, or the
+# google-chrome, chromium or chrome of PATH. Needs admin-browser-deps, which needs Node.
+# ADMIN_BROWSER_COUNT repeats the tests; ADMIN_BROWSER_SHOTS=<directory> keeps pictures of the pages.
+ADMIN_BROWSER_COUNT ?= 1
+
+.PHONY: admin-browser
+admin-browser:
+	cd contrib/admin && go test -race -tags browsertest -count=$(ADMIN_BROWSER_COUNT) -timeout 30m -v ./browsertest
+
+.PHONY: admin-browser-deps
+admin-browser-deps:
+	npm ci --ignore-scripts --no-audit --no-fund --prefix contrib/admin/testdata

@@ -140,7 +140,7 @@ SN and S5 are the server part of 2.5T.
 | 2.4E | 2D-E | the 11 Engine.IO hooks, `ChainHooks`, `LoggingHooks`, the redactor type, which gets the session and the direction of each packet and can leave a preview empty, `PacketInfo.Preview` and `Bytes` | `engineio/`, new `engineio/observe.go`, new `docs/OBSERVABILITY.md` (Engine.IO part) | `engineio/observe.go`, `observe_test.go`, the `Observer` of `session/observer.go`, the upgrade errors of `session.go` | 1795/4107 |
 | 2.4S | 2D-R, S5, 2.4E | the 16 Socket.IO hooks, `ChainHooks`, `LoggingHooks`, the Socket.IO redactor, `Options.PreviewExclude`, disconnect-reason constants, removal of the inline boundary records, the hooks and the record of a handshake refused with 503 after `Shutdown` began | `options.go`, new `hooks.go` and `preview.go`, the fire points in every root file, `bench_test.go`, new `hooks_test.go`, `hooks_live_test.go`, `observer_test.go` and `preview_test.go`, `docs/OBSERVABILITY.md`; in `engineio/` only the refusal of a handshake by a closed server | the hook calls of `session.go`, `socket.go`, `dispatch.go`, `namespace.go` and `Hooks.withDefaults` | 1099/1884 |
 | 2.4O-A | 2.4E | module, CI job and classifier entry, traces, metrics, `NewSlogHandler`; tests call the hooks directly | `contrib/otel/`, `Makefile`, `.github/`, the OpenTelemetry section of `docs/OBSERVABILITY.md` | `contrib/otel/`, `make contrib`, the `contrib-v2` job and its classifier entry | 858/993 |
-| 2.4O-B | 2.4S, 2.4O-A | the bridge on a live server, the OTel wrapper part of the logger gate, overhead benchmarks, `_examples/observability` with collector and `/metrics` | `_examples/observability/`, `contrib/otel/*_test.go`, `docs/OBSERVABILITY.md` | `_examples/observability/` | 200/300 |
+| 2.4O-B | 2.4S, 2.4O-A | the bridge on a live server, the OTel wrapper part of the logger gate, overhead benchmarks, `_examples/observability` with collector and `/metrics` | `_examples/observability/`, `contrib/otel/` (tests; in `traces.go` the status of a refused handshake), `docs/OBSERVABILITY.md`, `Makefile` and `.github/` (the `examples` target, its job and classifier entry), `data.go` (the context of one record) | `_examples/observability/` | 220/813 |
 
 | Stage | Command of the DoD | Accepted when |
 | --- | --- | --- |
@@ -149,18 +149,18 @@ SN and S5 are the server part of 2.5T.
 | 2.4E | `go test -race -run '^(TestHandshakeEndsExactlyOnce\|TestSessionGaugeAcrossUpgrade\|TestChainHooksOrder\|TestNilHooks\|TestPreviewDisabledNoAlloc\|TestRedactorOrder)$' ./engineio/...` | every Engine.IO row of the lifecycle table has one start and one terminal call on success and on each failure; `PacketRead` and `PacketWrite` fire for every packet on both transports, batches included, with `Bytes` as 2.4 defines it for text and binary; a payload for which the redactor returns nothing has an empty `Preview` and its true `Bytes`; with previews on, the redactor is called for every packet with its session ID and direction, in the order of the packets of that session and direction, on both transports; `CLAUDE.md` has the ownership row of `docs/OBSERVABILITY.md` and `v2/README.md` its link |
 | 2.4S | `go test -race -run '^(TestHooksCoverEveryHookPoint\|TestObservabilityDocLists\|TestMessageQueuedCountsOnce\|TestAdapterSpanLifecycle\|TestEmitWithAckEndsOnDisconnect\|TestEmitWithAckTimeout\|TestSessionContextPropagates\|TestChainHooksOrder\|TestNilHooks\|TestNoBadKeyAttrs\|TestRefusedHandshakeHooks\|TestPreviewExclude)$' .` and `go test -run '^$' -bench '^BenchmarkEventDispatch$' -benchmem -count 10 .` | the root part of the 2.4 DoD holds; the benchmark has the sub-benchmarks `logging-hooks-at-error` and `recording-hooks` beside `no-hooks`, whose `benchstat` against the S5 baseline shows 0 added allocs/op and at most 2% more time; `TestNoBadKeyAttrs` covers the Engine.IO records too; with previews on, the packets of a namespace in `Options.PreviewExclude` have an empty `Preview` in both directions, the attachments of its binary events included, while the packets of another namespace of the same session keep theirs; `TestHooksCoverEveryHookPoint` shows no `Disconnect` call for a socket whose `OnDisconnect` ran without a queued CONNECT ack; a recording hook and a log handler that call `Rooms` and `Emit` of the socket they report return, since none runs under a lock (2.3 *No application code under a lock*) |
 | 2.4O-A | `make contrib` and `! go mod graph \| grep go.opentelemetry.io` in the root module | `TestSpans`, `TestInstruments`, `TestMetricAttributesBounded`, `TestHandshakeParentsUnderMiddlewareSpan` and `TestSlogHandlerAddsTraceID` pass; the root module graph has no `go.opentelemetry.io` |
-| 2.4O-B | `make contrib examples` and, in `contrib/otel/`, `go test -run '^$' -bench '^BenchmarkEventDispatchOtel$' -benchmem -count 10 .` | the acceptance of 2.4 passes in the browser; `TestInstanceLoggerOTel` composes the handlers of two servers with the OTel wrapper and finds the trace and span IDs; `BenchmarkEventDispatchOtel/noop` is within its bound; `v2/README.md` links the example |
+| 2.4O-B | `make contrib examples` and, in `contrib/otel/`, `go test -run '^$' -bench '^BenchmarkEventDispatchOtel$' -benchmem -count 10 -cpu 1 .` | the acceptance of 2.4 passes in the browser; `TestInstanceLoggerOTel` composes the handlers of two servers with the OTel wrapper and finds the trace and span IDs; `BenchmarkEventDispatchOtel/noop` is within its bound; `v2/README.md` links the example |
 
 **5L-B, Admin UI on one server.** The contracts and names are those 5L-A freezes; where
 they differ from this table, 5L-A wins.
 
 | Stage | After | Content | Owned files | Budget |
 | --- | --- | --- | --- | --- |
-| B1 | 5L-A, 2.4S | `Server.Observe`, `Server.Snapshot`, `Server.Namespaces`, `Socket.Snapshot`, the synchronization boundary around the functions of 2.3 *Membership and data have one path*, event arguments on request | new root `observer.go`; `server.go`, `namespace.go`, `socket.go`, `session.go`, `connect.go`, `dispatch.go`, `local.go`, `data.go`, `rooms.go` | 500/1000 |
+| B1 | 5L-A, 2.4S | `Server.Observe`, `Server.Snapshot`, `Server.Namespaces`, `Socket.Snapshot`, the synchronization boundary around the functions of 2.3 *Membership and data have one path*, event arguments on request | new root `observer.go` and `observe_test.go`; `server.go`, `namespace.go`, `socket.go`, `session.go` (comment), `connect.go`, `dispatch.go`, `local.go`, `data.go`, `outbound.go` (the arguments of a queued EVENT), `adapter.go` (godoc), `bench_test.go`, `data_test.go` | 542/976 |
 | B2 | 5L-A, 2.4S | `SocketCommander` of the memory adapter, `Namespace.Commands`, `LocalCommander`; `Socket.Flush`, `BroadcastOperator.SendPacket` | `adapter.go`, `adapter_memory_test.go`, `outbound.go`, new root `commands.go` and `commands_test.go`; in `socket.go`, `connect.go`, `session.go` and `namespace.go` only what `Flush` and a command need to know | 319/799 |
 | B3 | 5L-A, 2D-R, 2.4O-A | `MemoryAdapter`, the exported default factory that `Instrument` wraps; admin module: `Instrument`, `Start`, authentication, session store, read-only mode, `config` without the command features, `server_stats` without `namespaces`; `Admin.Close` with the release of the default server ID, to which B4 adds its workers; module CI | new root `memory.go` (`MemoryAdapter` only) and `memory_test.go`, new `contrib/admin/`, `Makefile`, `.github/` | 1072/2062 |
-| B4 | B1, B2, B3 | `namespaces` of `server_stats`; commands and their features in `config`; the exclusion of the admin namespace from previews; development mode: `all_sockets`, live updates, event arguments with redaction, bounded queues and views, synchronization after an overflow; `Admin.Close` | `contrib/admin/` | 650/1250 |
-| B5 | B4, 2.4O-B | `_examples/admin` with the pinned UI, browser tests, `docs/ADMIN_UI.md`, `contrib/admin/README.md`, the `CLAUDE.md` rows and the README link of item 6, benchmarks | `_examples/admin/`, `contrib/admin/browsertest/`, new `contrib/admin/bench_test.go`, `docs/`, `Makefile`, `.github/` | 250/700 |
+| B4 | B1, B2, B3 | `namespaces` of `server_stats`; commands and their features in `config`; the exclusion of the admin namespace from previews; development mode: `all_sockets`, live updates, event arguments with redaction, bounded queues and views, synchronization after an overflow; `Admin.Close` | `contrib/admin/` | 1580/3520 |
+| B5 | B4, 2.4O-B | `_examples/admin` with the pinned UI, browser tests, `docs/ADMIN_UI.md`, `contrib/admin/README.md`, the `CLAUDE.md` rows and the README link of item 6, benchmarks | `_examples/admin/`, `contrib/admin/browsertest/`, new `contrib/admin/bench_test.go`, `docs/`, `Makefile`, `.github/` | 176/1811 |
 
 | Stage | Command of the DoD | Accepted when |
 | --- | --- | --- |
@@ -642,7 +642,8 @@ publication without implying execution on peers. Order is per producer on a live
 connection, not global across nodes; disconnect gaps have no replay guarantee.
 `Close` releases adapter-owned subscriptions/workers, never injected broker clients.
 The server calls `AddAll`, `Del`, `DelAll` and `SocketRooms` under the lock of the socket, on
-the reader too: these four neither block, on I/O for example, nor call `LocalSockets`.
+the reader too, and `SocketRooms` also in `Server.Snapshot`, for which every change of the server
+waits: these four neither block, on I/O for example, nor call `LocalSockets`.
 `LocalSockets` takes that lock, so an adapter holds no lock that one of the four needs while
 it calls `Deliver` or `Snapshot`: a broadcast that waits for the socket and a join that holds
 it would deadlock. The same holds for `LocalCommander`, through which an adapter applies the
@@ -1024,9 +1025,10 @@ nsp.OnRaw(func(ctx context.Context, s *socketio.Socket, e socketio.RawEvent) err
 
   *Membership and data have one path.* The end of a socket, every room change and `SetData`
   each go through one internal function under the lock of the socket, and ending removes the
-  membership in that same step. The order is socket lock, then the lock of the adapter. S1a
-  writes the end, S1b the room changes, S3 `SetData`; 5L-B wraps these functions with its
-  synchronization boundary, which it takes between the two locks.
+  membership in that same step. The order is socket lock, then the synchronization boundary of the
+  server ([ADMIN_UI](ADMIN_UI.md#snapshot-and-live-updates)), then the lock of the adapter. S1a
+  writes the end, S1b the room changes, S3 `SetData`; 5L-B wraps these functions with the
+  boundary.
 
   *No application code under a lock.* Nothing of the application runs under the lock of a
   socket, the lock of a session or that boundary: no callback or handler, no codec, no

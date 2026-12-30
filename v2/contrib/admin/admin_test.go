@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"log/slog"
+	"math"
 	"os"
 	"runtime"
 	"strings"
@@ -15,11 +16,22 @@ import (
 
 	socketio "github.com/sshaplygin/go-socket.io/v2"
 	"github.com/sshaplygin/go-socket.io/v2/engineio"
+	"github.com/sshaplygin/go-socket.io/v2/engineio/transport"
+	"github.com/sshaplygin/go-socket.io/v2/engineio/transport/websocket"
 )
 
 func accept(context.Context, string, string) (bool, error) { return true, nil }
 
 func TestRejectedOptions(t *testing.T) {
+	const kib, mib = 1 << 10, 1 << 20
+	development := func(change func(*Options)) Options {
+		o := Options{DisableAuth: true, Mode: ModeDevelopment}
+		if change != nil {
+			change(&o)
+		}
+		return o
+	}
+	const none = "" // Instrument succeeds
 	for _, c := range []struct {
 		name string
 		opts socketio.Options
@@ -29,9 +41,28 @@ func TestRejectedOptions(t *testing.T) {
 		{"no authentication", socketio.Options{}, Options{}, "Authenticate is required"},
 		{"both", socketio.Options{}, Options{Authenticate: accept, DisableAuth: true}, "Authenticate and DisableAuth"},
 		{"root namespace", socketio.Options{}, Options{DisableAuth: true, Namespace: "/"}, "Namespace"},
+		{"impossible namespace", socketio.Options{}, Options{DisableAuth: true, Namespace: "/a,b"}, "admin: Namespace"},
 		{"unknown mode", socketio.Options{}, Options{DisableAuth: true, Mode: 2}, "Mode"},
-		{"development", socketio.Options{}, Options{DisableAuth: true, Mode: ModeDevelopment}, "ModeDevelopment is not implemented"},
-		{"commands", socketio.Options{}, Options{DisableAuth: true, AllowCommands: true}, "AllowCommands is not implemented"},
+		{"negative mode", socketio.Options{}, Options{DisableAuth: true, Mode: -1}, "Mode"},
+		{"development", socketio.Options{}, development(nil), none},
+		{"event bytes", socketio.Options{MaxEventBytes: 64*kib - 1}, development(func(o *Options) { o.MaxPayloadBytes = kib }), "MaxEventBytes"},
+		{"least event bytes", socketio.Options{MaxEventBytes: 64 * kib}, development(func(o *Options) { o.MaxPayloadBytes = 32 * kib }), none},
+		{"outbound bytes", socketio.Options{OutboundQueueBytes: 2*mib - 1}, development(nil), "OutboundQueueBytes"},
+		{"least outbound bytes", socketio.Options{OutboundQueueBytes: 2 * mib}, development(nil), none},
+		{"outbound bytes of large events", socketio.Options{MaxEventBytes: math.MaxInt}, development(nil), "OutboundQueueBytes"},
+		{"outbound groups", socketio.Options{OutboundQueueGroups: 15}, development(nil), "OutboundQueueGroups"},
+		{"least outbound groups", socketio.Options{OutboundQueueGroups: 16}, development(nil), none},
+		{"payload above half an event", socketio.Options{}, development(func(o *Options) { o.MaxPayloadBytes = 512*kib + 1 }), "MaxPayloadBytes"},
+		{"default payload above half an event", socketio.Options{MaxEventBytes: 100 * kib}, development(nil), "MaxPayloadBytes"},
+		{"largest payload", socketio.Options{}, development(func(o *Options) { o.MaxPayloadBytes = 512 * kib }), none},
+		{"queue", socketio.Options{}, development(func(o *Options) { o.QueueBytes = 128*kib - 1 }), "QueueBytes"},
+		{"least queue", socketio.Options{}, development(func(o *Options) { o.QueueBytes = 128 * kib }), none},
+		{"engine payload", socketio.Options{Engine: engineio.Options{MaxPayload: 64*kib - 1}}, development(func(o *Options) { o.MaxPayloadBytes = kib }), "Engine.MaxPayload"},
+		{"least engine payload", socketio.Options{Engine: engineio.Options{MaxPayload: 64 * kib}}, development(func(o *Options) { o.MaxPayloadBytes = 32 * kib }), none},
+		{"payload above half a message", socketio.Options{Engine: engineio.Options{MaxPayload: 100 * kib}}, development(nil), "MaxPayloadBytes"},
+		{"payload of the websocket transport", socketio.Options{Engine: engineio.Options{Transports: []transport.Transport{
+			&websocket.Transport{MaxPayload: 200 * kib}, &websocket.Transport{MaxPayload: 100 * kib},
+		}}}, development(nil), "Engine.MaxPayload"},
 		{"session TTL", socketio.Options{}, Options{DisableAuth: true, SessionTTL: -1}, "SessionTTL"},
 		{"command timeout", socketio.Options{}, Options{DisableAuth: true, CommandTimeout: -1}, "CommandTimeout"},
 		{"clients", socketio.Options{}, Options{DisableAuth: true, MaxDevelopmentClients: -1}, "MaxDevelopmentClients"},
@@ -45,13 +76,21 @@ func TestRejectedOptions(t *testing.T) {
 			// The default server ID: a rejected call does not take it.
 			for range 2 {
 				_, a, err := Instrument(c.opts, c.cfg)
+				if c.want == none {
+					if err != nil {
+						t.Fatal(err)
+					}
+					_ = a.Close()
+					continue
+				}
 				if a != nil || err == nil || !strings.Contains(err.Error(), c.want) {
 					t.Fatalf("Instrument = %v, %v; want an error with %q", a, err, c.want)
 				}
 			}
 		})
 	}
-	_, a, err := Instrument(socketio.Options{}, Options{DisableAuth: true})
+	// Production mode does not need these limits.
+	_, a, err := Instrument(socketio.Options{MaxEventBytes: kib, OutboundQueueGroups: 8}, Options{DisableAuth: true})
 	if err != nil {
 		t.Fatal(err)
 	}

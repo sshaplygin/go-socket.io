@@ -32,7 +32,8 @@ import (
 // does it counts as failed.
 //
 // The server calls AddAll, Del, DelAll and SocketRooms while it holds the lock of the
-// socket, also on the goroutine that reads the connection. These four neither block, on I/O
+// socket, also on the goroutine that reads the connection, and SocketRooms in Server.Snapshot
+// too, while every change of the server waits. These four neither block, on I/O
 // for example, nor call LocalSockets. LocalSockets takes the lock of the socket, so an
 // adapter holds no lock that one of the four needs while it calls LocalSockets: a broadcast
 // that waits for the socket and a join that holds it would deadlock.

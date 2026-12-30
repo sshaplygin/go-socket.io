@@ -43,14 +43,40 @@ func (l localSockets) Snapshot(sid SocketID) (RemoteSocket, bool) {
 	if s == nil {
 		return RemoteSocket{}, false
 	}
-	s.mu.Lock()
-	if s.ended {
-		s.mu.Unlock()
+	rooms, data, present := s.membership()
+	if !present {
 		return RemoteSocket{}, false
 	}
-	rooms, data := l.n.adapter.SocketRooms(s.id), s.data
-	s.mu.Unlock()
-	return RemoteSocket{ID: s.id, Rooms: rooms, Handshake: s.remote.of(s), Data: s.remoteData(data)}, true
+	return s.remoteSocket(rooms, data), true
+}
+
+// membership returns the rooms and the data of s. present is false, and there are no rooms, before
+// every middleware has accepted s and once it has ended.
+func (s *Socket) membership() (rooms []Room, data *storedData, present bool) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.joined && !s.ended {
+		rooms, present = s.nsp.adapter.SocketRooms(s.id), true
+	}
+	return rooms, s.data, present
+}
+
+// remoteSocket encodes s. The caller holds no lock.
+func (s *Socket) remoteSocket(rooms []Room, data *storedData) RemoteSocket {
+	return RemoteSocket{ID: s.id, Rooms: rooms, Handshake: s.remote.of(s), Data: s.remoteData(data)}
+}
+
+// Snapshot encodes the handshake and the current data as LocalSockets.Snapshot does: Handshake has
+// passed through RedactHandshake, and Data is nil without data and for a value that has no
+// encoding. It works after the socket has ended too, with no rooms, and before every middleware has
+// accepted it. It calls the MarshalJSON method of the data (SetData), so the caller holds no lock
+// that this one needs. The snapshot of a nil or zero Socket is empty.
+func (s *Socket) Snapshot() RemoteSocket {
+	if s == nil || s.ses == nil {
+		return RemoteSocket{}
+	}
+	rooms, data, _ := s.membership()
+	return s.remoteSocket(rooms, data)
 }
 
 // socket returns the socket called sid that the middleware has accepted and that has not
@@ -69,11 +95,50 @@ func (n *Namespace) enter(s *Socket) {
 	n.sockets[s.id] = s
 }
 
-// leave is the inverse of enter.
+// show adds s to the connected sockets.
+func (n *Namespace) show(s *Socket) {
+	n.mu.Lock()
+	defer n.mu.Unlock()
+	n.connected = append(n.connected, s)
+	s.place = len(n.connected)
+}
+
+// shows reports whether s is connected.
+func (n *Namespace) shows(s *Socket) bool {
+	n.mu.RLock()
+	defer n.mu.RUnlock()
+	return s.place > 0
+}
+
+// choose appends connected sockets that are not in included to chosen, until it has limit.
+func (n *Namespace) choose(chosen []*Socket, limit int, included map[*Socket]struct{}) []*Socket {
+	n.mu.RLock()
+	defer n.mu.RUnlock()
+	for _, s := range n.connected {
+		if len(chosen) >= limit {
+			break
+		}
+		if _, ok := included[s]; !ok {
+			chosen = append(chosen, s)
+		}
+	}
+	return chosen
+}
+
+// leave is the inverse of enter and show.
 func (n *Namespace) leave(s *Socket) {
 	n.mu.Lock()
 	defer n.mu.Unlock()
 	delete(n.sockets, s.id)
+	if s.place == 0 {
+		return
+	}
+	last := len(n.connected) - 1
+	n.connected[s.place-1] = n.connected[last]
+	n.connected[s.place-1].place = s.place
+	n.connected[last] = nil
+	n.connected = n.connected[:last]
+	s.place = 0
 }
 
 // encodeEvent encodes an EVENT without an acknowledgement ID for this namespace.
@@ -82,7 +147,14 @@ func (n *Namespace) encodeEvent(p parser.Packet) (group, error) {
 		return group{}, parser.ErrInvalid
 	}
 	p.Namespace = n.name
-	return n.srv.encode(p)
+	return n.encode(p)
+}
+
+// encode encodes the EVENT p.
+func (n *Namespace) encode(p parser.Packet) (group, error) {
+	g, err := n.srv.encode(p)
+	g.args, g.id = len(p.Data), p.ID
+	return g, err
 }
 
 // encodeRequest is encodeEvent for a request with the acknowledgement ID id.
@@ -91,7 +163,7 @@ func (n *Namespace) encodeRequest(p parser.Packet, id uint64) (group, error) {
 		return group{}, parser.ErrInvalid
 	}
 	p.Namespace, p.ID = n.name, &id
-	return n.srv.encode(p)
+	return n.encode(p)
 }
 
 var errNotRegistered = errors.New("socketio: the namespace has no adapter before its factory has returned")

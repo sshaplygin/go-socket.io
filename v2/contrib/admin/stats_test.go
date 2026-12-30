@@ -11,6 +11,7 @@ import (
 	"time"
 
 	socketio "github.com/sshaplygin/go-socket.io/v2"
+	"github.com/sshaplygin/go-socket.io/v2/engineio/frame"
 	"github.com/sshaplygin/go-socket.io/v2/engineio/packet"
 )
 
@@ -159,12 +160,12 @@ func TestStatsCounts(t *testing.T) {
 			"rawConnection": 2, "packetsIn": 2, "bytesIn": len(`2["héllo"]`) + len("0"), "rawDisconnection parse error": 1,
 		})
 
-		failed := n.probe(q)
+		failed := n.probe(t, q.sid)
 		_ = failed.Close()
 		synctest.Wait()
 		compareTotals(t, inbound(next(3, 2)), map[string]int{})
 
-		upgraded := n.probe(q)
+		upgraded := n.probe(t, q.sid)
 		for q.next() != "6" { // NOOP: the server has paused polling
 		}
 		write(t, upgraded, packet.UPGRADE, "")
@@ -217,20 +218,28 @@ func TestTwoServers(t *testing.T) {
 
 // TestServerEnd ends the server while its statistics are sent.
 func TestServerEnd(t *testing.T) {
-	for name, end := range map[string]func(*socketio.Server) error{
-		"Close":    (*socketio.Server).Close,
-		"Shutdown": func(s *socketio.Server) error { return s.Shutdown(bg) },
+	closes := (*socketio.Server).Close
+	shutsDown := func(s *socketio.Server) error { return s.Shutdown(bg) }
+	for name, c := range map[string]struct {
+		end      func(*socketio.Server) error
+		mode     Mode
+		messages int
+	}{
+		"Close":                {closes, ModeProduction, 5},
+		"Shutdown":             {shutsDown, ModeProduction, 5},
+		"Close/development":    {closes, ModeDevelopment, 6},
+		"Shutdown/development": {shutsDown, ModeDevelopment, 6},
 	} {
 		t.Run(name, func(t *testing.T) {
 			synctest.Test(t, func(t *testing.T) {
-				srv, a, _ := start(t, socketio.Options{}, Options{Authenticate: accept})
+				srv, a, _ := start(t, socketio.Options{}, Options{Authenticate: accept, Mode: c.mode})
 				admin := serve(t, srv).connect(t)
 				admin.send(strings.TrimPrefix(login, "4"))
 				time.Sleep(3 * time.Second)
-				if got := admin.messages(); len(got) != 5 {
+				if got := admin.messages(); len(got) != c.messages {
 					t.Fatalf("got %v", got)
 				}
-				if err := end(srv); err != nil {
+				if err := c.end(srv); err != nil {
 					t.Fatal(err)
 				}
 				noGoroutine(t) // also without Admin.Close
@@ -253,9 +262,9 @@ func TestReceiverChurn(t *testing.T) {
 			c := n.connect(t)
 			clients.Go(func() {
 				for round := range 50 {
-					c.write(strings.TrimPrefix(login, "4"))
+					c.write(frame.String, strings.TrimPrefix(login, "4"))
 					time.Sleep(time.Duration((i+round)%4) * statsInterval / 2)
-					c.write("1/admin,")
+					c.write(frame.String, "1/admin,")
 					time.Sleep(time.Duration(i%3) * statsInterval / 2)
 				}
 			})

@@ -33,7 +33,11 @@ Details and deviations: [docs/V2_PROTOCOL.md](../docs/V2_PROTOCOL.md).
 
 Hooks for metrics and traces, log records and payload previews:
 [docs/OBSERVABILITY.md](../docs/OBSERVABILITY.md). [contrib/otel](contrib/otel/README.md)
-connects the hooks to OpenTelemetry.
+connects the hooks to OpenTelemetry, and the example
+[_examples/observability](_examples/observability/README.md) shows it with Jaeger and Prometheus
+metrics. [contrib/admin](contrib/admin/README.md) connects a server to the official Socket.IO Admin
+UI, as in the example [_examples/admin](_examples/admin/README.md); its contract is
+[docs/ADMIN_UI.md](../docs/ADMIN_UI.md).
 
 ## Install
 
@@ -43,7 +47,7 @@ No v2 release is tagged yet; follow `master`:
 go get github.com/sshaplygin/go-socket.io/v2@master
 ```
 
-The application examples in [_examples/](_examples/README.md) are written against the v1
+The other application examples in [_examples/](_examples/README.md) are written against the v1
 API and do not build against this module until they are migrated. API reference:
 [pkg.go.dev](https://pkg.go.dev/github.com/sshaplygin/go-socket.io/v2).
 

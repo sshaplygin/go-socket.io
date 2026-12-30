@@ -46,7 +46,9 @@ type Server struct {
 	ctx    context.Context // of adapter factories; cancelled when shutdown begins
 	cancel context.CancelFunc
 
-	mu         sync.Mutex // never held together with another lock of the package
+	changes changes
+
+	mu         sync.Mutex // no other lock is taken while it is held; settle holds changes.boundary
 	closing    bool
 	sessions   map[*session]struct{} // accepted before shutdown began and not closed
 	namespaces map[string]*creation  // nil only in the zero Server
@@ -187,7 +189,7 @@ func (s *Server) lookup(name string) (n *Namespace, open bool) {
 	if s.closing {
 		return nil, false
 	}
-	if c := s.namespaces[name]; c != nil {
+	if c := s.namespaces[name]; c != nil && c.nsp != nil && c.nsp.registered.Load() {
 		n = c.nsp
 	}
 	return n, true
@@ -328,26 +330,52 @@ func (s *Server) settle(c *creation, n *Namespace, adapter Adapter, err error) {
 	if err != nil {
 		failed = fmt.Errorf("socketio: namespace %q: %w", n.name, err)
 	}
+	if failed == nil && s.register(c, n, adapter) {
+		return
+	}
 	s.mu.Lock()
-	switch {
-	case s.closing:
+	defer s.mu.Unlock()
+	if s.closing {
 		s.mu.Unlock()
 		c.err = s.discard(n.name, adapter, err)
 		s.mu.Lock()
-	case failed != nil:
+	} else {
 		c.err = failed
 		delete(s.namespaces, n.name)
-	default:
-		n.adapter = adapter
-		n.registered.Store(true)
-		c.nsp = n
 	}
+	s.settled(c)
+}
+
+// settled wakes the callers that wait for c. mu is held.
+func (s *Server) settled(c *creation) {
 	close(c.ready)
 	s.running--
 	if s.closing && s.running == 0 {
 		close(s.idle)
 	}
+}
+
+// register settles c with n, unless shutdown has begun. The observers learn of n before a CONNECT
+// or a caller of Namespace finds it. From the first step on finish closes the adapter, also when
+// shutdown begins between the two.
+func (s *Server) register(c *creation, n *Namespace, adapter Adapter) bool {
+	s.changes.boundary.RLock()
+	defer s.changes.boundary.RUnlock()
+	s.mu.Lock()
+	open := !s.closing
+	if open {
+		n.adapter, c.nsp = adapter, n
+	}
 	s.mu.Unlock()
+	if !open {
+		return false
+	}
+	s.changes.report(Observation{Kind: ObserveNamespaceCreated, Info: SocketInfo{Namespace: n.name}})
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	n.registered.Store(true)
+	s.settled(c)
+	return true
 }
 
 // discard closes the adapter of a creation that shutdown overtook and returns the error of

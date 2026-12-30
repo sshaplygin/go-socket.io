@@ -17,6 +17,7 @@ import (
 	"golang.org/x/crypto/bcrypt"
 
 	socketio "github.com/sshaplygin/go-socket.io/v2"
+	"github.com/sshaplygin/go-socket.io/v2/engineio"
 	"github.com/sshaplygin/go-socket.io/v2/logger"
 )
 
@@ -446,37 +447,86 @@ func (b *buffer) String() string {
 }
 
 // TestNothingLeaks looks for the credentials and the session ID in the records of every layer
-// at every level. The server logs no previews of payloads by default.
+// at every level and in what the hooks of the application get, without and with previews of the
+// packets. With them, the packets of another namespace of the same session keep theirs.
 func TestNothingLeaks(t *testing.T) {
-	synctest.Test(t, func(t *testing.T) {
-		log := &buffer{}
-		opts, a := instrument(t, socketio.Options{
-			Logger: slog.New(slog.NewTextHandler(log, &slog.HandlerOptions{Level: logger.LevelTrace})),
-		}, Options{Authenticate: basic(t)})
-		srv := newServer(t, opts)
-		if err := a.Start(bg, srv); err != nil {
+	for name, preview := range map[string]int{"without previews": 0, "with previews": 256} {
+		t.Run(name, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) { nothingLeaks(t, preview) })
+		})
+	}
+}
+
+func nothingLeaks(t *testing.T, preview int) {
+	log := &buffer{}
+	show := func(direction string) func(context.Context, engineio.SessionInfo, engineio.PacketInfo) {
+		return func(_ context.Context, _ engineio.SessionInfo, p engineio.PacketInfo) {
+			_, _ = fmt.Fprintf(log, "hook %s %q\n", direction, p.Preview)
+		}
+	}
+	exclude := make([]string, 1, 8)
+	exclude[0] = "/private"
+	opts, a := instrument(t, socketio.Options{
+		Logger: slog.New(slog.NewTextHandler(log, &slog.HandlerOptions{Level: logger.LevelTrace})),
+		Engine: engineio.Options{
+			PayloadPreviewBytes: preview, Hooks: &engineio.Hooks{PacketRead: show("read"), PacketWrite: show("write")},
+		},
+		PreviewExclude: exclude,
+	}, Options{Authenticate: basic(t), Namespace: "admin"})
+	if exclude = exclude[:2]; exclude[1] != "" {
+		t.Error("Instrument wrote to the slice of the caller")
+	}
+	srv := newServer(t, opts)
+	if err := a.Start(bg, srv); err != nil {
+		t.Fatal(err)
+	}
+	for _, name := range []string{"/", "/private"} {
+		nsp, err := srv.Namespace(bg, name)
+		if err != nil {
 			t.Fatal(err)
 		}
-		p := open(t, srv)
-		p.send(`40/admin,{"username":"mallory","password":98765}`)
-		p.expect(refused)
-		p.send(`40/admin,{"username":"mallory","password":"98765"}`)
-		p.expect(refused)
-		p.send(login)
-		id := p.accepted(true)
-		p.send(`41/admin,`)
-		p.send(`40/admin,{"sessionId":"` + id + `"}`)
-		p.accepted(false)
-		text := log.String()
-		for _, part := range []string{"admin: login failed", "admin: login\"", "engineio: packet"} {
-			if !strings.Contains(text, part) {
-				t.Errorf("no record %s", part)
-			}
+		err = nsp.OnRaw(func(ctx context.Context, s *socketio.Socket, _ socketio.RawEvent) error {
+			return socketio.NewEvent[string]("answer").Emit(ctx, s, "from"+name)
+		})
+		if err != nil {
+			t.Fatal(err)
 		}
-		for _, secret := range []string{"mallory", "98765", password, id} {
-			if strings.Contains(text, secret) {
-				t.Errorf("the records contain %q:\n%s", secret, text)
-			}
+	}
+	p := open(t, srv)
+	p.send(`40/admin,{"username":"mallory","password":98765}`)
+	p.expect(refused)
+	p.send(`40/admin,{"username":"mallory","password":"98765"}`)
+	p.expect(refused)
+	p.send(login)
+	id := p.accepted(true)
+	p.send(`42/admin,["command","typed by the admin"]`)
+	p.send("451-/admin,[\"command\",{\"_placeholder\":true,\"num\":0}]\x1ebYXR0YWNobWVudA==")
+	p.send(`41/admin,`)
+	p.send(`40/admin,{"sessionId":"` + id + `"}`)
+	p.accepted(false)
+	for prefix, text := range map[string]string{"": "typed by a user", "/private,": "kept private"} {
+		p.send("40" + prefix)
+		p.next()
+		p.send("42" + prefix + `["question","` + text + `"]`)
+		p.next()
+	}
+	synctest.Wait()
+	text := log.String()
+	for _, part := range []string{"admin: login failed", "admin: login\"", "engineio: packet"} {
+		if !strings.Contains(text, part) {
+			t.Errorf("no record %s", part)
 		}
-	})
+	}
+	for _, part := range []string{"typed by a user", "from/"} {
+		if n := strings.Count(text, part); (n > 0) != (preview > 0) {
+			t.Errorf("%q is %d times in the output", part, n)
+		}
+	}
+	for _, secret := range []string{
+		"mallory", "98765", password, id, "typed by the admin", "attachment", "supportedFeatures", "aggregatedEvents", "kept private", "from/private",
+	} {
+		if strings.Contains(text, secret) {
+			t.Errorf("the output contains %q:\n%s", secret, text)
+		}
+	}
 }

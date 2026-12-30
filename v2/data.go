@@ -51,7 +51,13 @@ func Data[T any](s *Socket) (T, bool) {
 func (s *Socket) setData(d *storedData) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	c := &s.nsp.srv.changes
+	c.boundary.RLock()
+	defer c.boundary.RUnlock()
 	s.data = d
+	if s.acked && !s.ended {
+		s.changed(Observation{Kind: ObserveDataUpdated})
+	}
 }
 
 // remoteData returns RemoteSocket.Data for d, the data of the socket or nil. It runs code of
@@ -66,7 +72,7 @@ func (s *Socket) remoteData(d *storedData) json.RawMessage {
 	}
 	if d.failed.CompareAndSwap(false, true) {
 		// OnError (S2) does not get this error, so the record is always a WARN.
-		s.nsp.srv.log.Warn("socketio: unhandled error",
+		s.nsp.srv.log.WarnContext(s.ses.ctx, "socketio: unhandled error",
 			"sid", s.ses.conn.ID(), "nsp", clip(s.nsp.name, loggedName), "err", err)
 	}
 	return nil

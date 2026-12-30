@@ -28,6 +28,11 @@ type group struct {
 	text        []byte
 	attachments [][]byte
 	size        int // bytes that count towards Options.OutboundQueueBytes
+
+	// Of an EVENT of the application, for the observers: the length of the arguments, which end
+	// text, and the acknowledgement ID. Both are zero for any other packet.
+	args int
+	id   *uint64
 }
 
 // encodeGroup encodes p. The result shares no memory with p.

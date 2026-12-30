@@ -10,6 +10,43 @@ are recorded in Git commits and PRs; see the [contribution policy](../CONTRIBUTI
 
 ### Added
 
+- `_examples/admin`, the tests of `contrib/admin` with the official Admin UI 0.5.1 in a headless Chrome
+  (`make admin-browser`) and `BenchmarkAdmin` (roadmap stage 5, B5). The example has a server, a page with
+  rooms and the unchanged UI in Docker Compose.
+- `BenchmarkAdmin`: an event over a websocket connection in memory, its broadcast to the four clients of a
+  room and its acknowledgement, the clients included. Medians of 10: 31.3 us, 30.0 KiB and 280 allocations
+  without the module; 32.5 us with it and no admin client, 33.2 us with an admin client in production mode,
+  both with the same allocations and at most 10 bytes more; 69.2 us, 98.6 KiB and 965 allocations with an
+  admin client in development mode, which gets five events for each operation, their way to it and its work
+  included. Apple M1 Max (10 cores), macOS 26.7.3 (Darwin 25.6.0), Go 1.26.0 darwin/arm64, GOMAXPROCS 10. The
+  four cases did not run in turns, and the load average was 5 to 7.
+- The observation of a server (roadmap stage 5, B1). `Server.Observe` reports each namespace that is
+  created, each socket that connects or ends, each room joined or left and each `SetData`, with a
+  watermark, and on request each event received or sent. `Server.Snapshot` returns the namespaces
+  and up to a limit of connected sockets with their rooms and the watermark of the last change in
+  them, so that an observer registered before it gets every later change exactly once.
+  `Server.Namespaces` returns the namespaces with the number of their connected sockets, and
+  `Socket.Snapshot` the `RemoteSocket` of a socket, also after its end.
+- `BenchmarkServerSnapshot`: a snapshot of 1000 sockets of three rooms, during which every change of
+  the server waits, takes 121 us with 1000 connected sockets, 123 us with 10 000 and 130 us with
+  100 000 (medians of 10), with 135 KiB and 1005 allocations each. The longest of the `Join` calls
+  that ran all the time took 0.4 to 2.9 ms in a run. `BenchmarkEventDispatch/no-hooks`, against
+  `05f3295b` in turns, 10 samples of each side: 7.22 to 7.20 us/op, no significant difference, with
+  the same bytes and 101 allocs/op. Apple M1 Max (10 cores), macOS 26.7.3 (Darwin 25.6.0), Go 1.26.0
+  darwin/arm64, GOMAXPROCS 10, load average 7.8 before, 4.7 between and 3.2 after the runs.
+- `_examples/observability` (roadmap 2.4, stage 2.4O-B): a chat with traces in Jaeger through an
+  OpenTelemetry collector, metrics at `/metrics` and trace IDs in the log records, for one or more
+  servers in one process. `make examples` lints and tests it. The tests of `contrib/otel` run the
+  bridge on a live server. A span of a handshake that is refused without an error, for a wrong `EIO`
+  for example, has the status `Error`, and the record of socket data that cannot be encoded has the
+  IDs of the handshake of its session.
+- `BenchmarkEventDispatchOtel`: one event with an acknowledgement over a websocket connection in
+  memory. With the no-op providers of OpenTelemetry the bridge adds 3 allocations and 104 bytes to
+  124 allocations and 14810 bytes. The time shows no difference: 13.54 µs ± 2 % without hooks and
+  13.39 µs ± 2 % with them (`-cpu 1 -count 10 -benchtime 0.5s`). The calls of the bridge alone take
+  0.52 µs. The spans and metrics of the SDK, without an exporter, add 44 allocations and 5.1 KiB.
+  Apple M1 Max, macOS 26.7.3 (Darwin 25.6.0), Go 1.26.0 darwin/arm64. The machine was busy: the load
+  average was between 84 and 190.
 - The hooks of the Socket.IO layer (roadmap 2.4, stage 2.4S). The server calls `Options.Hooks` for
   CONNECTs, events, emits, acknowledgements, broadcasts, overflows and the end of a socket, with
   one End for each Start, under none of its locks and off the goroutine that reads the connection.
@@ -32,13 +69,20 @@ are recorded in Git commits and PRs; see the [contribution policy](../CONTRIBUTI
 - The constants `DisconnectReason...` for the reasons of `Namespace.OnDisconnect`,
   `AdapterResultOK` and `AdapterResultError`, and `ErrUnknownNamespace`, the error of a CONNECT to a
   namespace that the application has not created.
-- The module `contrib/admin` (roadmap 5L-B, stage B3) for the official Socket.IO
+- The module `contrib/admin` (roadmap 5L-B, stages B3 and B4) for the official Socket.IO
   Admin UI. `admin.Instrument` and `Admin.Start` create the admin namespace, which admits a client
   only after the check of `Options.Authenticate`: `admin.BasicAuth` with a bcrypt hash, or a
   function of the application. A login creates a session, kept by a `SessionStore`. A client gets
-  the statistics of the server every two seconds: the open connections, and the connections,
-  packets and bytes of each second. The module is read-only and ignores every command. The
-  namespaces, sockets and events of the UI follow with stage B4.
+  the statistics of the server every two seconds: the namespaces, the open connections, and the
+  connections, packets and bytes of each second. With `ModeDevelopment` it also gets the sockets of
+  the server, with their handshakes, data and rooms, and every event as it happens, up to
+  `Options.MaxSockets`, through a bounded queue for each client that delays no socket of the
+  application. When a queue overflows, the UI shows its view as stale and gets the state of the
+  server again on the same connection after 1 s, or after up to 60 s when that repeats.
+  `Options.RedactNames`, `RedactData` and `RedactArguments` hide values. With
+  `Options.AllowCommands` it can join, leave and disconnect sockets and send events to them, each
+  command within `Options.CommandTimeout`; by default the module is read-only and ignores every
+  command. The packets of the admin namespace have no payload previews.
 - `MemoryAdapter`, the `AdapterFactory` that a nil `Options.Adapter` selects, for a factory that
   wraps it.
 - `Namespace.Logger` (roadmap 2D-R) returns the logger of the server, for the records of an

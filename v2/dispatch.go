@@ -44,6 +44,9 @@ func (s *Socket) receive(p parser.Packet) {
 	s.mu.Lock()
 	connected := s.acked && !s.ended
 	full := len(s.queue) >= o.HandlerQueueEvents || e.size > o.HandlerQueueBytes-s.queued
+	if connected {
+		s.received(p)
+	}
 	if connected && !full {
 		s.queue = append(s.queue, e)
 		s.queued += e.size

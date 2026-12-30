@@ -56,6 +56,7 @@ type impact struct {
 	benchFull                                 bool // every benchmark of the module
 	lint                                      bool // the lint job of the module, without packages to test
 	contrib                                   bool // the contrib modules of v2
+	admin                                     bool // the browser tests of contrib/admin
 	examples, experiments, gates, conformance bool
 	changes                                   []change
 	graph                                     *graph
@@ -305,10 +306,13 @@ func (d *decision) path(status, name string, before, after []byte) {
 		// malformed +build line, must fail there and not only in the skipped example build)
 		// and scans every _examples/*/ module with govulncheck (make vuln, whose result
 		// depends on the code that reaches a vulnerable symbol, not only on the module files).
-		if mod == v1 && (isGo || vulnInput(rel)) {
+		// make vuln of lint-v2 scans the v2 examples that build; what they reach depends on
+		// the code.
+		if mod == v1 && isGo || mod == v2 && isGo && !same || vulnInput(rel) {
 			d.lint(mod, name)
 		}
-		if same && !copies[path.Base(rel)] {
+		// make examples of v2 is the only target that lints its examples, comments included.
+		if mod == v1 && same && !copies[path.Base(rel)] {
 			return
 		}
 		m.examples = true
@@ -340,8 +344,10 @@ func (d *decision) path(status, name string, before, after []byte) {
 	case mod == v2 && parts[0] == "contrib":
 		// Comments and formatting included: make contrib is the only target that lints and
 		// tests these standalone modules, and no v2 package depends on them. make vuln of
-		// lint-v2 scans them too, as it does the experiments.
-		m.contrib = true
+		// lint-v2 scans them too, as it does the experiments. An example of v2 builds against
+		// them through a replace directive.
+		m.contrib, m.examples = true, true
+		m.admin = m.admin || strings.HasPrefix(rel, "contrib/admin/")
 		if vulnInput(rel) || (isGo && !sameTokens(before, after, test)) {
 			d.lint(mod, name)
 		}
@@ -483,7 +489,7 @@ func (d *decision) result(mod, root string) (result, error) {
 		contrib:     m.contrib || (m.full && mod == v2),
 		gates:       m.full || m.gates,
 		conformance: m.full || m.conformance,
-		browser:     m.full && mod == v1,
+		browser:     m.full || m.admin,
 	}
 	if m.full {
 		r.packages = []string{"./..."}
@@ -511,15 +517,18 @@ func (d *decision) result(mod, root string) (result, error) {
 	for path, p := range impacted {
 		tested[path] = p
 	}
-	// The v1 examples and the Node runs of the conformance job build against the module
-	// through a replace directive; the v2 examples job only compares files.
-	if len(code) > 0 && mod == v1 {
+	// The examples and the Node runs of the v1 conformance job build against the module through
+	// a replace directive.
+	if len(code) > 0 {
 		r.examples = true
+	}
+	if len(code) > 0 && mod == v1 {
 		r.conformance = true
 	}
-	// The contrib modules build against v2 through a replace directive.
+	// The contrib modules and the browser tests of contrib/admin build against v2 through a
+	// replace directive.
 	if len(code) > 0 && mod == v2 {
-		r.contrib = true
+		r.contrib, r.browser = true, true
 	}
 	if mod == v1 {
 		for _, dir := range browserPackages {

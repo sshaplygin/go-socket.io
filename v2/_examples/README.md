@@ -1,10 +1,18 @@
 # Examples
 
-**Status in the v2 module.** These examples are written against the v1 server, which
+Two examples use the v2 API; `make examples` in `v2/` builds, lints and tests them:
+
+- [admin](admin/README.md): a server with the official Socket.IO Admin UI beside it;
+- [observability](observability/README.md): a chat with OpenTelemetry traces, metrics and trace IDs
+  in the log records.
+
+The rest of this file is about the other examples.
+
+**Status in the v2 module.** The other examples are written against the v1 server, which
 stage 2.0 removed from the v2 root package. The v1 server is the module at the repository
 root, and its examples, which build and run, are in the root
 [`_examples/`](../../_examples/README.md). The copies here do not build against the v2
-module and no CI job builds or tests them; `make examples` in `v2/` only checks that every
+module and no CI job builds or tests them; `make examples` only checks that every
 `chat.go` is identical. Stage 2.5D migrates them to the v2 API, and the Redis examples
 return with the Redis adapter in stage 4b.
 

@@ -1,0 +1,45 @@
+<!doctype html>
+<html lang="en">
+<meta charset="utf-8">
+<title>go-socket.io v2: observability</title>
+<style>
+  body { font: 16px/1.5 system-ui, sans-serif; max-width: 40rem; margin: 2rem auto; padding: 0 1rem; }
+  form { display: flex; gap: .5rem; }
+  input { flex: 1; font: inherit; }
+</style>
+<h1>Chat</h1>
+<p>Open the page in two tabs. State: <output id="state">connecting</output></p>
+<form>
+  <input id="text" aria-label="Message" placeholder="Message" autocomplete="off">
+  <button>Send</button>
+  <button type="button" id="toggle">Disconnect</button>
+</form>
+<ul id="messages"></ul>
+<p><a href="/metrics">Metrics</a></p>
+<script src="https://cdn.jsdelivr.net/npm/socket.io-client@4.8.4/dist/socket.io.min.js"
+        integrity="sha384-fBrXvbDtHoeKWJ/hcA6M+YGueiDW+h45I7V6F2kD1S8bOkrF9rZYPLVkCR6BLR/1"
+        crossorigin="anonymous"></script>
+<script>
+  const $ = (id) => document.getElementById(id);
+  const name = "guest-" + Math.random().toString(36).slice(2, 6);
+  const socket = io("/chat", { auth: { name } });
+  const show = (text) => $("messages").append(Object.assign(document.createElement("li"), { textContent: text }));
+
+  socket.on("connect", () => { $("state").value = "connected as " + name; });
+  socket.on("connect_error", (err) => { $("state").value = "refused: " + err.message; });
+  socket.on("disconnect", (reason) => { $("state").value = "disconnected: " + reason; });
+  socket.on("message", ({ from, text }) => show(from + ": " + text));
+
+  document.querySelector("form").addEventListener("submit", (event) => {
+    event.preventDefault();
+    const text = $("text").value;
+    $("text").value = "";
+    socket.emit("message", { text }, (err, receipt) =>
+      show(err ? "not sent: " + err.message : "you: " + text + " (to " + receipt.recipients + ")"));
+  });
+  $("toggle").addEventListener("click", () => {
+    if (socket.active) socket.disconnect(); else socket.connect();
+    $("toggle").textContent = socket.active ? "Disconnect" : "Connect";
+  });
+</script>
+</html>

@@ -9,6 +9,7 @@ import (
 	"strings"
 	"sync/atomic"
 	"testing"
+	"time"
 
 	"github.com/stretchr/testify/require"
 
@@ -191,6 +192,45 @@ func benchmarkEventDispatch(b *testing.B, opts Options) {
 	}
 	if handled < b.N {
 		b.Fatalf("%d of %d events were handled", handled, b.N)
+	}
+}
+
+// BenchmarkServerSnapshot takes a snapshot of at most 1000 sockets on servers with more and more of
+// them, each in three rooms, while one socket joins and leaves a room without a pause. ns/op is the
+// time of a snapshot, during which every change of the server waits. It logs the longest Join of the
+// run, which has waited for one snapshot, or longer when the machine was busy.
+func BenchmarkServerSnapshot(b *testing.B) {
+	for _, connected := range []int{1000, 10000, 100000} {
+		b.Run(fmt.Sprintf("sockets=%d", connected), func(b *testing.B) {
+			srv, _ := quietServer(b, Options{})
+			sockets := quietSockets(b, srv, connected)
+			for i, s := range sockets {
+				require.NoError(b, s.Join("all", Room(fmt.Sprint("room ", i%100))))
+			}
+			runtime.GC() // of the preparation
+			var stop atomic.Bool
+			var longest time.Duration
+			joins := 0
+			done := make(chan struct{})
+			go func() {
+				defer close(done)
+				for s := sockets[0]; !stop.Load(); joins++ {
+					start := time.Now()
+					_ = s.Join("busy")
+					longest = max(longest, time.Since(start))
+					_ = s.Leave("busy")
+				}
+			}()
+			b.ReportAllocs()
+			for b.Loop() {
+				if n := len(srv.Snapshot(1000).Sockets); n != 1000 {
+					b.Fatal(n)
+				}
+			}
+			stop.Store(true)
+			<-done
+			b.Logf("longest of %d Joins during %d snapshots: %v", joins, b.N, longest) // the report of CI knows no such unit
+		})
 	}
 }
 

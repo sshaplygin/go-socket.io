@@ -8,10 +8,11 @@ cluster contract is added by stage 5C ([ROADMAP.md](ROADMAP.md), Stage 5).
 
 **Status:** in development by the stages B1 to B5 of [ROADMAP.md](ROADMAP.md). The module
 [contrib/admin](#module-contribadmin) has `Instrument`, `Start`, `Close`, the admission, the
-[authentication](#authentication) with its sessions and records, and the event `session`.
-It ignores every event of an admin client. Not implemented are `config`, `server_stats`, the
-commands, the development mode and the exclusion of the admin namespace from packet previews;
-`Instrument` refuses `ModeDevelopment` and `AllowCommands`. Of the
+[authentication](#authentication) with its sessions and records, and the read-only production
+mode: `session`, `config`, `server_stats` without its member `namespaces`, and a record for each
+ignored command. Not implemented are `namespaces`, without which the UI shows no namespaces, the
+commands, the development mode and the exclusion of the admin namespace from packet
+previews; `Instrument` refuses `ModeDevelopment` and `AllowCommands`. Of the
 [root package](#root-package-additions) `MemoryAdapter` is declared; the other declarations
 there are contract text.
 
@@ -96,7 +97,7 @@ websocket connection*, has the rule for every such end. `connect timeout` does n
 sockets whose CONNECT was not acknowledged, and these are not reported.
 
 Counting starts when the module admits the first admin client and stops when the last one
-leaves. The session and the CONNECT of the first admin client are therefore not counted; its
+leaves. A client is admitted when every middleware of the admin namespace has accepted it. The session and the CONNECT of the first admin client are therefore not counted; its
 CONNECT answer and everything after it are, and so are later admin clients.
 
 ### Order
@@ -152,7 +153,8 @@ and requests no acknowledgement; the result of a command is visible through live
   every event; above its limits the session closes with `handler queue full`, and the UI
   reconnects.
 - Each ignored command writes one DEBUG record, each executed one INFO, each failed or
-  partial one WARN ([Log records](#log-records)).
+  partial one WARN ([Log records](#log-records)). With `AllowCommands` false the `reason` is
+  `read-only` for every event, whatever its name is.
 
 ### Supported features
 
@@ -390,7 +392,8 @@ The module logs through `Namespace.Logger()`.
 
 `sid` is the ID of the Engine.IO session, as in the records of the server.
 `remote_addr` is the peer address of the connection, not a header; behind a proxy it is that
-of the proxy. `not started` is also the reason after `Admin.Close`. `payload` has no `err`,
+of the proxy. `command` is the name of the event, for an ignored one cut at 64 bytes, because the
+client chooses it. `not started` is also the reason after `Admin.Close`. `payload` has no `err`,
 because the text of the error could quote the payload. `error` is an error of `Authenticate`, or
 the end of the context because the client left.
 
@@ -646,7 +649,8 @@ transport of each session, and nothing else.
   for neither; the workers end by themselves right after. An application that has to know
   calls `Admin.Close` after them.
 - `Admin.Close` waits for a worker that may run `RedactData`, `RedactArguments` or a
-  `MarshalJSON` of the application. It must not be called from one of them.
+  `MarshalJSON` of the application. It must not be called from one of them, nor from a hook or a
+  log handler of the server, which can run on a goroutine that it waits for.
 
 ## Connecting the UI
 
@@ -914,8 +918,8 @@ type Admin struct{ /* unexported */ }
 func (a *Admin) Start(ctx context.Context, srv *socketio.Server) error
 
 // Close ends the admin clients, rejects later ones and waits until no goroutine of the
-// module remains. It is idempotent. Do not call it from RedactData, RedactArguments or a
-// MarshalJSON method of socket data: it waits for them.
+// module remains. It is idempotent. Do not call it from RedactData, RedactArguments, a
+// MarshalJSON method of socket data, or a hook or log handler of the server: it waits for them.
 func (a *Admin) Close() error
 
 type Mode int

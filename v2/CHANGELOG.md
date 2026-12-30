@@ -10,11 +10,13 @@ are recorded in Git commits and PRs; see the [contribution policy](../CONTRIBUTI
 
 ### Added
 
-- The module `contrib/admin` (roadmap 5L-B, first part of stage B3) for the official Socket.IO
+- The module `contrib/admin` (roadmap 5L-B, stage B3) for the official Socket.IO
   Admin UI. `admin.Instrument` and `Admin.Start` create the admin namespace, which admits a client
   only after the check of `Options.Authenticate`: `admin.BasicAuth` with a bcrypt hash, or a
-  function of the application. A login creates a session, kept by a `SessionStore`. The module
-  sends no statistics, sockets or events yet.
+  function of the application. A login creates a session, kept by a `SessionStore`. A client gets
+  the statistics of the server every two seconds: the open connections, and the connections,
+  packets and bytes of each second. The module is read-only and ignores every command. The
+  namespaces, sockets and events of the UI follow with stage B4.
 - `MemoryAdapter`, the `AdapterFactory` that a nil `Options.Adapter` selects, for a factory that
   wraps it.
 - `Namespace.Logger` (roadmap 2D-R) returns the logger of the server, for the records of an

@@ -10,6 +10,11 @@ are recorded in Git commits and PRs; see the [contribution policy](../CONTRIBUTI
 
 ### Added
 
+- The module `contrib/otel` (roadmap 2.4, stage 2.4O-A). `otelsocketio.NewHooks` returns the hooks
+  of both layers, which report the spans and instruments of `docs/OBSERVABILITY.md` to
+  OpenTelemetry, and `otelsocketio.NewSlogHandler` adds `trace_id` and `span_id` to the log
+  records. The server calls the Engine.IO hooks only, so the spans and instruments of Socket.IO
+  stay empty until stage 2.4S.
 - Events, acknowledgements, rooms and broadcasts of the server (roadmap 2.3, stage S1b).
   `Event.Handle`, `AckEvent.Handle` and `Namespace.OnRaw` handle the events of the clients:
   those of one socket one after another in the order of arrival, on a goroutine that exists

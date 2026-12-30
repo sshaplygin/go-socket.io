@@ -210,6 +210,21 @@ imports the root. Behaviour (limits, errors, supported request types) is in its 
 | `adapter/codec/types.go` | `Limits` and `DefaultMaxMessageBytes`, `DefaultMaxDepth`, `DefaultMaxAttachments`, `MaxDepthCeiling` | `{MaxMessageBytes, MaxDepth, MaxAttachments int}`; zero selects the default, negative or a MaxDepth above `MaxDepthCeiling` (1000) is rejected |
 | `adapter/codec/types.go` | `ErrMalformed`, `ErrUnsupported`, `ErrLimit`, `ErrInvalid` | sentinel errors matched with `errors.Is` |
 
+### Module `contrib/otel`
+
+Added by stage 2.4O-A, after G2; it is not part of the freeze. The module
+`github.com/sshaplygin/go-socket.io/v2/contrib/otel/v2` has its own `go.mod`, so that the v2
+module does not depend on OpenTelemetry. [OBSERVABILITY.md](OBSERVABILITY.md#opentelemetry) owns
+its behaviour.
+
+| File | Declaration | Signature |
+| --- | --- | --- |
+| `contrib/otel/otel.go` | `NewHooks` | `NewHooks(...Option) (*engineio.Hooks, *socketio.Hooks)` |
+| `contrib/otel/otel.go` | `Option` | `func(*config)`; the functions below return one |
+| `contrib/otel/otel.go` | `WithTracerProvider`, `WithMeterProvider`, `WithPropagators` | `(trace.TracerProvider)`, `(metric.MeterProvider)`, `(propagation.TextMapPropagator)` |
+| `contrib/otel/otel.go` | `WithoutTraces`, `WithoutMetrics`, `WithEventAllowList` | `()`, `()`, `(...string)` |
+| `contrib/otel/slog.go` | `NewSlogHandler` | `NewSlogHandler(slog.Handler) slog.Handler` |
+
 ## Frozen contract
 
 Recorded by the G2 review of the 2A owner. The decision on each item and its reason are in

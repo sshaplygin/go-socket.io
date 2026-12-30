@@ -6,8 +6,9 @@ The [`logger` package documentation](../v2/logger/logger.go) owns the level cont
 (`SOCKETIO_LOG_LEVEL`), the goroutines of a log handler and the rules on what a record can hold.
 Signatures are in [API.md](API.md).
 
-Only the Engine.IO part exists. The Socket.IO hooks come with roadmap stage 2.4S and the
-OpenTelemetry bridge with 2.4O ([ROADMAP.md](ROADMAP.md#24-observability)).
+The server calls the Engine.IO hooks only. Those of Socket.IO, for which the
+[OpenTelemetry](#opentelemetry) module is ready, come with roadmap stage 2.4S
+([ROADMAP.md](ROADMAP.md#24-observability)).
 
 ## Engine.IO hooks
 
@@ -227,3 +228,92 @@ hook has, such as a connection that does not close. They are at DEBUG, except
 `engineio: close reader failed` of a client, at WARN when its `Dial` cannot close the reader of the
 `OPEN` packet. On the server they have the context of the request, session or upgrade. A record of
 a client has `context.Background()`.
+
+## OpenTelemetry
+
+The module `github.com/sshaplygin/go-socket.io/v2/contrib/otel/v2`, package `otelsocketio`, has the
+hooks for traces and metrics; its [README](../v2/contrib/otel/README.md) shows how to install them.
+The v2 module itself does not depend on OpenTelemetry.
+
+`NewHooks` returns the hooks of both layers for one server. The options select the providers and
+the propagator, whose defaults are the global ones at the time of the call, and turn the traces or
+the metrics off. Without metrics the bridge has no `PacketRead` and `PacketWrite`, so that it does
+not make the server call a `PayloadRedactor`.
+
+### Traces
+
+A handshake is a child of the current span of its request, for example that of a middleware, and
+otherwise of the trace in its headers. A session outlives the handshake, so the other operations
+that a client starts begin a trace of their own, with a link to the span of the handshake. The
+context of a session, and so `Socket.Context`, has no current span: a span that the application
+starts with it begins a trace too. The context of an event handler has the span of the event.
+
+| Span | Kind | Parent or link | Attributes |
+| --- | --- | --- | --- |
+| `engineio.handshake` | server | child of the span or headers of the request | `http.request.method`, `transport`, `remote_addr`, `result`, `sid` when there is one |
+| `engineio.upgrade` | internal | link | `sid`, `from`, `to` |
+| `socketio.connect {nsp}` | server | link | `sid`, `nsp`, `socket_id` when there is one |
+| `socketio.event {nsp} {event}` | consumer | link | `sid`, `socket_id`, `nsp`, `event`, `handler_found`, `result`, `ack_id` when the client asked for an acknowledgement |
+| `socketio.emit {nsp} {event}` | producer | child of the caller; only for an emit with acknowledgement | `sid`, `socket_id`, `nsp`, `event`, `ack_id`, `result` |
+| `socketio.broadcast {nsp} {event}` | producer | child of the caller | `nsp`, `event`, `rooms.count`, `except.count`, `local`, `recipients`, `published` |
+| `socketio.adapter.publish {nsp}` | producer | child of the broadcast | `nsp`, `kind`, `bytes` |
+| `socketio.adapter.receive {nsp}` | consumer | none: a message of a broker carries no trace | `nsp`, `kind`, `bytes` |
+
+A span whose operation failed has the status `Error` and its text in the attribute `error`; an event
+with another result than `ok` and no error has that result there. Names and texts are cut at 1024
+bytes, an unknown request method is `_OTHER`. The attributes are set after the start, except
+`http.request.method`, so a sampler sees only the name of a span.
+
+A span has the names and the error texts that a client chose. A client also chooses the trace
+headers of its handshake: a sampler that follows the parent samples what the client wants
+sampled. `WithPropagators` with an empty composite propagator ignores the headers.
+
+### Metrics
+
+| Instrument | Kind, unit | Attributes |
+| --- | --- | --- |
+| `engineio.handshakes` | counter | `transport`, `result` |
+| `engineio.handshake.duration` | histogram, s | `transport`, `result` |
+| `engineio.sessions` | up-down counter | `transport`; an upgrade moves the session |
+| `engineio.session.duration` | histogram, s | `transport` at the end, `reason` |
+| `engineio.upgrades` | counter | `from`, `to`, `result` |
+| `engineio.packets` | counter | `direction` (`in`, `out`), `type`, `transport` |
+| `engineio.packet.size` | histogram, By | `direction`, `transport` |
+| `engineio.ping.rtt` | histogram, s | `transport` |
+| `socketio.sockets` | up-down counter | `nsp` |
+| `socketio.connects` | counter | `nsp`, `result` (`ok`, `error`, `unknown_namespace`) |
+| `socketio.socket.duration` | histogram, s | `nsp`, `reason` |
+| `socketio.events.received` | counter | `nsp`, `event`, `result` (`ok`, `error`, `no_handler`, `decode_error`, `closed`) |
+| `socketio.event.duration` | histogram, s | `nsp`, `event` |
+| `socketio.events.sent` | counter | `nsp`, `event`; one for each local socket that an event was queued for |
+| `socketio.acks.pending` | up-down counter | `nsp` |
+| `socketio.ack.rtt` | histogram, s | `nsp`, `event`, `result` (`ok`, `timeout`, `closed`, `canceled`, `error`) |
+| `socketio.broadcasts` | counter | `nsp`, `local` |
+| `socketio.broadcast.recipients` | histogram, {socket} | `nsp`; the sockets of this server |
+| `socketio.write_buffer.overflows` | counter | `nsp` |
+| `socketio.adapter.messages` | counter | `nsp`, `direction`, `kind` (`broadcast`, `request`, `response`), `result` (`ok`, `error`) |
+| `socketio.adapter.message.size` | histogram, By | `nsp`, `direction` |
+
+The histograms have bucket boundaries for their unit, which a view of the application can replace.
+A Prometheus exporter writes `_` for `.` and adds the unit, and `_total` for a counter.
+
+No attribute has a session ID, an address or a name that a client chose. The value is `_unknown`
+for:
+
+- `event` of a received event without a registered handler, also when `OnRaw` handles it;
+- `event` of a sent event after the first 200 names, or longer than 256 bytes. The application
+  chooses these names, but can build them from its data;
+- `nsp` of a CONNECT to a namespace that does not exist;
+- `transport` of a handshake that named no transport of the server;
+- `reason` when the application closed the session with a reason of its own.
+
+`WithEventAllowList` replaces the two rules for `event`: the names in the list are kept, all
+others are `_unknown`.
+
+### Trace IDs in log records
+
+`NewSlogHandler` wraps the handler of a logger. A record gets `trace_id` and `span_id` of the current
+span of its context, outside the groups of the logger. A record of a session without a current span,
+such as `engineio: packet` or `engineio: session close`, gets those of the handshake. The records of the
+start and the end of an operation have the IDs of its span, because the server chains its records
+behind `Options.Hooks`.

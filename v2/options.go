@@ -158,7 +158,9 @@ func (o Options) Normalize() (Options, error) {
 // SocketInfo identifies a namespace socket in hook calls.
 type SocketInfo struct{ SID, SocketID, Namespace string }
 
-// EventInfo describes an inbound event.
+// EventInfo describes an inbound event. HandlerFound says that Event.Handle or AckEvent.Handle
+// has registered a handler for its name; it is false for an event that Namespace.OnRaw gets,
+// whose name the client has chosen.
 type EventInfo struct {
 	Socket                SocketInfo
 	Event                 string

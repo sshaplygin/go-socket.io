@@ -36,10 +36,19 @@ updates:
     groups:
       go-minor-patch:
         update-types: ["minor", "patch"]
-  # The standalone v2 modules have no entry. /v2/_examples/* is written against the v1 API
+  - package-ecosystem: gomod
+    # The OpenTelemetry bridge of v2, a module of its own that requires Go 1.26. Its v2
+    # requirement is replaced by the tree. The OpenTelemetry modules are released together.
+    directory: "/v2/contrib/otel"
+    schedule:
+      interval: weekly
+    groups:
+      go-minor-patch:
+        update-types: ["minor", "patch"]
+  # The other standalone v2 modules have no entry. /v2/_examples/* is written against the v1 API
   # and does not build until stage 2.5D of docs/ROADMAP.md migrates it, and the go command
   # rejects its go.mod files. Add an entry for /v2/_examples/* with that stage, and for
-  # /v2/_experiments/*, /v2/adapters/* and /v2/contrib/* when such modules exist.
+  # /v2/_experiments/*, /v2/adapters/* and the other modules of /v2/contrib when they exist.
   - package-ecosystem: github-actions
     directory: "/"
     schedule:

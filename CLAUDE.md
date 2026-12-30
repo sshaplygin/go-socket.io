@@ -23,6 +23,7 @@ internal tests live beside the implementation they verify.
 | `.github/benchmarks/` | Benchmark comparison and reporting |
 | `.github/stress/` | Summary of the `go test -json` stream of the stress runs under load |
 | `v2/` | Independent API and runtime work; contracts in `docs/API.md` |
+| `v2/contrib/otel/` | OpenTelemetry traces and metrics of a v2 server; its own module |
 
 ## Commands
 
@@ -74,7 +75,7 @@ gate fails under wasm. `bench-browser` runs `BenchmarkBrowserConnect` of
 and failure checks. Both targets also fail when `--- FAIL` appears anywhere in the output,
 because `go test` exits 0 when a benchmark fails in a repetition after the first.
 For v2, use `make -C v2 <target>`; `graph`, `freeze` and `fixtures` check its API
-contract, and `experiments` validates its standalone modules. `conformance` runs the
+contract, and `experiments` and `contrib` lint and test its standalone modules. `conformance` runs the
 official Engine.IO v4 test suite and cases of `socket.io-client` 4 against the v2 server under
 Node, after `conformance-deps` has installed their pinned npm packages. The v2 examples
 are not built by its current `examples` target.
@@ -104,7 +105,10 @@ Unix socket; see [_examples/README.md](_examples/README.md).
 Pull requests select affected packages and their reverse dependencies on Linux
 and run the conformance build tag when selected. The classifier also lists the
 packages for `GOOS=js GOARCH=wasm` and with the `browsertest` tag; those listings
-never add a package to the native test jobs. `conformance_v2` selects the `conformance-v2`
+never add a package to the native test jobs. `contrib_v2` selects the `contrib-v2` job
+(`make -C v2 contrib` on Linux, part of `ci-ok`) on a full run, for every change under
+`v2/contrib/` except Markdown and for a change of the code of a v2 package, against which these modules
+build. `conformance_v2` selects the `conformance-v2`
 job (`make -C v2 conformance` on Linux, part of `ci-ok`) on a full run and when a change
 reaches `v2/internal/conformance`, which imports the v2 root package and `v2/engineio`. `browser_v1` selects the `test-v1-browser`
 job (`make test-browser BROWSER_COUNT=3` on Linux, Go stable, part of `ci-ok`, then
@@ -219,7 +223,7 @@ Each fact has one owner; other documents link to it.
 | `CLAUDE.md` | Development commands and repository conventions |
 | `v2/README.md`, `docs/V2_PROTOCOL.md` | V2 status and protocol behavior |
 | `docs/API.md` | V2 API inventory and compile fixtures |
-| `docs/OBSERVABILITY.md` | V2 hooks: contract, results and reasons, record keys, payload previews |
+| `docs/OBSERVABILITY.md` | V2 hooks: contract, results and reasons, record keys, payload previews, OpenTelemetry spans and instruments |
 | `docs/ADMIN_UI.md` | V2 contract with the Socket.IO Admin UI: events, features, modes, security, buffering, API of stage 5L-B |
 | `docs/ROADMAP.md` | Future v2 work and its acceptance criteria |
 | `v2/CHANGELOG.md` | V2 changes |

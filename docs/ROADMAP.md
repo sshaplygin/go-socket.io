@@ -139,7 +139,7 @@ SN and S5 are the server part of 2.5T.
 | 2D-R | S2, S3, S4, 2D-E | root precedence, `Namespace.Logger`, the logger gate of 2.4 on two servers and two Engine.IO clients, without its OTel wrapper part | `server.go` and `namespace.go` (logger only), new `logger_instance_test.go` | the precedence of `NewServer` | 40/350 |
 | 2.4E | 2D-E | the 11 Engine.IO hooks, `ChainHooks`, `LoggingHooks`, the redactor type, which gets the session and the direction of each packet and can leave a preview empty, `PacketInfo.Preview` and `Bytes` | `engineio/`, new `engineio/observe.go`, new `docs/OBSERVABILITY.md` (Engine.IO part) | `engineio/observe.go`, `observe_test.go`, the `Observer` of `session/observer.go`, the upgrade errors of `session.go` | 1795/4107 |
 | 2.4S | 2D-R, S5, 2.4E | the 16 Socket.IO hooks, `ChainHooks`, `LoggingHooks`, the Socket.IO redactor, `Options.PreviewExclude`, disconnect-reason constants, removal of the inline boundary records, the hooks and the record of a handshake refused with 503 after `Shutdown` began | `options.go`, new `hooks.go`, the fire points in every root file, `bench_test.go`, `docs/OBSERVABILITY.md` | the hook calls of `session.go`, `socket.go`, `dispatch.go`, `namespace.go` and `Hooks.withDefaults` | 500/1100 |
-| 2.4O-A | 2.4E | module, CI job and classifier entry, traces, metrics, `NewSlogHandler`; tests call the hooks directly | `contrib/otel/`, `Makefile`, `.github/` | `contrib/otel/`, `make contrib`, the `contrib-v2` job and its classifier entry | 450/900 |
+| 2.4O-A | 2.4E | module, CI job and classifier entry, traces, metrics, `NewSlogHandler`; tests call the hooks directly | `contrib/otel/`, `Makefile`, `.github/`, the OpenTelemetry section of `docs/OBSERVABILITY.md` | `contrib/otel/`, `make contrib`, the `contrib-v2` job and its classifier entry | 858/993 |
 | 2.4O-B | 2.4S, 2.4O-A | the bridge on a live server, the OTel wrapper part of the logger gate, overhead benchmarks, `_examples/observability` with collector and `/metrics` | `_examples/observability/`, `contrib/otel/*_test.go`, `docs/OBSERVABILITY.md` | `_examples/observability/` | 200/300 |
 
 | Stage | Command of the DoD | Accepted when |
@@ -1781,7 +1781,7 @@ Hook lifecycle contract (result/reason values are documented closed enums):
 | Invalid request for an existing session | none | RequestRejected | log diagnostic only; never counted as a new handshake |
 | Transport upgrade | UpgradeStart | UpgradeEnd on success, timeout, rejection or close | original/target transport; change current transport only on success |
 | Namespace connect | ConnectStart | ConnectEnd | count socket only after CONNECT queued successfully; a CONNECT that ends while it waits, or that arrives while the session drains, has neither call; `Disconnect` fires only after a successful `ConnectEnd` (2.3 *Disconnect reasons*) |
-| Inbound event | EventStart, including unknown/decode-error cases | EventEnd after handler/ack enqueue or rejection | ok, error, no_handler, decode_error, closed; AckQueued is not wire delivery |
+| Inbound event | EventStart, including unknown/decode-error cases | EventEnd after handler/ack enqueue or rejection | ok, error, no_handler, decode_error, closed; AckQueued is not wire delivery; `HandlerFound` is true only when a descriptor handler is registered for the name, so an event that `OnRaw` handles has false and the result of the `RawHandler` |
 | Emit with ack | EmitStart before enqueue | EmitEnd on reply, timeout, cancellation, enqueue failure or disconnect | one pending increment/decrement; result includes canceled and error |
 | Broadcast | BroadcastStart | BroadcastEnd | partial local enqueue count and broker acceptance; never infer remote delivery |
 | Adapter publish / receive | corresponding Start | corresponding End on success/error | byte size, duration; receive spans encompass decoding and local dispatch |
@@ -1921,7 +1921,9 @@ attributes, groups and `Enabled` behaviour; it composes with `logger.Wrap` and
 never changes the global logger. Trace context is extracted from the
 `*http.Request` in `HandshakeStart`. The ctx returned from `SessionOpen` carries a
 span context only (not a recording span), so later spans link to the handshake
-instead of parenting under an ended span. Tests use `sdktrace/tracetest` and the
+instead of parenting under an ended span. It is no current span either, or a span that the
+application starts with the context of a socket would have the handshake as its parent;
+`NewSlogHandler` uses it for a record without a current span. Tests use `sdktrace/tracetest` and the
 `sdkmetric` `ManualReader`; `BenchmarkEventDispatchOtel/noop` measures overhead.
 
 Spans:
@@ -1931,11 +1933,14 @@ Spans:
 | `engineio.handshake` | Server | parent: incoming `traceparent` or the middleware span in `r.Context()` | `sid`, `transport`, `remote_addr`, `http.request.method`, `result` |
 | `engineio.upgrade` | Internal | link: handshake | `sid`, `from`, `to`, `error` |
 | `socketio.connect {nsp}` | Server | link: handshake | `sid`, `socket_id`, `nsp`, `error` |
-| `socketio.event {nsp} {event}` | Consumer | link: handshake; ends at `EventEnd` | `sid`, `socket_id`, `nsp`, `event`, `ack_id`, `handler_found`, `error` |
+| `socketio.event {nsp} {event}` | Consumer | link: handshake; ends at `EventEnd` | `sid`, `socket_id`, `nsp`, `event`, `ack_id`, `handler_found`, `result`, `error` |
 | `socketio.emit {nsp} {event}` | Producer | child of caller ctx; emit-with-ack only; ends at `EmitEnd` | `sid`, `socket_id`, `nsp`, `event`, `ack_id`, `result` |
 | `socketio.broadcast {nsp} {event}` | Producer | child of caller ctx | `nsp`, `event`, `rooms.count`, `except.count`, `local`, `recipients` (local), `published` |
 | `socketio.adapter.publish {nsp}` | Producer | child of broadcast | `nsp`, `kind`, `bytes`, `error` |
 | `socketio.adapter.receive {nsp}` | Consumer | root: the Redis message format is fixed for Node compatibility and carries no trace context | `nsp`, `kind`, `bytes`, `error` |
+
+A span whose operation failed has the status Error and the attribute `error`, also where the table
+does not list it. A string that a client can choose is cut at 1024 bytes.
 
 Instruments (Prometheus names replace dots with `_` and add unit suffixes):
 
@@ -1967,7 +1972,12 @@ Instruments (Prometheus names replace dots with `_` and add unit suffixes):
 broadcasts do not add another count on top of per-recipient enqueues. `Emit`
 describes a fire-and-forget attempt, not delivery. Normalize raw/unregistered
 event names to `_unknown` and dynamic namespaces to their registered pattern
-before creating metric attributes; raw names may remain in logs/spans. Session
+before creating metric attributes; raw names may remain in logs/spans. A received event is
+registered when `HandlerFound` is true. No hook says so of a sent one: without
+`WithEventAllowList` the first 200 names keep theirs. v2 has no dynamic namespaces. A CONNECT
+to a namespace that does not exist, which `ConnectEnd` gets with the error text
+`Invalid namespace`, counts under `_unknown`, and so does a close reason that is none of the
+documented ones. Session
 duration uses final transport; it does not represent duration per transport.
 
 **Documentation.** `docs/OBSERVABILITY.md` owns the levels and keys of the records, the full

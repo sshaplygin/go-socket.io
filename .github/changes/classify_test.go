@@ -71,6 +71,8 @@ var fixture = map[string]string{
 	"v2/_examples/x/main.go":                   "package main\n\nfunc main() {}\n",
 	"v2/_experiments/e/go.mod":                 "module example.com/e\n\ngo 1.22\n",
 	"v2/_experiments/e/e.go":                   "package e\n\nfunc E() {}\n",
+	"v2/contrib/c/go.mod":                      "module example.com/c\n\ngo 1.22\n",
+	"v2/contrib/c/c.go":                        "package c\n\nfunc C() {}\n",
 }
 
 // frozenFixture has the shape of frozenGoFiles in v2/frozen_test.go.
@@ -83,7 +85,7 @@ const frozenFixture = "package socketio\n\nimport (\n\t\"path/filepath\"\n\t\"st
 var none = map[string]string{
 	"v1": "false", "v1_packages": "", "gates_v1": "false", "examples_v1": "false",
 	"conformance": "false", "browser_v1": "false", "bench_v1": "", "v2": "false", "v2_packages": "",
-	"gates_v2": "false", "examples_v2": "false", "experiments_v2": "false", "conformance_v2": "false", "bench_v2": "",
+	"gates_v2": "false", "examples_v2": "false", "experiments_v2": "false", "contrib_v2": "false", "conformance_v2": "false", "bench_v2": "",
 	"sync": "false", "changed": "false",
 }
 
@@ -111,7 +113,7 @@ var fullV1 = map[string]string{
 
 var fullV2 = map[string]string{
 	"v2": "true", "v2_packages": "./...", "gates_v2": "true", "examples_v2": "true", "experiments_v2": "true",
-	"conformance_v2": "true",
+	"contrib_v2": "true", "conformance_v2": "true",
 }
 
 func merge(maps ...map[string]string) map[string]string {
@@ -324,7 +326,7 @@ func TestClassify(t *testing.T) {
 		{name: "deleted file of a package", edit: map[string]string{"engineio/errors.go": deleted, "v2/engineio/errors.go": deleted, ".github/sync-manifest": "\n"},
 			want: with(map[string]string{
 				"v1": "true", "v1_packages": ". ./engineio", "examples_v1": "true", "conformance": "true", "browser_v1": "true",
-				"v2": "true", "v2_packages": ". ./engineio", "conformance_v2": "true", "sync": "true",
+				"v2": "true", "v2_packages": ". ./engineio", "contrib_v2": "true", "conformance_v2": "true", "sync": "true",
 			})},
 		{name: "renamed file", moves: [][2]string{{"adapter/adapter.go", "adapter/broadcast.go"}},
 			want: with(map[string]string{
@@ -335,7 +337,7 @@ func TestClassify(t *testing.T) {
 		}, want: with(map[string]string{"v1": "true", "sync": "true"})},
 		{name: "ci workflow", edit: map[string]string{".github/workflows/ci.yaml": "name: CI\non: push\n"},
 			want: merge(fullV1, map[string]string{
-				"v2": "true", "v2_packages": "./...", "gates_v2": "true", "examples_v2": "true", "experiments_v2": "true", "conformance_v2": "true", "sync": "true",
+				"v2": "true", "v2_packages": "./...", "gates_v2": "true", "examples_v2": "true", "experiments_v2": "true", "contrib_v2": "true", "conformance_v2": "true", "sync": "true",
 			})},
 		{name: "benchmark workflow", edit: map[string]string{".github/workflows/benchmarks.yml": "name: Benchmarks\non: push\n"},
 			want: with(map[string]string{"bench_v1": "./...", "bench_v2": "./...", "changed": "true"})},
@@ -369,15 +371,15 @@ func TestClassify(t *testing.T) {
 		// and true for a leaf package that the root does not import.
 		{name: "v2 package", edit: map[string]string{
 			"v2/engineio/conn.go": "package engineio\n\n// Conn is a connection.\ntype Conn struct{ ID, N int }\n",
-		}, want: with(map[string]string{"v2": "true", "v2_packages": ". ./engineio", "conformance_v2": "true"})},
+		}, want: with(map[string]string{"v2": "true", "v2_packages": ". ./engineio", "contrib_v2": "true", "conformance_v2": "true"})},
 		{name: "v2 root package", edit: map[string]string{
 			"v2/socket.go": "package socketio\n\nimport \"example.com/m/v2/engineio\"\n\n// Server is frozen.\ntype Server struct{ c, d engineio.Conn }\n",
-		}, want: with(map[string]string{"v2": "true", "v2_packages": ".", "conformance_v2": "true"})},
+		}, want: with(map[string]string{"v2": "true", "v2_packages": ".", "contrib_v2": "true", "conformance_v2": "true"})},
 		{name: "v2 conformance test", edit: map[string]string{
 			"v2/internal/conformance/suite_test.go": "//go:build conformance\n\npackage conformance\n\nimport (\n\t\"testing\"\n\n\tsocketio \"example.com/m/v2\"\n)\n\nfunc TestSuite(t *testing.T) { _ = &socketio.Server{} }\n",
 		}, want: with(map[string]string{"gates_v2": "true", "conformance_v2": "true"})},
 		{name: "v2 leaf package", edit: map[string]string{"v2/parser/parser.go": "package parser\n\nfunc Decode() { println() }\n"},
-			want: with(map[string]string{"v2": "true", "v2_packages": "./parser", "gates_v2": "true"})},
+			want: with(map[string]string{"v2": "true", "v2_packages": "./parser", "gates_v2": "true", "contrib_v2": "true"})},
 		{name: "v2 frozen comment", edit: map[string]string{
 			"v2/socket.go": "package socketio\n\nimport \"example.com/m/v2/engineio\"\n\n// Server is frozen: TBD.\ntype Server struct{ c engineio.Conn }\n",
 		}, want: with(map[string]string{"v2": "true", "gates_v2": "true"})},
@@ -404,9 +406,20 @@ func TestClassify(t *testing.T) {
 			want: with(map[string]string{"examples_v2": "true"})},
 		{name: "v2 experiment comment", edit: map[string]string{"v2/_experiments/e/e.go": "package e\n\n// E runs. nolint:unused\nfunc E() {}\n"},
 			want: with(map[string]string{"experiments_v2": "true"})},
+		// As for the experiments: make contrib checks every change of a contrib module, and
+		// make vuln of lint-v2 scans its code and module files.
+		{name: "v2 contrib", edit: map[string]string{"v2/contrib/c/c.go": "package c\n\nfunc C() { println() }\n"},
+			want: with(map[string]string{"v2": "true", "contrib_v2": "true"})},
+		{name: "v2 contrib comment", edit: map[string]string{"v2/contrib/c/c.go": "package c\n\n// C runs.\nfunc C() {}\n"},
+			want: with(map[string]string{"contrib_v2": "true"})},
+		{name: "v2 contrib module file", edit: map[string]string{"v2/contrib/c/go.mod": "module example.com/c\n\ngo 1.23\n"},
+			want: with(map[string]string{"v2": "true", "contrib_v2": "true"})},
+		{name: "v2 test file", edit: map[string]string{
+			"v2/socket_test.go": "package socketio\n\nimport \"testing\"\n\nfunc TestServer(t *testing.T) { _ = Server{}; t.Log() }\n",
+		}, want: with(map[string]string{"v2": "true", "v2_packages": "."})},
 		{name: "v2 module file", edit: map[string]string{"v2/go.mod": "module example.com/m/v2\n\ngo 1.23\n"},
 			want: with(map[string]string{
-				"v2": "true", "v2_packages": "./...", "gates_v2": "true", "examples_v2": "true", "experiments_v2": "true", "conformance_v2": "true",
+				"v2": "true", "v2_packages": "./...", "gates_v2": "true", "examples_v2": "true", "experiments_v2": "true", "contrib_v2": "true", "conformance_v2": "true",
 				"bench_v2": "./...", "changed": "true",
 			})},
 	}
@@ -498,7 +511,7 @@ func TestFull(t *testing.T) {
 		t.Fatal(err)
 	}
 	want := "v1=true\nv1_packages=./...\ngates_v1=true\nexamples_v1=true\nconformance=true\nbrowser_v1=true\nbench_v1=./...\n" +
-		"v2=true\nv2_packages=./...\ngates_v2=true\nexamples_v2=true\nexperiments_v2=true\nconformance_v2=true\nbench_v2=./...\n" +
+		"v2=true\nv2_packages=./...\ngates_v2=true\nexamples_v2=true\nexperiments_v2=true\ncontrib_v2=true\nconformance_v2=true\nbench_v2=./...\n" +
 		"sync=true\nchanged=true\n"
 	if stdout.String() != want {
 		t.Fatalf("got\n%s\nwant\n%s", stdout.String(), want)

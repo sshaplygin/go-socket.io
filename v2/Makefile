@@ -1,5 +1,6 @@
 EXAMPLES := $(patsubst %/go.mod,%,$(wildcard _examples/*/go.mod))
 EXPERIMENTS := $(patsubst %/go.mod,%,$(wildcard _experiments/*/go.mod))
+CONTRIB := $(patsubst %/go.mod,%,$(wildcard contrib/*/go.mod))
 
 # Packages of test, test-race and bench; CI passes the affected packages chosen by
 # .github/changes.
@@ -52,7 +53,7 @@ vet:
 vuln:
 	set -e; \
 	govulncheck ./...; \
-	for d in $(EXPERIMENTS); do \
+	for d in $(EXPERIMENTS) $(CONTRIB); do \
 		(cd "$$d" && govulncheck ./...); \
 	done
 
@@ -103,6 +104,17 @@ experiments:
 	bad="$$(echo "$$deps" | grep '/_experiments/')$$(git ls-files go.work)$$(git ls-files '_experiments/*.go' | while read f; do d=$$(dirname $$f); until [ -e $$d/go.mod ] || [ $$d = _experiments ]; do d=$$(dirname $$d); done; [ -e $$d/go.mod ] || echo $$f; done)"; \
 	test -z "$$bad" || { echo "_experiments must stay standalone: root import, go.work or Go file outside a module:" >&2; echo "$$bad" >&2; exit 1; }
 	@set -e; for d in $(EXPERIMENTS); do \
+		echo "==> $$d"; \
+		(cd $$d && go vet ./... && test -z "$$(gofmt -s -l . | tee /dev/stderr)" \
+			&& golangci-lint run --config "$(CURDIR)/.golangci.yml" ./... \
+			&& go test -race -count=1 ./...); \
+	done
+
+# Vet, format, lint and race tests of every contrib module: each has its own go.mod, which
+# replaces the v2 module with this tree, so `./...` of the v2 module does not reach it.
+.PHONY: contrib
+contrib:
+	@set -e; for d in $(CONTRIB); do \
 		echo "==> $$d"; \
 		(cd $$d && go vet ./... && test -z "$$(gofmt -s -l . | tee /dev/stderr)" \
 			&& golangci-lint run --config "$(CURDIR)/.golangci.yml" ./... \

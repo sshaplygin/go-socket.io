@@ -543,7 +543,10 @@ func (s *Session) open(hs internal.Handshake) error {
 	}
 	s.upgradeLocker.Unlock()
 
-	if closed {
+	if c := s.cause.Load(); closed && c.err != nil {
+		// An abort, such as the panic of a ConnInitor, that came when OPEN was written.
+		s.hooks.InitFailed(hs, s.info(), c.reason, c.err)
+	} else if closed {
 		s.hooks.HandshakeEnd(hs, s.info(), internal.HandshakeClosed, internal.ErrClosed)
 	} else {
 		s.hooks.HandshakeEnd(hs, s.info(), internal.HandshakeOK, nil)

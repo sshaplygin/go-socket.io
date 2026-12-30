@@ -3,7 +3,9 @@ package engineio_test
 import (
 	"context"
 	"fmt"
+	"io"
 	"log/slog"
+	"net"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -262,4 +264,37 @@ func TestAppPollingPackets(t *testing.T) {
 	stop()
 	writePacket(t, ws, packet.UPGRADE, "")
 	log.wait(t, "UpgradeEnd", 1)
+}
+
+// TestInitorPanicWhileOpenIsReported: a ConnInitor that panics on websocket while the PacketWrite
+// of OPEN still runs ends the handshake as every other panic of it does: with init and the error
+// of a panic, without a RequestRejected and without a session.
+func TestInitorPanicWhileOpenIsReported(t *testing.T) {
+	var log hookLog
+	entered, release := make(chan struct{}), make(chan struct{})
+	h := log.hooks()
+	written := h.PacketWrite
+	h.PacketWrite = func(ctx context.Context, s engineio.SessionInfo, p engineio.PacketInfo) {
+		if p.Type == packet.OPEN {
+			close(entered)
+			<-release
+		}
+		written(ctx, s, p)
+	}
+	srv := engineio.NewServer(&engineio.Options{
+		Hooks: h, Logger: slog.New(slog.DiscardHandler),
+		ConnInitor: func(*http.Request, engineio.Conn) { <-entered; panic("initor") },
+	})
+	defer func() { _ = srv.Close() }()
+	local, remote := net.Pipe()
+	go func() { _, _ = io.Copy(io.Discard, remote) }()
+	r := httptest.NewRequest(http.MethodGet, "/?EIO=4&transport=websocket", nil)
+	setHandshakeHeaders(r)
+	require.Panics(t, func() { srv.ServeHTTP(hijackable{httptest.NewRecorder(), local}, r) })
+	close(release)
+	end := log.wait(t, "HandshakeEnd", 1)[0]
+	require.Equal(t, engineio.HandshakeResultInit, end.result)
+	require.EqualError(t, end.err, "panic in application code")
+	require.Empty(t, log.find("SessionOpen", "RequestRejected"))
+	require.Zero(t, srv.Count())
 }

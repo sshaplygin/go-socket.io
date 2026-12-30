@@ -428,6 +428,51 @@ func TestFactoryRetry(t *testing.T) {
 		}
 	})
 
+	// A fallback to another adapter is bound when it is in the factory given to Instrument. In a factory
+	// around the returned one it builds a namespace that no Start takes and that admits nobody.
+	t.Run("fallback", func(t *testing.T) {
+		fallback := func(first socketio.AdapterFactory) socketio.AdapterFactory {
+			return func(ctx context.Context, nsp *socketio.Namespace) (socketio.Adapter, error) {
+				if adapter, err := first(ctx, nsp); err == nil {
+					return adapter, nil
+				}
+				return socketio.MemoryAdapter(ctx, nsp)
+			}
+		}
+		down := func(context.Context, *socketio.Namespace) (socketio.Adapter, error) { return nil, broken }
+		for _, inside := range []bool{true, false} {
+			t.Run(fmt.Sprint("inside ", inside), func(t *testing.T) {
+				synctest.Test(t, func(t *testing.T) {
+					var opts socketio.Options
+					var a *Admin
+					if inside {
+						opts, a = instrument(t, socketio.Options{Adapter: fallback(down)}, Options{Authenticate: basic(t)})
+					} else {
+						opts, a = instrument(t, socketio.Options{Adapter: down}, Options{Authenticate: basic(t)})
+						opts.Adapter = fallback(opts.Adapter)
+					}
+					srv := newServer(t, opts)
+					p := open(t, srv)
+					if inside {
+						if err := a.Start(bg, srv); err != nil {
+							t.Fatal(err)
+						}
+						p.send(login)
+						p.accepted(true)
+						return
+					}
+					for range 2 {
+						if err := a.Start(bg, srv); !errors.Is(err, errForeign) {
+							t.Errorf("Start: %v", err)
+						}
+					}
+					p.send(login)
+					p.expect(`44/admin,{"message":"invalid credentials"}`)
+				})
+			})
+		}
+	})
+
 	t.Run("context", func(t *testing.T) {
 		synctest.Test(t, func(t *testing.T) {
 			entered, leave := make(chan struct{}), make(chan struct{})

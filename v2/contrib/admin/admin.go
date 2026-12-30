@@ -101,6 +101,10 @@ var (
 // to pass on the context it received. Two instrumentations of one server are then found also
 // when such a factory is between them: no namespace of the server can be created.
 //
+// A factory that falls back to another adapter when the first one fails belongs in opts.Adapter.
+// Around the returned factory it builds an admin namespace that Start refuses: the call of the
+// returned factory has failed, so the namespace is not bound to the Admin.
+//
 // The default ServerID is taken until Admin.Close.
 func Instrument(opts socketio.Options, cfg Options) (socketio.Options, *Admin, error) {
 	a := &Admin{next: opts.Adapter, release: func() {}, clients: make(map[*socketio.Socket]*client)}
@@ -246,6 +250,10 @@ func (a *Admin) unbind(nsp *socketio.Namespace) {
 // not build srv from the options that Instrument returned, or when an earlier call
 // succeeded; after a failure it can be called again. ctx bounds the creation of the
 // namespace.
+//
+// It also returns the error of other options, each time, when a factory of the application
+// around the returned one has built the namespace although the returned one failed, as a
+// fallback does: see Instrument. The namespace then rejects every client.
 //
 // A server that was built from other options keeps a namespace of that name, without the
 // functions of the module: the server is asked for the namespace to find that out.

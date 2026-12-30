@@ -35,6 +35,7 @@ jobs:
       browser_v1: ${{ steps.classify.outputs.browser_v1 }}
       v2: ${{ steps.classify.outputs.v2 }}
       v2_packages: ${{ steps.classify.outputs.v2_packages }}
+      node_oracle_v2: ${{ steps.classify.outputs.node_oracle_v2 }}
       gates_v2: ${{ steps.classify.outputs.gates_v2 }}
       examples_v2: ${{ steps.classify.outputs.examples_v2 }}
       experiments_v2: ${{ steps.classify.outputs.experiments_v2 }}
@@ -648,9 +649,35 @@ jobs:
       - name: Vet, format, lint and test every experiment module
         run: make experiments
 
+  node-oracle-v2:
+    name: Node oracle v2 (WebSocket transport)
+    needs: changes
+    if: needs.changes.outputs.node_oracle_v2 == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    defaults:
+      run:
+        working-directory: v2
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-go@v7
+        with:
+          go-version: stable
+          check-latest: true
+          cache-dependency-path: v2/go.sum
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 'lts/*'
+      - name: Install the pinned ws reference client
+        run: npm ci --ignore-scripts --no-audit --no-fund --prefix engineio/transport/websocket/testdata/reference
+      - name: Run TestNodeOracle
+        env:
+          REQUIRE_NODE_ORACLE: '1'
+        run: go test -race -count=1 -run '^TestNodeOracle$' -v ./engineio/transport/websocket
+
   ci-ok:
     name: ci-ok
-    needs: [changes, conformance, sync-check, gates-v1, gates-v2, lint-v1, lint-v2, test-v1, test-v2, test-v1-browser, stress-v1, jsonv2-v1, min-go-v1, min-go-v2, conformance-v2, examples-v1, examples-v2, experiments-v2]
+    needs: [changes, conformance, sync-check, gates-v1, gates-v2, lint-v1, lint-v2, test-v1, test-v2, test-v1-browser, stress-v1, jsonv2-v1, min-go-v1, min-go-v2, conformance-v2, node-oracle-v2, examples-v1, examples-v2, experiments-v2]
     if: always()
     runs-on: ubuntu-latest
     timeout-minutes: 5

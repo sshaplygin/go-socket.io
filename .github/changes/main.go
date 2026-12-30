@@ -68,6 +68,7 @@ func outputs(dir string, d *decision) ([]output, error) {
 		} else {
 			add("experiments_v2", r.experiments)
 			add("conformance_v2", r.conformance)
+			add("node_oracle_v2", r.nodeOracle)
 		}
 		add("bench_"+mod, benchList)
 		bench = bench || benchList != ""
@@ -82,6 +83,7 @@ func fullDecision() *decision {
 	for _, mod := range []string{v1, v2} {
 		d.fullRun(mod, true, "push or scheduled run")
 	}
+	d.mods[v2].nodeOracle = true
 	d.sync = true
 	return d
 }

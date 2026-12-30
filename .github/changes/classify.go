@@ -55,6 +55,7 @@ type impact struct {
 	benchFull                                 bool // every benchmark of the module
 	lint                                      bool // the lint job of the module, without packages to test
 	examples, experiments, gates, conformance bool
+	nodeOracle                                bool // the v2 WebSocket Node oracle job
 	changes                                   []change
 	graph                                     *graph
 }
@@ -245,6 +246,9 @@ func classify(dir, base, head string) (*decision, error) {
 // path classifies one changed path. before and after are nil on the side where the path
 // does not exist.
 func (d *decision) path(status, name string, before, after []byte) {
+	if strings.HasPrefix(name, "v2/engineio/transport/websocket/") {
+		d.mods[v2].nodeOracle = true
+	}
 	if strings.HasSuffix(name, ".md") {
 		if mod, ok := gateInputs[name]; ok {
 			d.mods[mod].gates = true
@@ -423,6 +427,7 @@ func (d *decision) attribute(mod, root string) error {
 // result is the job input of one module.
 type result struct {
 	run, examples, experiments, gates, conformance, browser bool
+	nodeOracle                                              bool
 	packages, bench                                         []string
 }
 
@@ -471,6 +476,7 @@ func (d *decision) result(mod, root string) (result, error) {
 		gates:       m.full || m.gates,
 		conformance: m.full || m.conformance,
 		browser:     m.full && mod == v1,
+		nodeOracle:  mod == v2 && m.nodeOracle,
 	}
 	if m.full {
 		r.packages = []string{"./..."}
@@ -503,6 +509,9 @@ func (d *decision) result(mod, root string) (result, error) {
 	if len(code) > 0 && mod == v1 {
 		r.examples = true
 		r.conformance = true
+	}
+	if mod == v2 && tested[g.module+"/engineio/transport/websocket"] != nil {
+		r.nodeOracle = true
 	}
 	if mod == v1 {
 		for _, dir := range browserPackages {

@@ -26,9 +26,12 @@ go test ./engineio/transport/websocket -run '^$' -fuzz '^FuzzBinaryRoundTrip$' -
 go test ./engineio/transport/websocket -run '^$' -fuzz '^FuzzReadMessage$' -fuzztime 20s -parallel 2
 ```
 
-Node is optional test tooling; the Go tests need neither Node nor external services, and
-`TestNodeOracle` is skipped without the installed dependencies unless
-`REQUIRE_NODE_ORACLE` is set. The dependencies and integrity hashes are fixed in
+Node is optional for the normal Go tests, which need neither Node nor external services.
+CI runs `TestNodeOracle` in the `node-oracle-v2` job when a change selects the WebSocket
+transport or its dependencies, installing the pinned dependencies and setting
+`REQUIRE_NODE_ORACLE=1` so missing dependencies fail instead of skipping. Locally,
+`TestNodeOracle` is skipped without the installed dependencies unless `REQUIRE_NODE_ORACLE`
+is set. The dependencies and integrity hashes are fixed in
 `reference/package-lock.json`: `engine.io-parser@5.2.3` (`verify.cjs`, the packet
 fixtures above) and `ws@8.18.3` (`verify-framing.mjs`).
 

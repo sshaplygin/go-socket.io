@@ -66,11 +66,13 @@ var fixture = map[string]string{
 	"v2/engineio/options.go":                   "package engineio\n\n// Options are frozen.\ntype Options struct{ N int }\n",
 	"v2/engineio/errors.go":                    "package engineio\n\n// ErrX is shared with v2.\nvar ErrX = 1\n",
 	"v2/parser/parser.go":                      "package parser\n\nfunc Decode() {}\n",
-	"v2/_examples/x/go.mod":                    "module example.com/x\n\ngo 1.22\n",
-	"v2/_examples/x/chat.go":                   "package main\n\nfunc chat() {}\n",
-	"v2/_examples/x/main.go":                   "package main\n\nfunc main() {}\n",
-	"v2/_experiments/e/go.mod":                 "module example.com/e\n\ngo 1.22\n",
-	"v2/_experiments/e/e.go":                   "package e\n\nfunc E() {}\n",
+	"v2/engineio/transport/websocket/ws.go":    "package websocket\n\nfunc Dial() {}\n",
+	"v2/engineio/transport/websocket/testdata/reference/package.json": "{}\n",
+	"v2/_examples/x/go.mod":    "module example.com/x\n\ngo 1.22\n",
+	"v2/_examples/x/chat.go":   "package main\n\nfunc chat() {}\n",
+	"v2/_examples/x/main.go":   "package main\n\nfunc main() {}\n",
+	"v2/_experiments/e/go.mod": "module example.com/e\n\ngo 1.22\n",
+	"v2/_experiments/e/e.go":   "package e\n\nfunc E() {}\n",
 }
 
 // frozenFixture has the shape of frozenGoFiles in v2/frozen_test.go.
@@ -83,7 +85,7 @@ const frozenFixture = "package socketio\n\nimport (\n\t\"path/filepath\"\n\t\"st
 var none = map[string]string{
 	"v1": "false", "v1_packages": "", "gates_v1": "false", "examples_v1": "false",
 	"conformance": "false", "browser_v1": "false", "bench_v1": "", "v2": "false", "v2_packages": "",
-	"gates_v2": "false", "examples_v2": "false", "experiments_v2": "false", "conformance_v2": "false", "bench_v2": "",
+	"gates_v2": "false", "examples_v2": "false", "experiments_v2": "false", "conformance_v2": "false", "node_oracle_v2": "false", "bench_v2": "",
 	"sync": "false", "changed": "false",
 }
 
@@ -378,6 +380,14 @@ func TestClassify(t *testing.T) {
 		}, want: with(map[string]string{"gates_v2": "true", "conformance_v2": "true"})},
 		{name: "v2 leaf package", edit: map[string]string{"v2/parser/parser.go": "package parser\n\nfunc Decode() { println() }\n"},
 			want: with(map[string]string{"v2": "true", "v2_packages": "./parser", "gates_v2": "true"})},
+		{name: "v2 websocket package", edit: map[string]string{
+			"v2/engineio/transport/websocket/ws.go": "package websocket\n\nfunc Dial() { println() }\n",
+		}, want: with(map[string]string{
+			"v2": "true", "v2_packages": "./engineio/transport/websocket", "gates_v2": "true", "node_oracle_v2": "true",
+		})},
+		{name: "v2 websocket oracle fixtures", edit: map[string]string{
+			"v2/engineio/transport/websocket/testdata/reference/package.json": "{\"name\":\"ws\"}\n",
+		}, want: merge(fullV2, map[string]string{"bench_v2": "./...", "changed": "true", "node_oracle_v2": "true"})},
 		{name: "v2 frozen comment", edit: map[string]string{
 			"v2/socket.go": "package socketio\n\nimport \"example.com/m/v2/engineio\"\n\n// Server is frozen: TBD.\ntype Server struct{ c engineio.Conn }\n",
 		}, want: with(map[string]string{"v2": "true", "gates_v2": "true"})},
@@ -498,7 +508,7 @@ func TestFull(t *testing.T) {
 		t.Fatal(err)
 	}
 	want := "v1=true\nv1_packages=./...\ngates_v1=true\nexamples_v1=true\nconformance=true\nbrowser_v1=true\nbench_v1=./...\n" +
-		"v2=true\nv2_packages=./...\ngates_v2=true\nexamples_v2=true\nexperiments_v2=true\nconformance_v2=true\nbench_v2=./...\n" +
+		"v2=true\nv2_packages=./...\ngates_v2=true\nexamples_v2=true\nexperiments_v2=true\nconformance_v2=true\nnode_oracle_v2=true\nbench_v2=./...\n" +
 		"sync=true\nchanged=true\n"
 	if stdout.String() != want {
 		t.Fatalf("got\n%s\nwant\n%s", stdout.String(), want)

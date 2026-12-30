@@ -356,10 +356,11 @@ Keep canonical base64/UTF-8 validation and fixtures for intentional differences 
 Node: exact base64 batching, oversized-first-packet rejection and no partial decode
 on invalid batches. The advertised `maxPayload` limits client POSTs, not server responses; the Go client reads a response up to `Transport.MaxPayload` and fails the session above it (docs/V2_PROTOCOL.md). Reuse
 locked reference versions, recording changes when refreshed; these oracles establish
-component behaviour, not full Go-server conformance. The Node oracles are outside the
-required `go test ./...` set: they run by hand (`engineio/payload/testdata/README.md`,
-`engineio/transport/websocket/testdata/README.md`), and `TestNodeOracle` runs the `ws`
-peer against the WebSocket transport when its dependencies are installed.
+component behaviour, not full Go-server conformance. Most Node oracles are outside the
+required `go test ./...` set and run by hand (`engineio/payload/testdata/README.md`).
+`TestNodeOracle` in `engineio/transport/websocket` runs in the `node-oracle-v2` CI job
+when the classifier selects the WebSocket transport or its dependencies; the job installs
+the pinned `ws` client and sets `REQUIRE_NODE_ORACLE=1`.
 
 - Replace the legacy `engineio/payload`/`pauser` transport integration using these
   codecs; complete the session lifecycle work rather than rewriting codecs again.

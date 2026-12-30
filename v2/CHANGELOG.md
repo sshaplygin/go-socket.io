@@ -10,6 +10,16 @@ are recorded in Git commits and PRs; see the [contribution policy](../CONTRIBUTI
 
 ### Added
 
+- `Socket.Close` ends every namespace of a client connection, writes what is queued and then
+  closes the connection, after `Options.Engine.PingTimeout` at the latest (roadmap 2.3, stage
+  S4). The client gets a DISCONNECT in each namespace and does not connect again by itself.
+  `Server.Count` returns the number of open connections.
+- `Server.Shutdown` returns when its context ends also while an `Adapter.Close` blocks; a later
+  `Shutdown` or `Close` waits for that one and returns its error. The adapters of different
+  namespaces are closed at the same time.
+- `engineio.Lifecycle.SetCloseReason` records the reason of an end that the owner of the
+  connection carries out later. The close reason of a connection that `Socket.Close` or
+  `Server.Shutdown` ends no longer depends on whether the client leaves first.
 - The module `contrib/otel` (roadmap 2.4, stage 2.4O-A). `otelsocketio.NewHooks` returns the hooks
   of both layers, which report the spans and instruments of `docs/OBSERVABILITY.md` to
   OpenTelemetry, and `otelsocketio.NewSlogHandler` adds `trace_id` and `span_id` to the log

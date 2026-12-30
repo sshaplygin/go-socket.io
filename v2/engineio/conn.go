@@ -85,15 +85,21 @@ type Lifecycle interface {
 	LifetimeContext() context.Context
 
 	// CloseReason returns the first cause of the end of the session, or "" while there is
-	// none: one of the CloseReason constants or the reason of CloseWithReason. It is set
-	// once Close has been called or NextReader has failed, never changes, and is the reason
-	// in the "engineio: session close" record. A failed write sets it too, before the
-	// session has closed.
+	// none: one of the CloseReason constants or the reason of CloseWithReason or
+	// SetCloseReason. It is set once one of them or Close has been called or NextReader has
+	// failed, never changes, and is the reason in the "engineio: session close" record. A
+	// failed write sets it too, before the session has closed.
 	CloseReason() string
 
 	// CloseWithReason closes the session as Close does, for reason. A cause that came first
 	// stays the reason. An empty reason is that of Close, "forced close".
 	CloseWithReason(reason string) error
+
+	// SetCloseReason sets the reason of an end that the owner has decided and carries out
+	// later with Close, for example once its last messages are written. It closes nothing. A
+	// cause that came first stays the reason, and so does this one against what the peer or
+	// the heartbeat does until Close. An empty reason is ignored.
+	SetCloseReason(reason string)
 
 	// HandshakeRequest returns a copy of the request that opened the session, taken before
 	// Accept returns the session. An upgrade does not change it, while URL and RemoteHeader

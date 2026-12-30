@@ -112,6 +112,7 @@ func Construction(ctx context.Context, factory sio.AdapterFactory) error {
 	if _, err := factory(ctx, n); err != nil {
 		return err
 	}
+	assertType[int](s.Count())
 	if err := s.Shutdown(ctx); err != nil {
 		return err
 	}
@@ -122,7 +123,10 @@ func Construction(ctx context.Context, factory sio.AdapterFactory) error {
 func SocketLifecycle(s *sio.Socket) error {
 	assertType[context.Context](s.Context())
 	assertType[bool](s.Connected())
-	return s.Disconnect()
+	if err := s.Disconnect(); err != nil {
+		return err
+	}
+	return s.Close()
 }
 
 // assertType proves assignability to the explicitly supplied result type. Like

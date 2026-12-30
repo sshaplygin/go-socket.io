@@ -123,7 +123,8 @@ is open on polling, whoever knows its ID can read and send for it, and upgrade i
 **Cardinality.** `SID` and `RemoteAddr` have no place in the attributes of a metric. These have few
 values: `SessionInfo.Transport`, `from` and `to`, which are names of configured transports or
 empty; handshake results; upgrade results; rejection reasons; packet and frame types. A close
-reason has few values too, unless the application passes its own to `CloseWithReason`.
+reason has few values too, unless the application passes its own to
+`CloseWithReason` or `SetCloseReason`.
 
 `ChainHooks` combines observers. `HandshakeStart`, `SessionOpen` and `UpgradeStart` run from left to
 right, each with the context of the one before; all other hooks run from right to left. The server

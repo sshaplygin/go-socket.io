@@ -51,7 +51,7 @@ type Socket struct {
 	acked     bool   // the CONNECT ack was queued
 	ended     bool
 	reason    string  // of the end
-	leaving   leaving // written only while the CONNECT is pending
+	leaving   leaving // written only while the CONNECT is pending (connected)
 	held      []group // sent while the CONNECT is pending, in order
 	kept      int     // groups reserved in the queue of the session: the answer and held
 	keptBytes int     // of these groups
@@ -114,8 +114,13 @@ func (s *Socket) Connected() bool { return s.Context().Err() == nil }
 // end ends the socket for reason without telling the client. When it returns, the socket has
 // ended, also when another goroutine did it. It reports whether this call did. The caller
 // holds no lock.
-func (s *Socket) end(reason string) bool {
-	ended, crowded := s.tryEnd(reason, nil)
+func (s *Socket) end(reason string) bool { return s.endWith(reason, nil) }
+
+// leave is end with a DISCONNECT for the client.
+func (s *Socket) leave(reason string) bool { return s.endWith(reason, s.farewell()) }
+
+func (s *Socket) endWith(reason string, farewell *group) bool {
+	ended, crowded := s.tryEnd(reason, farewell)
 	if crowded {
 		s.ses.fail(reasonHandlerQueueFull, s.nsp.name, errEndedSockets)
 	}
@@ -186,22 +191,52 @@ func (s *Socket) farewell() *group {
 // packets already sent and the DISCONNECT, and OnDisconnect runs. An error of the callback, or
 // Options.ConnectTimeout, rejects the client as without the call.
 func (s *Socket) Disconnect() error {
-	if s == nil || s.ses == nil {
-		return nil
-	}
-	s.mu.Lock()
-	pending := !s.ended && !s.acked
-	if pending {
-		s.leaving = max(s.leaving, leaveNamespace)
-	}
-	s.mu.Unlock()
-	if pending { // once it is not, it never is again
-		return nil
-	}
-	if _, crowded := s.tryEnd(reasonServerDisconnect, s.farewell()); crowded {
-		s.ses.fail(reasonHandlerQueueFull, s.nsp.name, errEndedSockets)
+	if s.connected(leaveNamespace) {
+		s.leave(reasonServerDisconnect)
 	}
 	return nil
+}
+
+// Close ends every socket of the client connection, in all its namespaces, and then closes the
+// connection. Each connected socket queues a DISCONNECT behind the packets already sent, and
+// its OnDisconnect gets the reason "server namespace disconnect"; a Node client does not
+// connect again by itself. Before Close returns, the contexts of these sockets are cancelled
+// and they have left their rooms, as after Disconnect. A CONNECT of the client that waits or
+// whose middleware or OnConnect runs gets no answer.
+//
+// The connection closes once everything queued is written, at the latest after
+// Options.Engine.PingTimeout, which discards the rest. Until then what the client sends is
+// dropped and every send to it returns ErrSocketClosed. Close waits neither for that nor for
+// the running handler, which can call it, nor for OnDisconnect.
+//
+// It is idempotent and returns nil. On a socket that has ended it does nothing, so it does not
+// close a connection on which other namespaces go on.
+//
+// Until the client has its CONNECT ack, a call from any goroutine is recorded and returns nil,
+// as with Disconnect: it takes effect when the CONNECT has ended, also when that is for
+// another reason, and the client gets the same packets for this namespace.
+func (s *Socket) Close() error {
+	if s.connected(leaveSession) {
+		s.ses.drain(reasonServerDisconnect)
+	}
+	return nil
+}
+
+// connected reports whether the client has the CONNECT ack and the socket has not ended. While
+// the CONNECT is pending, it records how the application leaves; the farther end stays.
+func (s *Socket) connected(how leaving) bool {
+	if s == nil || s.ses == nil {
+		return false
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.ended {
+		return false
+	}
+	if !s.acked {
+		s.leaving = max(s.leaving, how)
+	}
+	return s.acked
 }
 
 // SendPacket implements Endpoint. It accepts an EVENT without an acknowledgement ID and

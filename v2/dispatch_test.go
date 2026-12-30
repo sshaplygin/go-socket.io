@@ -1138,8 +1138,9 @@ func TestHandlerContext(t *testing.T) {
 	// A handler can end its socket and its server. OnDisconnect follows it.
 	t.Run("ends", func(t *testing.T) {
 		calls := map[string]func(f *fixture, s *Socket) error{
-			"Disconnect": func(_ *fixture, s *Socket) error { return s.Disconnect() },
-			"Close":      func(f *fixture, _ *Socket) error { return f.srv.Close() },
+			"Disconnect":   func(_ *fixture, s *Socket) error { return s.Disconnect() },
+			"Socket.Close": func(_ *fixture, s *Socket) error { return s.Close() },
+			"Close":        func(f *fixture, _ *Socket) error { return f.srv.Close() },
 			"Shutdown": func(f *fixture, _ *Socket) error {
 				ctx, cancel := context.WithTimeout(bg, 20*time.Millisecond)
 				defer cancel()

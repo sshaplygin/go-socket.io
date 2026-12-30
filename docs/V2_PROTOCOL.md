@@ -328,7 +328,7 @@ Deliberate differences from the Node.js parser:
 
 ## Implemented in `v2/`: Socket.IO sessions of the server
 
-The `v2/` root package, stages S1a, SC and S1b of 2.3S. A session carries the packets of all namespaces of
+The `v2/` root package, stages S1a, SC, S1b and S4 of 2.3S. A session carries the packets of all namespaces of
 one client. Compared with `socket.io` 4.8.4 on `engine.io` 6.6.13, with `socket.io-client`
 4.8.4 over websocket, over polling and with the upgrade. The cases of
 [`v2/internal/conformance`](../v2/internal/conformance/testdata/socket.io/README.md) run that
@@ -345,6 +345,10 @@ client against this server in CI, and against `socket.io` where both servers beh
   and then the DISCONNECT, as `disconnect()` in the `connection` handler of Node does.
 - `Socket.Disconnect` sends a DISCONNECT behind the packets already sent. A client that
   sends a CONNECT when it reads the DISCONNECT is connected again.
+- `Socket.Close` sends every connected namespace of the client a DISCONNECT behind the packets
+  already sent and then closes the connection, as `disconnect(true)` of Node does. The client
+  gets `io server disconnect` in each and does not connect again by itself. From the call on, a
+  packet that arrives, a CONNECT included, is dropped without an answer.
 - The messages queued when the client polls go out in one response, as from Node.
 - The acknowledgements that descriptors send and expect are error-first: `[null, ...results]`
   or `[{"code":"...","message":"..."}]`. A callback of the client gets `(err, result)`, with
@@ -362,7 +366,7 @@ client against this server in CI, and against `socket.io` where both servers beh
   While `Shutdown` sends what is queued, a packet that arrives, a CONNECT included, is dropped
   without an answer. Over websocket it closes the TCP connection right after the last message:
   a client that is sending at that moment gets a reset and can lose messages it has not read
-  yet, although `Shutdown` returned nil.
+  yet, although `Shutdown` returned nil. `Socket.Close` closes the connection in the same way.
 
 Differences from the Node server:
 
@@ -377,6 +381,10 @@ Differences from the Node server:
   CONNECT_ERROR and a second `connect()` came in between.
 - `Socket.Disconnect` in a middleware rejects the client with a CONNECT_ERROR
   `socketio: socket closed`. In Node `disconnect()` does nothing there and the client connects.
+- `Socket.Close` waits for a client that does not read or poll for the ping timeout at most, and
+  then closes the connection without the rest. In a middleware and in `OnConnect` it takes effect
+  when that has returned: the client gets what `Socket.Disconnect` gives there, and then the
+  other namespaces and the connection end.
 - The message of a CONNECT_ERROR is cut to 1 KiB of UTF-8, and it carries no `data`.
 - The callbacks of a CONNECT have `Options.ConnectTimeout` (10 s), after which the client gets
   a CONNECT_ERROR `context deadline exceeded` and does not try again by itself; the other

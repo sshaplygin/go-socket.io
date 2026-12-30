@@ -21,6 +21,7 @@ import (
 	"net/http"
 	"strings"
 	"sync"
+	"time"
 
 	"github.com/sshaplygin/go-socket.io/v2/engineio"
 	"github.com/sshaplygin/go-socket.io/v2/engineio/payload"
@@ -53,6 +54,7 @@ type Server struct {
 	idle       chan struct{}         // closed once closing is set and running is 0
 
 	teardown sync.Once
+	finished chan struct{} // closed once teardown has closed the adapters
 	userCode userCode
 }
 
@@ -92,6 +94,7 @@ func NewServer(opts Options) (*Server, error) {
 		sessions:   make(map[*session]struct{}),
 		namespaces: make(map[string]*creation),
 		idle:       make(chan struct{}),
+		finished:   make(chan struct{}),
 	}
 	s.ctx, s.cancel = context.WithCancel(context.Background())
 	go s.accept()
@@ -260,6 +263,28 @@ func (s *Server) refusal(ctx context.Context, err error) error {
 	return err
 }
 
+// Count returns the number of open Engine.IO sessions on every transport: the client
+// connections, not the namespace sockets. A session counts from its handshake until its
+// connection is closed, so one that sends what is queued after Socket.Close or during Shutdown
+// still counts, and one that has joined no namespace does too. It is 0 for a nil or zero Server.
+func (s *Server) Count() int {
+	if s == nil || s.engine == nil {
+		return 0
+	}
+	return s.engine.Count()
+}
+
+// defaultPingTimeout is that of engineio.Options.
+const defaultPingTimeout = time.Minute
+
+// pingTimeout returns the ping timeout of the sessions, which bounds the drain of Socket.Close.
+func (s *Server) pingTimeout() time.Duration {
+	if t := s.opts.Engine.PingTimeout; t != 0 {
+		return t
+	}
+	return defaultPingTimeout
+}
+
 // ending reports whether shutdown has begun.
 func (s *Server) ending() bool {
 	s.mu.Lock()
@@ -284,6 +309,8 @@ func (s *Server) create(c *creation, name string) {
 		err = errors.New("the adapter factory returned no adapter")
 	}
 }
+
+var errAdapterExited = errors.New("the adapter ended its goroutine")
 
 // settle ends the creation c of n with the result of the factory. Whether the adapter is
 // registered or closed is decided under the lock that sets closing, so exactly one of
@@ -354,33 +381,37 @@ func (s *Server) begin() []*session {
 // Shutdown ends the server: from then on Namespace returns no namespace and ServeHTTP
 // refuses new sessions. It ends every socket, without a DISCONNECT, so that a client which
 // reconnects after a lost connection does so, and drops the packets that arrive later. It
-// sends what is queued, closes each session as soon as its queue is written, waits for the
-// adapter factories that are running, whose context it cancels, for the middleware, the
-// OnConnect calls and the event handlers whose context it cancels, and for every OnDisconnect
-// call, and then closes the adapters of the registered namespaces. A client that waits for its
-// CONNECT ack gets no answer and connects again as well.
+// sends what is queued and closes each session as soon as its own queue is written, whatever
+// the other sessions and the handlers do. It waits for the creations of namespaces in
+// progress, whose context it cancels, including the close of an adapter that was returned
+// late, for the middleware, the OnConnect calls and the event handlers whose context it
+// cancels, and for every OnDisconnect call. Then it closes the adapters of the registered
+// namespaces and waits for that. A client that waits for its CONNECT ack gets no answer and
+// connects again as well.
 //
-// When ctx ends first, it closes the remaining sessions, discarding their queues, and the
-// adapters without waiting further and returns an error matching ctx.Err(); a factory that
-// returns later still has its adapter closed. When nothing is queued and no factory and no
-// callback is running, a ctx that has ended is not an error, on a repeated call either. Over
-// polling a queue is written when the client polls. Called from a middleware, a callback or an
-// event handler, Shutdown waits for that function, so it returns when ctx ends.
+// When ctx ends first, it closes the remaining sessions, discarding their queues, starts to
+// close the adapters and returns an error matching ctx.Err() without waiting further, so an
+// Adapter.Close that blocks does not hold it. That Adapter.Close goes on, and a later Shutdown
+// or Close waits for it and returns its error; a factory that returns later still has its
+// adapter closed. When nothing is queued, no creation and no callback is running and no
+// adapter of the application is left to close, a ctx that has ended is not an error, on a
+// repeated call either. Over polling a queue is written when the client polls. Called from a
+// middleware, a callback or an event handler, Shutdown waits for that function, so it returns
+// when ctx ends.
 //
 // A nil error means that the queues were written to the connections, not that the clients
 // have received them. Over websocket the connection is closed right after the last message,
 // and a client that is sending at that moment can lose messages it has not read yet.
 //
-// The error also carries the errors of the Adapter.Close calls that have returned. ctx
-// does not bound Adapter.Close. Shutdown is idempotent, may be called together with Close
-// and closes each adapter once.
+// The error also carries the errors of the Adapter.Close calls that have returned. Shutdown is
+// idempotent, may be called together with Close and closes each adapter once.
 func (s *Server) Shutdown(ctx context.Context) error {
 	if s == nil || s.namespaces == nil {
 		return nil
 	}
 	open := s.begin()
 	for _, ses := range open {
-		ses.drain(reasonShutdown)
+		ses.drain(reasonShutdown) // it does not wait for the queue
 	}
 	err := wait(ctx, s.idle)
 	for _, ses := range open {
@@ -394,14 +425,19 @@ func (s *Server) Shutdown(ctx context.Context) error {
 	if ended := wait(ctx, s.userCode.returned()); err == nil {
 		err = ended
 	}
-	return errors.Join(err, s.finish())
+	if ended := wait(ctx, s.finish()); err == nil {
+		err = ended
+	}
+	return errors.Join(err, s.adapterErrors())
 }
 
 // Close ends the server as Shutdown does, but discards what is queued and does not wait for
 // adapter factories, middleware, callbacks and handlers that are running: their context is cancelled,
-// and an adapter that a factory returns later is closed then. It ends every socket before it
-// closes the adapters and returns after both, with the errors of the Adapter.Close calls that
-// have returned. It is idempotent.
+// and an adapter that a factory returns later is closed then. It ends every socket, one that
+// another goroutine is ending included: its context is cancelled and it is in no room. Then it
+// closes the adapters of the registered namespaces and returns after both, with the errors of
+// the Adapter.Close calls that have returned. It has no time bound, so it waits for an
+// Adapter.Close that blocks. It is idempotent.
 func (s *Server) Close() error {
 	if s == nil || s.namespaces == nil {
 		return nil
@@ -409,25 +445,42 @@ func (s *Server) Close() error {
 	for _, ses := range s.begin() {
 		ses.end(reasonShutdown)
 	}
-	return s.finish()
+	<-s.finish()
+	return s.adapterErrors()
 }
 
-// finish closes the adapters of the registered namespaces once. begin precedes it, so no
-// namespace is registered after it has read them.
-func (s *Server) finish() error {
+// finish starts to close the adapters of the registered namespaces, once, and returns a
+// channel that is closed when all have returned. begin precedes it, so no namespace is
+// registered after it has read them, and every session has ended, so no socket is in an
+// adapter. The adapters are closed at the same time: one that blocks holds no other.
+func (s *Server) finish() <-chan struct{} {
 	s.teardown.Do(func() {
 		var open []*Namespace
 		s.mu.Lock()
 		for _, c := range s.namespaces {
-			if c.nsp != nil {
+			if c.nsp == nil {
+				continue
+			}
+			if _, ok := c.nsp.adapter.(*memoryAdapter); !ok { // that one has nothing to close
 				open = append(open, c.nsp)
 			}
 		}
 		s.mu.Unlock()
-		for _, n := range open {
-			s.closeAdapter(n.name, n.adapter)
+		if len(open) == 0 { // at once, so that an ended ctx of Shutdown is no error
+			close(s.finished)
+			return
 		}
+		var closing sync.WaitGroup
+		for _, n := range open {
+			closing.Go(func() { s.closeAdapter(n.name, n.adapter) })
+		}
+		go func() { closing.Wait(); close(s.finished) }()
 	})
+	return s.finished
+}
+
+// adapterErrors returns the errors of the Adapter.Close calls that have returned.
+func (s *Server) adapterErrors() error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	return errors.Join(s.closeErrs...)
@@ -435,9 +488,16 @@ func (s *Server) finish() error {
 
 // closeAdapter closes the adapter of the namespace called name and keeps its error for
 // Shutdown and Close. The Error method of that error is code of the application and runs
-// before the lock is taken.
+// before the lock is taken. Adapter.Close has a goroutine of its own, so that one that ends it
+// with runtime.Goexit has failed and nobody waits for it.
 func (s *Server) closeAdapter(name string, a Adapter) {
-	err := a.Close()
+	result := make(chan error, 1)
+	go func() {
+		err := errAdapterExited
+		defer func() { result <- err }()
+		err = a.Close()
+	}()
+	err := <-result
 	if err == nil {
 		return
 	}

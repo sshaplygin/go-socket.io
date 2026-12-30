@@ -54,5 +54,12 @@ func (s *Session) CloseWithReason(reason string) error {
 	return s.close(reason)
 }
 
+// SetCloseReason implements engineio.Lifecycle.
+func (s *Session) SetCloseReason(reason string) {
+	if reason != "" {
+		s.observe(reason, nil)
+	}
+}
+
 // HandshakeRequest implements engineio.Lifecycle.
 func (s *Session) HandshakeRequest() HandshakeRequest { return s.handshake }

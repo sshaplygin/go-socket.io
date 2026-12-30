@@ -140,6 +140,45 @@ func TestCloseReason(t *testing.T) {
 	}
 }
 
+// TestSetCloseReason: the reason that the owner sets is the one of the session whatever ends it
+// later, unless a cause came first, and the session goes on until it is closed.
+func TestSetCloseReason(t *testing.T) {
+	for _, tr := range []transport.Transport{polling.Default, websocket.Default} {
+		for name, end := range map[string]func(t *testing.T, cl transport.Conn, conn engineio.Conn){
+			"the client leaves": func(t *testing.T, cl transport.Conn, conn engineio.Conn) {
+				writePacket(t, cl, packet.CLOSE, "")
+				require.Equal(t, io.EOF, readAll(conn))
+			},
+			"Close": func(t *testing.T, _ transport.Conn, conn engineio.Conn) { require.NoError(t, conn.Close()) },
+		} {
+			t.Run(tr.Name()+"/"+name, func(t *testing.T) {
+				f := newGuardFixture(t, &engineio.Options{})
+				cl := dialRaw(t, tr, f.url)
+				conn := f.accept(t)
+				l := conn.(engineio.Lifecycle)
+				l.SetCloseReason("")
+				l.SetCloseReason("shutting down")
+				l.SetCloseReason("a later reason")
+				require.Equal(t, "shutting down", l.CloseReason())
+
+				writePacket(t, cl, packet.MESSAGE, "still open")
+				_, r, err := conn.NextReader()
+				require.NoError(t, err)
+				got, err := io.ReadAll(r)
+				require.NoError(t, err)
+				require.NoError(t, r.Close())
+				require.Equal(t, "still open", string(got))
+				require.Empty(t, f.rec.Find("engineio: session close"))
+
+				end(t, cl, conn)
+				closes := f.rec.Wait(t, "engineio: session close")
+				require.Len(t, closes, 1)
+				require.Equal(t, "shutting down", closes[0]["reason"])
+			})
+		}
+	}
+}
+
 // TestHandshakeRequest: HandshakeRequest is the request that opened the session, also when an
 // upgrade has completed before Accept returned the session, and when a middleware changes the
 // request after it was served. URL and RemoteHeader follow the upgrade.

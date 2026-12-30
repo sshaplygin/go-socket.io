@@ -262,7 +262,7 @@ func TestDisconnect(t *testing.T) {
 		f := start(t, Options{})
 		f.namespace("/")
 		s := f.connect(f.dial(nil), "/")
-		s.ses.out.mu.Lock()
+		unlock := f.lock(&s.ses.out.mu)
 		done := make(chan struct{})
 		go func() { defer close(done); _ = s.Disconnect() }()
 		f.waitStack("(*outbound).settle(")
@@ -270,7 +270,7 @@ func TestDisconnect(t *testing.T) {
 		if free {
 			s.ses.mu.Unlock()
 		}
-		s.ses.out.mu.Unlock()
+		unlock()
 		receive(t, done)
 		require.False(t, free, "the session was free between the release and the DISCONNECT")
 	})
@@ -281,7 +281,7 @@ func TestDisconnect(t *testing.T) {
 		f.namespace("/")
 		p := f.dial(nil)
 		s := f.connect(p, "/")
-		s.ses.out.mu.Lock()
+		unlock := f.lock(&s.ses.out.mu)
 		sent := make(chan error, 1)
 		go func() { sent <- s.SendPacket(bg, event(`["accepted"]`)) }()
 		f.waitStack("(*outbound).push(")
@@ -289,7 +289,7 @@ func TestDisconnect(t *testing.T) {
 		if free {
 			s.mu.Unlock()
 		}
-		s.ses.out.mu.Unlock()
+		unlock()
 		require.False(t, free, "Disconnect could queue the DISCONNECT before the packet")
 		require.NoError(t, s.Disconnect())
 		require.NoError(t, receive(t, sent))
@@ -499,6 +499,7 @@ func TestOutboundLimits(t *testing.T) {
 		q = newOutbound(2, 10)
 		require.NoError(t, q.push(group{size: 1}))
 		q.seal()
+		q.finish()
 		require.True(t, q.unsent())
 		q.done(q.take(0))
 		require.False(t, q.unsent(), "written")
@@ -1096,6 +1097,7 @@ func TestServerEnd(t *testing.T) {
 		cancel()
 		require.ErrorIs(t, receive(t, done), context.Canceled)
 		f.endedFor(s, "server shutting down")
+		require.NoError(t, f.srv.Close(), "it waits for the adapter")
 		require.True(t, closedAfter.Load(), "the adapter was closed after its last DelAll")
 		require.NoError(t, f.srv.Shutdown(ctx), "nothing is left")
 	})

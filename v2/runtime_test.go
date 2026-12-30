@@ -444,6 +444,15 @@ func (f *fixture) queued(ses *session, n int) {
 	}, waitFor, time.Millisecond)
 }
 
+// lock takes a lock of the server and returns the function that releases it. The cleanup calls
+// it too, before that of the fixture, so a wait that fails under the lock hangs nothing.
+func (f *fixture) lock(mu *sync.Mutex) (unlock func()) {
+	mu.Lock()
+	unlock = sync.OnceFunc(mu.Unlock)
+	f.t.Cleanup(unlock)
+	return unlock
+}
+
 // waitStack waits for a goroutine that runs all the functions.
 func (f *fixture) waitStack(functions ...string) {
 	f.t.Helper()

@@ -84,10 +84,12 @@ type session struct {
 
 	greeted bool // a CONNECT arrived; only the reader uses it
 
-	mu      sync.Mutex
-	state   sessionState
-	reason  string             // of the end, "" while open; the first cause
-	sockets map[string]*Socket // by namespace, from the start of the CONNECT task; a socket leaves once it has ended
+	mu        sync.Mutex
+	state     sessionState
+	reason    string             // of the end, "" while open; the first cause
+	farewells bool               // Socket.Close ends the session: each connected socket gets a DISCONNECT
+	limit     *time.Timer        // of the drain of Socket.Close, nil for any other end
+	sockets   map[string]*Socket // by namespace, from the start of the CONNECT task; a socket leaves once it has ended
 
 	// The CONNECT tasks (session.connect).
 	waiting   []*waitingConnect    // in the order of arrival, at most maxWaiting
@@ -130,6 +132,9 @@ func (ses *session) end(reason string) bool {
 	}
 	first, own := ses.state != sessionClosed, ses.settle(reason)
 	ses.state = sessionClosed
+	if ses.limit != nil {
+		ses.limit.Stop()
+	}
 	ses.mu.Unlock()
 
 	ses.out.close()
@@ -142,34 +147,53 @@ func (ses *session) end(reason string) bool {
 	// in the record of the close does not hinder them.
 	defer close(ses.done)
 	defer ses.srv.forget(ses)
-	switch reason {
-	case reasonWriteBufferFull, reasonHandlerQueueFull, reasonServerDisconnect:
-		reason = string(engineio.CloseForced)
-	}
-	if err := ses.conn.CloseWithReason(reason); err != nil {
+	if err := ses.conn.CloseWithReason(engineReason(reason)); err != nil {
 		ses.srv.log.Debug("socketio: session close failed", "sid", ses.conn.ID(), "err", err)
 	}
 	return own
 }
 
-// drain ends the sockets of an open session for reason, without a DISCONNECT, and lets the
-// writer close the session once the queue is written, or closes it at once when nothing is
-// queued. It returns when the sockets have ended. The caller holds no lock.
+// engineReason returns the reason that Engine.IO gets for a session that ends for reason.
+func engineReason(reason string) string {
+	switch reason {
+	case reasonWriteBufferFull, reasonHandlerQueueFull, reasonServerDisconnect:
+		return string(engineio.CloseForced)
+	}
+	return reason
+}
+
+// drain ends the sockets of an open session for reason and lets the writer close the session
+// once the queue is written, or closes it at once when nothing is queued. For Socket.Close,
+// whose reason is reasonServerDisconnect, each connected socket queues a DISCONNECT, and the
+// session closes after the ping timeout at the latest; for Server.Shutdown the client gets no
+// DISCONNECT, and Shutdown bounds the time. Engine.IO keeps the reason too: a client that
+// reads its last DISCONNECT closes the connection itself.
+//
+// Between the start of the drain and its last DISCONNECT the queue is sealed, so no sender
+// overflows it, and not finished, so the writer does not end the session.
+//
+// It returns when the sockets have ended. On a session that no longer is open it does only
+// that. The caller holds no lock.
 func (ses *session) drain(reason string) {
 	ses.mu.Lock()
-	drained := false
-	if ses.state == sessionOpen {
-		ses.settle(reason)
+	began := ses.state == sessionOpen
+	if began {
+		if ses.settle(reason) {
+			ses.conn.SetCloseReason(engineReason(reason))
+		}
 		ses.state = sessionDraining
-		drained = ses.out.seal()
+		ses.out.seal()
+		if reason == reasonServerDisconnect {
+			ses.farewells = true
+			ses.limit = time.AfterFunc(ses.srv.pingTimeout(), func() { ses.end(reason) })
+		}
 	}
 	ses.mu.Unlock()
 
-	if drained {
-		ses.end(reason)
-		return
-	}
 	ses.endSockets()
+	if began && ses.out.finish() {
+		ses.end(reason)
+	}
 }
 
 // settle records the reason of the end unless there is one, and reports whether it is
@@ -191,7 +215,7 @@ func (ses *session) settle(reason string) bool {
 // goroutine is ending is found here and waited for.
 func (ses *session) endSockets() {
 	ses.mu.Lock()
-	reason := ses.reason
+	reason, farewells := ses.reason, ses.farewells
 	for len(ses.waiting) > 0 {
 		ses.dequeue(len(ses.waiting) - 1)
 	}
@@ -201,7 +225,11 @@ func (ses *session) endSockets() {
 	}
 	ses.mu.Unlock()
 	for _, s := range open {
-		s.end(reason)
+		if farewells {
+			s.leave(reason)
+		} else {
+			s.end(reason)
+		}
 	}
 }
 
@@ -223,6 +251,9 @@ func (ses *session) fail(reason, nsp string, err error) {
 // farewell finds the namespace free, and no packet of the next socket precedes the farewell
 // of s.
 //
+// The end of the session comes before the farewell: a pending CONNECT then gets no answer, and
+// a connected socket a DISCONNECT only when Socket.Close ends the session.
+//
 // It counts s in outlived when its worker runs, and reports whether that is one too many for
 // an open session, which the caller then ends. The bound does not cut a drain short.
 func (ses *session) release(s *Socket, farewell *group) (crowded bool) {
@@ -234,7 +265,7 @@ func (ses *session) release(s *Socket, farewell *group) (crowded bool) {
 		crowded = ses.state == sessionOpen && ses.outlived > maxOutlived
 	}
 	var groups []group
-	if farewell != nil {
+	if farewell != nil && (ses.state == sessionOpen || ses.farewells && s.acked) {
 		groups = append(groups, *farewell)
 	}
 	if s.acked {

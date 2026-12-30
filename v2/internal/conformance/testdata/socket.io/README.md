@@ -15,11 +15,15 @@ make conformance-deps conformance
 | `server.mjs` | the reference server of a case |
 | `../../node_test.go` | the Go server, the processes and the comparison |
 | `../../connect_test.go` | cases: how a client connects, is rejected and leaves |
+| `../../end_test.go` | cases: `Socket.Close`, and a restart of the server after `Shutdown` |
 
 A case is a `nodeCase`: `setup` for the Go server, `script` for the client, the expected
 events of both sides by namespace and, where Node does the same, `reference` for its server.
 A stage adds a file `<name>_test.go` with the build tag `conformance` and one test that calls
 `runNodeCases`.
+
+In a case with `restart` the script calls the step `restart`: a second Go server with the same
+`setup` takes over the address, and `Shutdown` ends the first one.
 
 A script is the body of an async function. It ends when it has awaited what the case is about.
 A failed assertion or a `throw` fails the case with its message; that is how a script checks a

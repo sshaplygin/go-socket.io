@@ -111,10 +111,11 @@ func messages(groups []group) []payload.Packet {
 // its answer and for the packets that wait behind it, and settle turns that into groups, so
 // neither can exceed a budget.
 //
-// The queue is open, then sealed or closed, and a sealed one closes in the end. Sealed, it
-// takes no group and the queued ones are still written; closed, it has discarded them. A
-// push that exceeds a budget closes the queue itself, so one sender alone sees
-// ErrWriteBufferFull, however many meet the full queue.
+// The queue is open, then sealed, finished and closed, or closed directly. Sealed, it takes no
+// group of a sender, and settle still queues a DISCONNECT; finished, it takes nothing more, and
+// the queued groups are still written; closed, it has discarded them. A push that exceeds a
+// budget closes the queue itself, so one sender alone sees ErrWriteBufferFull, however many
+// meet the full queue.
 //
 // The senders push. One goroutine, the writer of the session, calls wait, take and done.
 // mu is the innermost lock (session).
@@ -122,13 +123,14 @@ type outbound struct {
 	maxGroups, maxBytes int
 	wake                chan struct{} // holds a token when the writer has to look again
 
-	mu     sync.Mutex
-	groups []group // queued and not taken
-	count  int     // groups queued or being written
-	kept   int     // groups reserved
-	bytes  int     // of all these groups
-	sealed bool
-	closed bool
+	mu       sync.Mutex
+	groups   []group // queued and not taken
+	count    int     // groups queued or being written
+	kept     int     // groups reserved
+	bytes    int     // of all these groups
+	sealed   bool
+	finished bool
+	closed   bool
 }
 
 func newOutbound(maxGroups, maxBytes int) *outbound {
@@ -182,14 +184,14 @@ func (q *outbound) admit(size int) error {
 
 // settle returns the budget of kept reserved groups of size bytes and queues groups behind
 // everything accepted before them: those the budget was reserved for, or a DISCONNECT, which
-// passes a full queue: it is small, and there is at most one for each CONNECT ack. A sealed
+// passes a full queue: it is small, and there is at most one for each CONNECT ack. A finished
 // or closed queue drops them.
 func (q *outbound) settle(kept, size int, groups ...group) {
 	q.mu.Lock()
 	defer q.mu.Unlock()
 	q.kept -= kept
 	q.bytes -= size
-	if q.sealed || q.closed {
+	if q.finished || q.closed {
 		return
 	}
 	for _, g := range groups {
@@ -205,12 +207,12 @@ func (q *outbound) add(g group) {
 	q.signal()
 }
 
-// wait waits until a group is queued. It returns false once the queue is closed, or sealed
+// wait waits until a group is queued. It returns false once the queue is closed, or finished
 // with every group written.
 func (q *outbound) wait() bool {
 	for {
 		q.mu.Lock()
-		queued, ended := len(q.groups) > 0, q.sealed || q.closed
+		queued, ended := len(q.groups) > 0, q.finished || q.closed
 		q.mu.Unlock()
 		if queued || ended {
 			return queued
@@ -251,12 +253,19 @@ func (q *outbound) done(groups []group) {
 	}
 }
 
-// seal stops the queue for new groups and reports whether nothing is queued or being
-// written.
-func (q *outbound) seal() (drained bool) {
+// seal stops the queue for the groups of the senders.
+func (q *outbound) seal() {
 	q.mu.Lock()
 	defer q.mu.Unlock()
 	q.sealed = true
+}
+
+// finish stops the sealed queue for every group and reports whether nothing is queued or
+// being written.
+func (q *outbound) finish() (drained bool) {
+	q.mu.Lock()
+	defer q.mu.Unlock()
+	q.finished = true
 	q.signal()
 	return q.count == 0
 }

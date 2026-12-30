@@ -41,7 +41,7 @@ type leaving int
 const (
 	stay leaving = iota
 	leaveNamespace
-	leaveSession // the session drains then; Socket.Close (S4) records it
+	leaveSession // the session drains then
 )
 
 // connect starts the CONNECT task of p, queues it or refuses it. It runs on the reader and

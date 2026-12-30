@@ -88,11 +88,11 @@ func (h *hold) nextOr(p *peer) (*Socket, string) {
 // which came first and reports false for the wrong order. The case then starts again with
 // twice the ConnectTimeout, so a stall of the machine costs an attempt and no failure. Each
 // attempt is a subtest, whose server and clients are gone before the next one starts. Code
-// that never gives the order fails here.
+// that never gives the order fails here. An attempt stays below the time that the helpers wait.
 func atDeadline(t *testing.T, timeout time.Duration, run func(t *testing.T, timeout time.Duration) bool) {
 	t.Helper()
 	for done := false; !done; timeout *= 2 {
-		require.Less(t, timeout, 2*waitFor, "the deadline came first in every attempt")
+		require.Less(t, timeout, waitFor, "the deadline came first in every attempt")
 		if !t.Run(timeout.String(), func(t *testing.T) { done = run(t, timeout) }) {
 			t.FailNow()
 		}
@@ -129,14 +129,15 @@ func (f *fixture) stallWriter(g *gate, w *Socket) (reopen func()) {
 	return reopen
 }
 
-// beginDrain puts ses into the state in which session.drain leaves it before it ends the
-// sockets: the reason is recorded, the session drains and the queue is sealed.
+// beginDrain puts ses into the state in which session.drain leaves it, except that the sockets
+// have not ended: the reason is recorded, the session drains and the queue takes nothing.
 func beginDrain(ses *session, reason string) {
 	ses.mu.Lock()
 	defer ses.mu.Unlock()
 	ses.settle(reason)
 	ses.state = sessionDraining
 	ses.out.seal()
+	ses.out.finish()
 }
 
 // let lets one waiting callback return err.
@@ -659,14 +660,14 @@ func TestConnectTask(t *testing.T) {
 		p := f.dial(nil)
 		p.send("0")
 		s := h.next()
-		s.ses.out.mu.Lock()
+		unlock := f.lock(&s.ses.out.mu)
 		h.let(errors.New("rejected"))
 		f.waitStack("(*outbound).settle(")
 		free := s.ses.mu.TryLock()
 		if free {
 			s.ses.mu.Unlock()
 		}
-		s.ses.out.mu.Unlock()
+		unlock()
 		require.Equal(t, `4{"message":"rejected"}`, p.next())
 		require.False(t, free, "the session was free between the release and the CONNECT_ERROR")
 	})
@@ -1135,11 +1136,11 @@ func TestConnectReplaced(t *testing.T) {
 		p := f.dial(nil)
 		p.send("0")
 		s := h.next()
-		s.mu.Lock()
+		unlock := f.lock(&s.mu)
 		p.send("0")
 		f.waitStack("(*Socket).replace(")
 		s.finish(reasonConnectTimeout, nil) // as its deadline does
-		s.mu.Unlock()
+		unlock()
 		h.next() // it waits for no callback
 		f.slots(s.ses, 2, 0)
 		h.open()
@@ -1468,7 +1469,8 @@ func TestConnectBudget(t *testing.T) {
 
 		q = newOutbound(3, 100)
 		require.NoError(t, q.reserve(60))
-		require.True(t, q.seal(), "nothing is queued: a reservation is not written")
+		q.seal()
+		require.True(t, q.finish(), "nothing is queued: a reservation is not written")
 		require.False(t, q.unsent())
 		q.settle(1, 60, group{size: 10})
 		require.Equal(t, [3]int{}, [3]int{q.count, q.kept, q.bytes}, "a sealed queue drops the answer")
@@ -2003,7 +2005,7 @@ func TestDisconnectInConnect(t *testing.T) {
 		{name: "OnConnect without an answer", in: "OnConnect", after: func(p *peer) { p.send("1") }, reason: leftFirst},
 	}
 	for _, tt := range tests {
-		for _, how := range []leaving{leaveNamespace, leaveSession} {
+		for how, end := range map[leaving]func(*Socket) error{leaveNamespace: (*Socket).Disconnect, leaveSession: (*Socket).Close} {
 			// run reports false when the deadline was before the callback started or before
 			// the end was recorded.
 			run := func(t *testing.T, tr transport.Transport, timeout time.Duration) bool {
@@ -2029,20 +2031,18 @@ func TestDisconnectInConnect(t *testing.T) {
 				}
 				if tt.timeout == 0 {
 					require.NoError(t, s.SendPacket(bg, event(`["one"]`)))
-					require.NoError(t, s.Disconnect())
+					require.NoError(t, end(s))
 					require.True(t, s.Connected(), "it goes on until the callback returns")
-					require.NoError(t, s.Disconnect(), "a second Disconnect")
+					require.NoError(t, end(s), "a second call")
+					require.NoError(t, s.Disconnect(), "a Disconnect does not overwrite a Close")
 					require.NoError(t, s.SendPacket(bg, event(`["two"]`)))
 				} else {
-					require.NoError(t, s.Disconnect())
+					require.NoError(t, end(s))
 				}
 				s.mu.Lock()
-				ended := s.ended
-				if !ended && how == leaveSession { // as Socket.Close will do
-					s.leaving = leaveSession
-				}
+				recorded := s.leaving == how
 				s.mu.Unlock()
-				if ended {
+				if !recorded { // the socket had ended
 					h.open()
 					return false
 				}
@@ -2067,6 +2067,7 @@ func TestDisconnectInConnect(t *testing.T) {
 					require.Equal(t, "/ "+tt.reason, receive(t, left))
 				}
 				if how == leaveSession {
+					require.Equal(t, "1/b,", p.next())
 					require.Equal(t, "closed", p.next())
 					require.Equal(t, "/b server namespace disconnect", receive(t, bLeft))
 					require.Equal(t, "forced close", s.ses.conn.CloseReason())
@@ -2078,7 +2079,7 @@ func TestDisconnectInConnect(t *testing.T) {
 				left.none(t)
 				require.Zero(t, later.Load(), "a callback after the recorded end")
 				require.False(t, s.Connected())
-				require.NoError(t, s.Disconnect(), "on a socket that has ended")
+				require.NoError(t, end(s), "on a socket that has ended")
 				f.settled(s.ses)
 				return true
 			}
@@ -2102,9 +2103,7 @@ func TestDisconnectInConnect(t *testing.T) {
 		p := f.dial(nil)
 		p.send("0")
 		s := h.next()
-		s.mu.Lock()
-		s.leaving = leaveSession
-		s.mu.Unlock()
+		require.NoError(t, s.Close())
 		p.send("0")
 		require.Equal(t, "closed", p.next())
 		f.endedFor(s, leftFirst)
@@ -2241,11 +2240,11 @@ func TestOnDisconnect(t *testing.T) {
 		p.send("0")
 		s := h.next()
 		// The end comes after the last middleware and before the ack.
-		s.mu.Lock()
+		unlock := f.lock(&s.mu)
 		h.let(nil)
 		f.waitStack("(*Socket).advance(")
 		s.finish(leftFirst, nil)
-		s.mu.Unlock()
+		unlock()
 		f.idle()
 		left.none(t)
 		p.send("0")
@@ -2313,7 +2312,8 @@ func TestHeartbeatWhileBlocked(t *testing.T) {
 				p.post(fmt.Sprintf("40/%d,", i))
 			}
 			answers, pings := 0, 0
-			for answers < 4 || pings < beats {
+			for limit := time.Now().Add(timeout + waitFor); answers < 4 || pings < beats; {
+				require.True(t, time.Now().Before(limit), "%d answers and %d PINGs", answers, pings)
 				for _, m := range p.raw() {
 					if m == "2" {
 						pings++

@@ -12,7 +12,8 @@ stage S1a: `Server.ServeHTTP`, `Socket.Context`, `Socket.Connected`, `Socket.Sen
 `Namespace.OnConnect` and `Namespace.OnDisconnect`) and the events, acknowledgements, rooms
 and broadcasts of the server (2.3S, stage S1b: the methods of `Event` and `AckEvent` except
 `HandleClient`, `Namespace.OnRaw`, `Socket.RequestAck`, `Socket.Join`, `Socket.Leave` and
-`Namespace.LocalSockets`, whose `Snapshot` has no handshake and no data yet).
+`Namespace.LocalSockets`, whose `Snapshot` has no handshake and no data yet) and the close of a
+connection by the application (2.3S, stage S4: `Socket.Close` and `Server.Count`).
 Behaviour is specified in
 [ROADMAP.md](ROADMAP.md) (sections 2.0 to 2.4) and, once it exists, in the godoc of each
 declaration. This file lists signatures and does not restate behaviour. A signature
@@ -60,6 +61,7 @@ from the declaration, and `make graph` checks the package graph.
 | `server.go` | `Server.Namespace` | `(*Server) Namespace(ctx, name string) (*Namespace, error)`; the creating call (ROADMAP 2.2 *Readiness*) |
 | `server.go` | `Server.Shutdown` | `(*Server) Shutdown(ctx) error` |
 | `server.go` | `Server.Close` | `(*Server) Close() error` |
+| `server.go` | `Server.Count` | `(*Server) Count() int`; open Engine.IO sessions |
 | `server.go` | `Server.ServeHTTP` | `(*Server) ServeHTTP(http.ResponseWriter, *http.Request)`; implements `http.Handler`; the Engine.IO endpoint |
 | `server.go` | `Server` | server type |
 | `namespace.go` | `Namespace.Name` | `(*Namespace) Name() string` |
@@ -83,6 +85,7 @@ from the declaration, and `make graph` checks the package graph.
 | `socket.go` | `Socket.Context` | `(*Socket) Context() context.Context`; the lifecycle context |
 | `socket.go` | `Socket.Connected` | `(*Socket) Connected() bool` |
 | `socket.go` | `Socket.Disconnect` | `(*Socket) Disconnect() error` |
+| `socket.go` | `Socket.Close` | `(*Socket) Close() error`; the whole connection, after the queued messages |
 | `socket.go` | `Socket.SendPacket` | `(*Socket) SendPacket(ctx, parser.Packet) error` |
 | `socket.go` | `Socket.RequestAck` | `(*Socket) RequestAck(ctx, parser.Packet) (parser.Arguments, error)` |
 | `socket.go` | `Socket.Join` | `(*Socket) Join(...Room) error` |
@@ -145,7 +148,7 @@ Additions only; nothing existing changed.
 | `engineio/hooks.go` | `UpgradeResult` | `UpgradeResult(error) string`, one of the constants `UpgradeResultOK`, `UpgradeResultTimeout`, `UpgradeResultRejected`, `UpgradeResultClosed`, `UpgradeResultError` (2.4E) |
 | `engineio/hooks.go` | reasons of `RequestRejected` | the constants `RejectBadEIO`, `RejectBadTransport`, `RejectChecker`, `RejectUnknownSID`, `RejectBadHandshakeMethod`, `RejectAccept`, `RejectNoHijacker`, `RejectInit`, `RejectBadUpgrade`, `RejectBadMethod`, `RejectFlush`, `RejectFlushAgain`, `RejectContentType`, `RejectTooLarge`, `RejectPost` (2.4E) |
 | `engineio/conn.go` | `BatchWriter` | optional interface of a `Conn`: `WriteBatch(take func() []payload.Packet) (n int, err error)` (2.1; one polling response for all the messages `take` returns, `errors.ErrUnsupported` on websocket) |
-| `engineio/conn.go` | `Lifecycle` | optional interface of a `Conn`, which the connections of `Server` implement: `LifetimeContext() context.Context`; `CloseReason() string`; `CloseWithReason(reason string) error`; `HandshakeRequest() HandshakeRequest` (2.3) |
+| `engineio/conn.go` | `Lifecycle` | optional interface of a `Conn`, which the connections of `Server` implement: `LifetimeContext() context.Context`; `CloseReason() string`; `CloseWithReason(reason string) error`; `SetCloseReason(reason string)`; `HandshakeRequest() HandshakeRequest` (2.3) |
 | `engineio/session/lifecycle.go` | `HandshakeRequest` | `{URL url.URL; Header http.Header; Host, RemoteAddr string; TLS *tls.ConnectionState}` (2.3), with the alias `engineio.HandshakeRequest` in `engineio/conn.go`; `Session` has the methods of `engineio.Lifecycle` |
 | `engineio/options.go` | `Options` fields | `Hooks *Hooks`; `PayloadPreviewBytes int` (0 to 256); `PayloadRedactor PayloadRedactor` (2.4E; previews need both); `UpgradeTimeout time.Duration` (2.1; zero means 10 s, a negative value is rejected by `Normalize` and treated as zero by `NewServer`); `MaxPayload int` (2.1; a positive value replaces the transport limits on the server, zero keeps them, a negative value is rejected by `Normalize` and treated as zero by `NewServer`); `WriteTimeout time.Duration` (2.1; the same rule over the transports' `WriteTimeout`); `DisableCORS bool` (2.1; sets `DisableCORS` on the server's polling transport). An empty `Transports` means `polling.Default` and a copy of `websocket.Default` with a `ReadBufferSize` of 4 KiB when that has none |
 | `engineio/options.go` | `Options.Normalize` | `(Options) Normalize() (Options, error)`; rejects a preview limit outside 0..256 and a negative `UpgradeTimeout`, `MaxPayload` or `WriteTimeout` |
@@ -271,7 +274,7 @@ defined by the stage named; all are additions to the frozen declarations.
 | Binding a codec to an event descriptor; constructors without handler reflection | 2.3S |
 | Lifecycle context of `Namespace` | 2.3S |
 | `AckError`, the typed form of the acknowledgement error envelope ([ROADMAP 2.3](ROADMAP.md#23-socketio-v5-and-the-generic-api), *Typed ack errors*), and `ConnectError`, a rejection with `data` (*Identity and connect order*) | 2.3S (S2) |
-| The v1 continuity declarations of the root ([ROADMAP 2.3](ROADMAP.md#23-socketio-v5-and-the-generic-api), *v1 continuity*): `Namespace.OnError`, `Namespace.RoomLen`, `Namespace.Sockets`; `Socket.Close`, `Socket.Handshake`, `Socket.RemoteHeader`, `Socket.RemoteAddr`, `Socket.LocalAddr`, `Socket.URL`, `Socket.To`, `Socket.Rooms`, `Socket.LeaveAll`; the type `Handshake`; `SetData` and `Data`; `Server.Count`; `Event.PlainAck` and `AckEvent.PlainAck` | 2.3S |
+| The v1 continuity declarations of the root ([ROADMAP 2.3](ROADMAP.md#23-socketio-v5-and-the-generic-api), *v1 continuity*): `Namespace.OnError`, `Namespace.RoomLen`, `Namespace.Sockets`; `Socket.Handshake`, `Socket.RemoteHeader`, `Socket.RemoteAddr`, `Socket.LocalAddr`, `Socket.URL`, `Socket.To`, `Socket.Rooms`, `Socket.LeaveAll`; the type `Handshake`; `SetData` and `Data`; `Event.PlainAck` and `AckEvent.PlainAck` | 2.3S |
 | Delivery of a received `ServerSideEmit` to application handlers, and acknowledgements of server-side emits | 4b, additively, with 2.3S for the namespace side |
 | Further broadcast flags: volatile, compress, timeout | a later stage, additive |
 | Disconnect reasons (values in ROADMAP 2.3, *Disconnect reasons*) and adapter results as constants | 2.4S ([OBSERVABILITY.md](OBSERVABILITY.md)) |

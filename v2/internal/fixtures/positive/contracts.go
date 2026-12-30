@@ -124,6 +124,7 @@ func Lifecycle(c engineio.Conn) error {
 	if l.CloseReason() != "" {
 		return nil
 	}
+	l.SetCloseReason(string(engineio.CloseForced))
 	return l.CloseWithReason(string(engineio.CloseParseError))
 }
 

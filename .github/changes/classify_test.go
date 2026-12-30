@@ -9,6 +9,7 @@ import (
 	"os"
 	"path"
 	"path/filepath"
+	"regexp"
 	"slices"
 	"strconv"
 	"strings"
@@ -60,7 +61,7 @@ var fixture = map[string]string{
 	"v2/socket.go":                             "package socketio\n\nimport \"example.com/m/v2/engineio\"\n\n// Server is frozen.\ntype Server struct{ c engineio.Conn }\n",
 	"v2/socket_test.go":                        "package socketio\n\nimport \"testing\"\n\nfunc TestServer(t *testing.T) { _ = Server{} }\n",
 	"v2/frozen_test.go":                        frozenFixture,
-	"v2/internal/conformance/suite_test.go":    "//go:build conformance\n\npackage conformance\n\nimport (\n\t\"testing\"\n\n\t\"example.com/m/v2/engineio\"\n)\n\nfunc TestSuite(t *testing.T) { _ = engineio.Conn{} }\n",
+	"v2/internal/conformance/suite_test.go":    "//go:build conformance\n\npackage conformance\n\nimport (\n\t\"testing\"\n\n\tsocketio \"example.com/m/v2\"\n)\n\nfunc TestSuite(t *testing.T) { _ = socketio.Server{} }\n",
 	"v2/engineio/conn.go":                      "package engineio\n\n// Conn is a connection.\ntype Conn struct{ ID int }\n",
 	"v2/engineio/options.go":                   "package engineio\n\n// Options are frozen.\ntype Options struct{ N int }\n",
 	"v2/engineio/errors.go":                    "package engineio\n\n// ErrX is shared with v2.\nvar ErrX = 1\n",
@@ -369,8 +370,11 @@ func TestClassify(t *testing.T) {
 		{name: "v2 package", edit: map[string]string{
 			"v2/engineio/conn.go": "package engineio\n\n// Conn is a connection.\ntype Conn struct{ ID, N int }\n",
 		}, want: with(map[string]string{"v2": "true", "v2_packages": ". ./engineio", "conformance_v2": "true"})},
+		{name: "v2 root package", edit: map[string]string{
+			"v2/socket.go": "package socketio\n\nimport \"example.com/m/v2/engineio\"\n\n// Server is frozen.\ntype Server struct{ c, d engineio.Conn }\n",
+		}, want: with(map[string]string{"v2": "true", "v2_packages": ".", "conformance_v2": "true"})},
 		{name: "v2 conformance test", edit: map[string]string{
-			"v2/internal/conformance/suite_test.go": "//go:build conformance\n\npackage conformance\n\nimport (\n\t\"testing\"\n\n\t\"example.com/m/v2/engineio\"\n)\n\nfunc TestSuite(t *testing.T) { _ = engineio.Conn{ID: 1} }\n",
+			"v2/internal/conformance/suite_test.go": "//go:build conformance\n\npackage conformance\n\nimport (\n\t\"testing\"\n\n\tsocketio \"example.com/m/v2\"\n)\n\nfunc TestSuite(t *testing.T) { _ = &socketio.Server{} }\n",
 		}, want: with(map[string]string{"gates_v2": "true", "conformance_v2": "true"})},
 		{name: "v2 leaf package", edit: map[string]string{"v2/parser/parser.go": "package parser\n\nfunc Decode() { println() }\n"},
 			want: with(map[string]string{"v2": "true", "v2_packages": "./parser", "gates_v2": "true"})},
@@ -698,5 +702,34 @@ func TestMarkdownNames(t *testing.T) {
 	want := []string{"v2/p/README.md", "v2/docs/API.md", "docs/ARCHITECTURE.md", "docs/ARCHITECTURE.md", "docs/ARCHITECTURE.md", "v2/p/notes.md"}
 	if !slices.Equal(got, want) {
 		t.Fatalf("markdownNames = %q, want %q", got, want)
+	}
+}
+
+// TestRequiredJobs pins that ci-ok, the one required check, waits for every other job of the
+// workflow. A selected job that it does not name could fail without blocking a merge.
+func TestRequiredJobs(t *testing.T) {
+	workflow, err := os.ReadFile("../workflows/ci.yaml")
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, jobs, found := strings.Cut(string(workflow), "\njobs:\n")
+	if !found {
+		t.Fatal("no jobs in ci.yaml")
+	}
+	var names []string
+	for _, m := range regexp.MustCompile(`(?m)^  ([\w-]+):$`).FindAllStringSubmatch(jobs, -1) {
+		if m[1] != "ci-ok" {
+			names = append(names, m[1])
+		}
+	}
+	needs := regexp.MustCompile(`(?m)^  ci-ok:\n(?:    .*\n)*?    needs: \[(.*)\]$`).FindStringSubmatch(jobs)
+	if needs == nil {
+		t.Fatal("no needs of ci-ok in ci.yaml")
+	}
+	required := strings.Split(needs[1], ", ")
+	slices.Sort(names)
+	slices.Sort(required)
+	if !slices.Equal(names, required) || !slices.Contains(names, "conformance-v2") {
+		t.Errorf("ci-ok needs\n%v\nthe other jobs are\n%v", required, names)
 	}
 }

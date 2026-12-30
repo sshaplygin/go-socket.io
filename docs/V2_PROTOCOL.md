@@ -313,7 +313,9 @@ Deliberate differences from the Node.js parser:
 
 The `v2/` root package, stages S1a and SC of 2.3S. A session carries the packets of all namespaces of
 one client. Compared with `socket.io` 4.8.4 on `engine.io` 6.6.13, with `socket.io-client`
-4.8.4 over websocket, over polling and with the upgrade.
+4.8.4 over websocket, over polling and with the upgrade. The cases of
+[`v2/internal/conformance`](../v2/internal/conformance/testdata/socket.io/README.md) run that
+client against this server in CI, and against `socket.io` where both servers behave the same.
 
 - A CONNECT to a namespace that the application has created is answered
   `0<namespace>,{"sid":"..."}` with an ID of its own, once the middleware and `OnConnect` have
@@ -328,11 +330,11 @@ one client. Compared with `socket.io` 4.8.4 on `engine.io` 6.6.13, with `socket.
   sends a CONNECT when it reads the DISCONNECT is connected again.
 - The messages queued when the client polls go out in one response, as from Node.
 - `Server.Shutdown` and `Server.Close` send no DISCONNECT: the client sees a lost transport
-  and reconnects, as with Node's `server.close()`. While `Shutdown` sends what is queued, a
-  packet that arrives, a CONNECT included, is dropped without an answer. Over websocket it
-  closes the TCP connection right after the last message: a client that is sending at that
-  moment gets a reset and can lose messages it has not read yet, although `Shutdown` returned
-  nil.
+  and reconnects, as with Node's `server.close()` (*Close during an upgrade* apart, below).
+  While `Shutdown` sends what is queued, a packet that arrives, a CONNECT included, is dropped
+  without an answer. Over websocket it closes the TCP connection right after the last message:
+  a client that is sending at that moment gets a reset and can lose messages it has not read
+  yet, although `Shutdown` returned nil.
 
 Differences from the Node server:
 
@@ -381,9 +383,9 @@ Differences from the Node server:
   a CONNECT, because it can cross a DISCONNECT of the server; Node closes the session. Before
   the first CONNECT both close it.
 - A CONNECT for a connected namespace closes the session. Every namespace of the client then
-  disconnects, reconnects and ends connected, provided that the client does not call
-  `connect()` again in a `connect` handler: such a client reconnects without end, with Node
-  too when each CONNECT arrives after the ack of the one before.
+  disconnects, reconnects and ends connected (*Close during an upgrade* apart), provided that
+  the client does not call `connect()` again in a `connect` handler: such a client reconnects
+  without end, with Node too when each CONNECT arrives after the ack of the one before.
   `manager.socket("/b")` followed by `connect()` sends two CONNECTs in a row. Over websocket
   Node usually accepts both and keeps two sockets, and sometimes closes the session: 52 and
   23 of 75 runs, and 50 and 25 of 75 after an upgrade. Over polling, where both arrive in one
@@ -407,7 +409,21 @@ Differences from the Node server:
 - The outbound queue is limited: `Options.OutboundQueueGroups` (1024 messages) and
   `OutboundQueueBytes` (8 MiB, attachments included), counted until a message is written. A
   message over a limit closes the session, whose client sees `transport close`, or
-  `transport error` over polling when no poll was waiting, and reconnects. Node has no limit.
+  `transport error` over polling when no poll was waiting, and reconnects (*Close during an
+  upgrade* apart). Node has no limit.
+- A client over polling that has sent a CONNECT and has not read its answer when the server
+  closes the session, and has no poll waiting, gets `connect_error` `xhr poll error` before
+  `disconnect`: its next poll fails, and its socket is not connected yet. A poll that waits
+  carries the close, and there is no `connect_error`. Node sends what it has queued first, so
+  its client usually reads the CONNECT ack instead.
+- *Close during an upgrade.* `socket.io-client` can miss that the server closes the session
+  while the client moves from polling to websocket. The client has begun to pause polling, its
+  last poll is already answered, and it reads the close of the websocket first: it gives up the
+  upgrade and starts no further poll. It then stays connected until its own ping timeout, 80 s
+  after the last `PING` with the default options, and only then disconnects and reconnects.
+  This limits every sentence of this section by which the server closes the session and the
+  client sees `transport close` or reconnects. The cases of `v2/internal/conformance` do not
+  cover it.
 - An outbound message is refused with `ErrMessageTooLarge`, and the session stays open, when
   it exceeds `MaxEventBytes`, or when its envelope with the type byte or one of its
   attachments exceeds `Engine.MaxPayload` (1 MiB), over polling too. Node has no limit.

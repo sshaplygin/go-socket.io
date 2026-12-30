@@ -501,10 +501,10 @@ jobs:
       - name: Tests with race detector
         run: go test -race -count=1 $PKGS
 
-  # The official Engine.IO v4 test suite (Node) against the v2 server; selected by engineio
-  # and what it imports.
+  # The official Engine.IO v4 test suite and the cases of socket.io-client 4 (Node) against the
+  # v2 server; selected by the root package, engineio and what they import.
   conformance-v2:
-    name: Conformance v2 (Engine.IO protocol suite)
+    name: Conformance v2 (Engine.IO suite, socket.io-client)
     needs: changes
     if: needs.changes.outputs.conformance_v2 == 'true'
     runs-on: ubuntu-latest
@@ -522,9 +522,9 @@ jobs:
       - uses: actions/setup-node@v7
         with:
           node-version: 'lts/*'
-      - name: Install the pinned dependencies of the suite
+      - name: Install the pinned dependencies
         run: make conformance-deps
-      - name: Run the suite
+      - name: Run the suite and the cases
         run: make conformance
 
   # The js/wasm client tests in headless Chrome (ubuntu-latest has Chrome installed),

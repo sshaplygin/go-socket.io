@@ -151,6 +151,9 @@ are recorded in Git commits and PRs; see the [contribution policy](../CONTRIBUTI
   `_experiments/sio5-codec` module, which this change deletes together with its tests,
   fuzz targets and Node oracle (now `parser/testdata/oracle`, pinned to
   `socket.io-parser` 4.2.7). Nothing in the root package calls it yet.
+- `make conformance` also runs `socket.io-client` 4.8.4 against `Server` (roadmap 2.3, stage
+  SN), over polling, over websocket and with the upgrade: how a client connects, authenticates,
+  is rejected and leaves, and when it connects again.
 - The official Engine.IO v4 test suite (25 tests, `socketio/socket.io` at `867e752`) runs
   against `engineio.Server` in CI (roadmap 2.1): `make conformance-deps conformance`.
 - `engineio.BatchWriter` (roadmap 2.1), an optional interface of `engineio.Conn` that the

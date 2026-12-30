@@ -500,8 +500,15 @@ Differences from the Node server:
   everything that is queued in one response.
 - An inbound message is limited to `Options.MaxEventBytes` (1 MiB, attachments included) and
   `MaxAttachments` (64), and its attachments have to arrive within `AttachmentTimeout`
-  (10 s). Node bounds a message by `maxHttpBufferSize` alone and waits for attachments
-  without a limit.
+  (10 s). Node bounds a message by `maxHttpBufferSize` and by the limits of its parser, and waits
+  for attachments without a time limit. The parsers of the pinned versions, `socket.io-parser`
+  4.2.7 and 4.2.8, take at most 10 attachments; 4.2.8 also takes at most 100 elements of an event,
+  its name included, or of an acknowledgement, which this server does not count.
+- The limits of the parser hold in `socket.io-client` too. When this server sends it an event with
+  11 attachments, or with 100 arguments, the client disconnects with `parse error` and connects
+  again, and the server sees `transport close`, as with a Node server. This server refuses such an
+  event only above its own `MaxAttachments`. In the other direction it accepts from a client what
+  a Node server answers with the end of the session.
 - `Engine.MaxPayload` applies before these limits: over websocket to each message, the type
   byte included, and over polling to the body of a request, with attachments in base64. With
   the default options an envelope of 1 MiB therefore never reaches `MaxEventBytes`, and

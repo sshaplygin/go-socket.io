@@ -85,6 +85,14 @@ import (
 // ConnectTimeout bounds the middleware and OnConnect of one CONNECT together. When it expires,
 // the client gets a CONNECT_ERROR; a Node client then does not try again by itself.
 //
+// MaxAttachments bounds an event or acknowledgement in both directions. The default admits more
+// than a Node peer does: socket.io-parser 4.2.7 and 4.2.8 take at most 10 attachments, and 4.2.8
+// at most 100 elements of the array of an event, its name included, or of an acknowledgement. A
+// Node client that gets more closes the connection with "parse error" and connects again, and
+// this server sees only "transport close". When every connection gets such an event, for example
+// in OnConnect, the client reconnects without end. Send at most 10 values of type Binary in one
+// message to a Node client, or one Binary that holds them all.
+//
 // Engine.MaxPayload limits a message besides MaxEventBytes, and a larger MaxEventBytes alone
 // admits no larger envelope or attachment: a raised maxHttpBufferSize of a Node server
 // becomes both of them. When it is zero, the MaxPayload of the websocket.Transport that the

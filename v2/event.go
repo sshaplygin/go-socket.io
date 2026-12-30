@@ -17,7 +17,8 @@ type Args2[A, B any] struct {
 }
 
 // Binary marks bytes that travel as a binary attachment, including when nested in
-// a struct, slice or map payload.
+// a struct, slice or map payload. A Node client takes at most 10 attachments of one event and
+// closes its connection for one more (Options.MaxAttachments).
 type Binary []byte
 
 // SocketIOBinary implements parser.BinaryValue.

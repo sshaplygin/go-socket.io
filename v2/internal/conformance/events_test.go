@@ -177,6 +177,34 @@ func TestNodeClientEvents(t *testing.T) {
 			server: left,
 		},
 		{
+			// The parser of the client takes at most 10 attachments of an event, those of the Go
+			// server and of its own server alike.
+			name: "attachments for the client",
+			setup: func(s *goServer) {
+				n, _ := s.latest()
+				handle(s, n, "files", func(ctx context.Context, socket *socketio.Socket, count int) error {
+					files := make([]socketio.Binary, count)
+					return socketio.NewEvent[[]socketio.Binary]("files").Emit(ctx, socket, files)
+				})
+			},
+			reference: `
+				track("/");
+				io.on("connection", (socket) => socket.on("files", (count) =>
+					socket.emit("files", Array.from({ length: count }, () => Buffer.alloc(0)))));`,
+			script: `
+				const s = socket("/");
+				await connected(s);
+				await upgraded();
+				const files = next(s, "files");
+				s.emit("files", 10);
+				assert.equal((await files).length, 10);
+				const again = next(s, "connect");
+				s.emit("files", 11);
+				await again;`,
+			client: map[string]string{"/": `connect; event \["files",.*\]; disconnect parse error; connect`},
+			server: map[string][]string{"/": {gone, gone}},
+		},
+		{
 			name: "acknowledgements of the client",
 			setup: func(s *goServer) {
 				_, last := s.latest()

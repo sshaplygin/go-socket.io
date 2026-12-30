@@ -64,8 +64,8 @@ const (
 // namespace sockets. The state moves forward only, from open to closed directly or through
 // draining.
 //
-// Lock order: Socket.mu, then either session.mu and under it one of outbound.mu and userCode.mu,
-// or Server.changes.boundary and under it, one at a time, the locks of an adapter, of an Observer,
+// Lock order: Socket.mu, then either session.mu and under it, one at a time, outbound.mu,
+// userCode.mu and Namespace.mu, or Server.changes.boundary and under it, one at a time, the locks of an adapter, of an Observer,
 // Namespace.mu and Server.mu. The last two are also taken without the boundary, and nothing is
 // locked under them. Nothing of the application runs under these locks, except the four adapter
 // methods that the Adapter documentation names and Observer.Notify.

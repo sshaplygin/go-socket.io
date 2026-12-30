@@ -1,16 +1,19 @@
 package admin
 
 import (
+	"context"
 	"encoding/json"
 	"maps"
 	"runtime"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"testing/synctest"
 	"time"
 
 	socketio "github.com/sshaplygin/go-socket.io/v2"
+	"github.com/sshaplygin/go-socket.io/v2/engineio"
 	"github.com/sshaplygin/go-socket.io/v2/engineio/frame"
 	"github.com/sshaplygin/go-socket.io/v2/engineio/packet"
 )
@@ -178,6 +181,19 @@ func TestStatsCounts(t *testing.T) {
 	})
 }
 
+// TestStatsOfEmptyMessages: a MESSAGE without data, which is no Socket.IO packet, is not counted.
+func TestStatsOfEmptyMessages(t *testing.T) {
+	var c counters
+	c.start()
+	h := c.hooks()
+	for _, bytes := range []int{0, 1} {
+		p := engineio.PacketInfo{Type: packet.MESSAGE, Bytes: bytes}
+		h.PacketRead(bg, engineio.SessionInfo{}, p)
+		h.PacketWrite(bg, engineio.SessionInfo{}, p)
+	}
+	compareTotals(t, totals(serverStats{AggregatedEvents: c.take()}), map[string]int{"packetsIn": 1, "bytesIn": 1, "packetsOut": 1, "bytesOut": 1})
+}
+
 // TestTwoServers has two servers in one process with one admin client each.
 func TestTwoServers(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
@@ -280,6 +296,47 @@ func TestReceiverChurn(t *testing.T) {
 	})
 }
 
+// TestStatsAfterExit has a hook of the application that ends the goroutine of the statistics. Their
+// timer goes on, for the clients that are there and for later ones.
+func TestStatsAfterExit(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		var exit atomic.Bool
+		srv, a, _ := start(t, socketio.Options{Hooks: &socketio.Hooks{MessageQueued: func(context.Context, socketio.EmitInfo) {
+			if exit.CompareAndSwap(true, false) {
+				runtime.Goexit()
+			}
+		}}}, Options{DisableAuth: true})
+		n := serve(t, srv)
+		first := n.connect(t)
+		first.send("0/admin,")
+		exit.Store(true)
+		time.Sleep(statsInterval)
+		synctest.Wait()
+		if exit.Load() {
+			t.Fatal("the hook was not called")
+		}
+		second := n.connect(t)
+		second.send("0/admin,")
+		received := func(c *app) (n int) {
+			for _, m := range c.messages() {
+				if strings.HasPrefix(m, `2/admin,["server_stats",`) {
+					n++
+				}
+			}
+			return n
+		}
+		before, beforeSecond := received(first), received(second)
+		time.Sleep(5 * statsInterval)
+		if n, m := received(first)-before, received(second)-beforeSecond; n != 5 || m != 5 {
+			t.Errorf("in 10 s one client got %d server_stats and the later one %d, want 5", n, m)
+		}
+		if err := a.Close(); err != nil {
+			t.Fatal(err)
+		}
+		noGoroutine(t)
+	})
+}
+
 // TestLateReceiver calls the two steps that can come too late: a client that has ended before
 // its first server_stats was sent, and the tick of a timer that was stopped.
 func TestLateReceiver(t *testing.T) {
@@ -347,9 +404,11 @@ func TestIgnoredCommands(t *testing.T) {
 
 // TestStatsOfProcess is outside a bubble, whose clock would give another uptime.
 func TestStatsOfProcess(t *testing.T) {
+	defer func(at time.Time) { processStart = at }(processStart)
+	processStart = processStart.Add(-time.Hour) // the clock can stand still since the real one
 	before := time.Since(processStart).Seconds()
 	stats := new(Admin).stats([]aggregated{})
-	if after := time.Since(processStart).Seconds(); before <= 0 || stats.Uptime < before || stats.Uptime > after {
+	if after := time.Since(processStart).Seconds(); before < 3600 || stats.Uptime < before || stats.Uptime > after {
 		t.Errorf("uptime %v, want one from %v to %v", stats.Uptime, before, after)
 	}
 }

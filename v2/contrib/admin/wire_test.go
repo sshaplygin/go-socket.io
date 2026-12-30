@@ -238,6 +238,7 @@ func TestRedactData(t *testing.T) {
 		{`{"_placeholder":true,"num":0}`, "{}"}, // the client of the UI would wait for an attachment
 		{string(nested(61)), string(nested(61))},
 		{string(nested(62)), "{}"},
+		{"{\"a\":\"\xff\"}", "{}"}, // encoding/json takes it, the protocol does not
 	} {
 		got := r.socketData("/", json.RawMessage(c.data))
 		if string(got) != c.want {
@@ -259,7 +260,7 @@ func TestRedactData(t *testing.T) {
 	}
 	r.socketData("/chat", nil) // there is nothing to redact
 	equal(t, calls, []string{`/chat {"a":1}`})
-	for _, bad := range []string{"", "{", "a", `{} {}`} {
+	for _, bad := range []string{"", "{", "a", `{} {}`, "\"\xff\""} {
 		result = json.RawMessage(bad)
 		if got := r.socketData("/", json.RawMessage(`{"a":1}`)); string(got) != "{}" {
 			t.Errorf("RedactData returned %q: %s", bad, got)
@@ -424,6 +425,7 @@ func TestOmission(t *testing.T) {
 		{"replaced", func(a parser.Arguments) parser.Arguments { a.Values[0] = json.RawMessage(`"hidden"`); return a }, `["a","hidden"]`},
 		{"too large", func(a parser.Arguments) parser.Arguments { a.Values[0] = quote(strings.Repeat("x", 48)); return a }, `["a","[omitted: 54 bytes]"]`},
 		{"no JSON", func(a parser.Arguments) parser.Arguments { a.Values[0] = json.RawMessage(`1],[2`); return a }, `["a","[omitted: 9 bytes]"]`},
+		{"no UTF-8", func(a parser.Arguments) parser.Arguments { a.Values[0] = json.RawMessage("\"\xff\""); return a }, `["a","[omitted: 7 bytes]"]`},
 		{"missing attachment", func(a parser.Arguments) parser.Arguments { a.Attachments = nil; return a }, `["a","[omitted: 32 bytes]"]`},
 	} {
 		change = c.change
@@ -431,10 +433,18 @@ func TestOmission(t *testing.T) {
 			t.Errorf("%s: %s, want %s", c.name, got, c.want)
 		}
 	}
-	if want := `/chat a [{"_placeholder":true,"num":0}] [[1]]`; len(calls) != 6 || slices.ContainsFunc(calls, func(c string) bool { return c != want }) {
-		t.Errorf("RedactArguments got %q, want 6 times %q", calls, want)
+	if want := `/chat a [{"_placeholder":true,"num":0}] [[1]]`; len(calls) != 7 || slices.ContainsFunc(calls, func(c string) bool { return c != want }) {
+		t.Errorf("RedactArguments got %q, want 7 times %q", calls, want)
 	}
-	if got := event(r, 10, binary, []byte{1}); len(calls) != 6 || !strings.Contains(got, "[omitted") {
+	// The name is cut also when the arguments are omitted after the copy.
+	change = func(parser.Arguments) parser.Arguments {
+		return parser.Arguments{Values: []json.RawMessage{json.RawMessage("{")}}
+	}
+	long := testRedactor(t, Options{RedactArguments: func(_, _ string, args parser.Arguments) parser.Arguments { return change(args) }}, socketio.Options{})
+	if got, want := event(long, 1000, `["`+strings.Repeat("n", 300)+`",1]`), `["`+strings.Repeat("n", 256)+`","[omitted: 303 bytes]"]`; got != want {
+		t.Errorf("a long name after RedactArguments: %s, want %s", got, want)
+	}
+	if got := event(r, 10, binary, []byte{1}); len(calls) != 7 || !strings.Contains(got, "[omitted") {
 		t.Errorf("RedactArguments was called for omitted arguments: %s", got)
 	}
 }

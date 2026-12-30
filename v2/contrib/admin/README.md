@@ -29,16 +29,18 @@ func newServer(ctx context.Context, hash []byte) (*socketio.Server, *admin.Admin
 	}
 	srv, err := socketio.NewServer(opts) // from the returned options
 	if err != nil {
-		return nil, nil, err
+		return nil, nil, errors.Join(err, instrumentation.Close())
 	}
 	if err := instrumentation.Start(ctx, srv); err != nil {
-		return nil, nil, errors.Join(err, srv.Close())
+		return nil, nil, errors.Join(err, srv.Close(), instrumentation.Close())
 	}
 	return srv, instrumentation, nil
 }
 ```
 
-[example_test.go](example_test.go) has the same function for a UI on another origin. After `Server.Shutdown` or `Server.Close` call `Admin.Close`, which waits for the goroutines of the module.
+[example_test.go](example_test.go) has the same function for a UI on another origin. After `Server.Shutdown` or `Server.Close` call `Admin.Close`, which waits for the goroutines of the module. Until
+`Admin.Close` the default `ServerID` is taken, also after an error of `NewServer` or `Start`, and another
+`Instrument` of the process that uses it fails.
 
 ## The UI
 

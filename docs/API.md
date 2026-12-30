@@ -18,9 +18,9 @@ and broadcasts of the server (2.3S, stage S1b: the methods of `Event` and `AckEv
 errors of the application (2.3S, stage S2: `Namespace.OnError`, `AckError`, `ConnectError` and
 `PlainAck` of both descriptors), the close of a connection by the application (2.3S, stage S4:
 `Socket.Close` and `Server.Count`), the commands of the Admin UI (5L-B, stage B2:
-`Namespace.Commands`, `BroadcastOperator.SendPacket` and `Socket.Flush`) and the observation of
-the server (5L-B, stage B1: `Server.Observe`, `Server.Snapshot`, `Server.Namespaces` and
-`Socket.Snapshot`).
+`Namespace.Commands`, `BroadcastOperator.SendPacket` and `Socket.Flush`), the factory of the
+in-memory adapter (5L-B, stage B3: `MemoryAdapter`) and the observation of the server (5L-B,
+stage B1: `Server.Observe`, `Server.Snapshot`, `Server.Namespaces` and `Socket.Snapshot`).
 Behaviour is specified in
 [ROADMAP.md](ROADMAP.md) (sections 2.0 to 2.4) and, once it exists, in the godoc of each
 declaration. This file lists signatures and does not restate behaviour. A signature

@@ -205,6 +205,9 @@ func (w *worker) allSockets(snap socketio.Snapshot) (list json.RawMessage, exclu
 	excluded = make(map[*socketio.Socket]bool)
 	var others []json.RawMessage
 	for _, x := range snap.Sockets[1:] {
+		if w.ctx.Err() != nil { // the client has gone, and sending fails
+			break
+		}
 		text, ok := w.a.socketRecord(x.Info, x.Socket, x.Rooms, w.a.transport(x.Info.SID)).fit(w.a.maxRecord, false)
 		if !ok || len(text)+1 > left {
 			excluded[x.Socket] = true
@@ -243,6 +246,9 @@ func (a *Admin) transport(sid string) string { return a.counts.transport(sid) }
 // has overflowed.
 func (w *worker) follow() error {
 	for {
+		if w.ctx.Err() != nil { // records can wait whose functions of the application are not called any more
+			return socketio.ErrSocketClosed
+		}
 		if err := w.tick(); err != nil {
 			return err
 		}

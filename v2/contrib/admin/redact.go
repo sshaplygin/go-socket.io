@@ -5,6 +5,7 @@ import (
 	"net/url"
 	"slices"
 	"strings"
+	"unicode/utf8"
 
 	socketio "github.com/sshaplygin/go-socket.io/v2"
 	"github.com/sshaplygin/go-socket.io/v2/parser"
@@ -85,11 +86,12 @@ func (r redactor) url(text string) string {
 	return path + "?" + strings.Join(pairs, "&")
 }
 
-// nests reports whether a message can hold value inside of levels arrays and objects. A value of
-// the application need not be valid JSON, can be nested as deep as a message of its own, and
-// can have an object that Socket.IO takes for a binary attachment.
-func (r redactor) nests(levels int, value json.RawMessage) bool {
+// nests reports whether a message can hold args inside of levels arrays and objects. A value of
+// the application need not be valid JSON nor UTF-8, which encoding/json does not check, can be nested
+// as deep as a message of its own, and can have an object that Socket.IO takes for a binary attachment.
+func (r redactor) nests(levels int, args parser.Arguments) bool {
 	limits := r.limits
 	limits.MaxDepth -= levels
-	return parser.Arguments{Values: []json.RawMessage{value}}.Validate(limits) == nil
+	return args.Validate(limits) == nil &&
+		!slices.ContainsFunc(args.Values, func(v json.RawMessage) bool { return !utf8.Valid(v) })
 }

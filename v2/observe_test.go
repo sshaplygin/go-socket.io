@@ -12,6 +12,7 @@ import (
 	"sync"
 	"sync/atomic"
 	"testing"
+	"time"
 
 	"github.com/stretchr/testify/require"
 
@@ -514,7 +515,7 @@ func TestObserverSnapshotRunning(t *testing.T) {
 	handled := make(chan struct{}, 1)
 	f.raw(n, func(context.Context, *Socket, RawEvent) error { handled <- struct{}{}; return nil })
 	p, q := f.dial(nil), f.dial(nil)
-	s, busy := f.connect(p, "/"), f.connect(q, "/")
+	s, busy, stores := f.connect(p, "/"), f.connect(q, "/"), f.connect(f.dial(nil), "/")
 	g := watchServer(t, f.srv, false)
 
 	copying, resume := make(chan struct{}, 8), make(chan struct{})
@@ -528,6 +529,9 @@ func TestObserverSnapshotRunning(t *testing.T) {
 	joined := make(chan error, 1)
 	go func() { joined <- busy.Join("late") }()
 	f.waitStack("(*Socket).moveRooms(", "RLock")
+	stored := make(chan struct{})
+	go func() { defer close(stored); SetData(stores, 1) }()
+	f.waitStack("(*Socket).setData(", "RLock")
 
 	p.send(`2["x"]`)
 	receive(t, handled)
@@ -537,7 +541,7 @@ func TestObserverSnapshotRunning(t *testing.T) {
 	require.NoError(t, err)
 	require.Equal(t, 1, result.LocalRecipients)
 	require.Equal(t, `2["news","all"]`, p.next())
-	require.Equal(t, []NamespaceInfo{{Name: "/", Sockets: 2}}, f.srv.Namespaces())
+	require.Equal(t, []NamespaceInfo{{Name: "/", Sockets: 3}}, f.srv.Namespaces())
 	require.Same(t, n, f.namespace("/"))
 	require.Same(t, busy, n.socket(busy.ID()))
 	require.Empty(t, joined)
@@ -547,12 +551,153 @@ func TestObserverSnapshotRunning(t *testing.T) {
 	release()
 	snap := receive(t, taken)
 	require.NoError(t, receive(t, joined))
-	require.Len(t, snap.Sockets, 2)
+	receive(t, stored)
+	require.Len(t, snap.Sockets, 3)
 	for _, x := range snap.Sockets {
 		require.Equal(t, []Room{x.Socket.ID()}, x.Rooms)
 	}
-	require.Len(t, g.list(), 1)
-	require.Greater(t, g.list()[0].Watermark, snap.Watermark)
+	require.Len(t, g.list(), 2)
+	for _, o := range g.list() {
+		require.Greater(t, o.Watermark, snap.Watermark)
+	}
+}
+
+// joinAdapter is a memory adapter whose AddAll calls before while that is set.
+type joinAdapter struct {
+	*memoryAdapter
+	before *atomic.Pointer[func()]
+}
+
+func (a joinAdapter) AddAll(sid SocketID, rooms []Room) {
+	if before := a.before.Load(); before != nil {
+		(*before)()
+	}
+	a.memoryAdapter.AddAll(sid, rooms)
+}
+
+// waits runs f and reports whether it waits for a change that is running, and not returns. ended is
+// closed when f has returned.
+func waits(t *testing.T, srv *Server, f func()) (waiting bool, ended <-chan struct{}) {
+	t.Helper()
+	done := make(chan struct{})
+	go func() { defer close(done); f() }()
+	for start := time.Now(); time.Since(start) < waitFor; runtime.Gosched() {
+		select {
+		case <-done:
+			return false, done
+		default:
+		}
+		if !srv.changes.boundary.TryRLock() { // only a writer that waits refuses a reader
+			return true, done
+		}
+		srv.changes.boundary.RUnlock()
+	}
+	t.Fatal("timed out")
+	return false, nil
+}
+
+// TestObserverBoundary stops a change while it runs: Observe and stop return after it.
+func TestObserverBoundary(t *testing.T) {
+	t.Run("Observe", func(t *testing.T) {
+		var before atomic.Pointer[func()]
+		srv, _ := quietServer(t, Options{Adapter: func(_ context.Context, n *Namespace) (Adapter, error) {
+			return joinAdapter{newMemoryAdapter(n.LocalSockets()), &before}, nil
+		}})
+		s := quietSockets(t, srv, 1)[0]
+		joining, resume := make(chan struct{}), make(chan struct{})
+		block := func() { joining <- struct{}{}; <-resume }
+		before.Store(&block)
+		joined := make(chan error, 1)
+		go func() { joined <- s.Join("a") }()
+		receive(t, joining)
+		g := &sightings{}
+		waiting, observing := waits(t, srv, func() {
+			if _, err := srv.Observe(Observer{Notify: g.notify}); err != nil {
+				t.Error(err)
+			}
+		})
+		close(resume)
+		require.NoError(t, receive(t, joined))
+		receive(t, observing)
+		if !waiting && len(g.list()) == 0 {
+			t.Error("a change that completed after Observe had returned was not observed")
+		}
+	})
+	for name, change := range map[string]func(*Socket){
+		"join": func(s *Socket) { _ = s.Join("a") },
+		"data": func(s *Socket) { SetData(s, 1) },
+		"end":  func(s *Socket) { _ = s.Disconnect() },
+	} {
+		t.Run("stop/"+name, func(t *testing.T) {
+			srv, _ := quietServer(t, Options{})
+			s := quietSockets(t, srv, 1)[0]
+			reporting, resume := make(chan struct{}), make(chan struct{})
+			stop, err := srv.Observe(Observer{Notify: func(Observation) { reporting <- struct{}{}; <-resume }})
+			require.NoError(t, err)
+			changed := make(chan struct{})
+			go func() { defer close(changed); change(s) }()
+			receive(t, reporting)
+			waiting, stopped := waits(t, srv, stop)
+			close(resume)
+			receive(t, stopped)
+			receive(t, changed)
+			if !waiting {
+				t.Error("stop has returned while Notify ran")
+			}
+		})
+	}
+}
+
+// TestObserverStopOfOne: the stop of an observer leaves another one of the same kind registered.
+func TestObserverStopOfOne(t *testing.T) {
+	srv, _ := quietServer(t, Options{})
+	s := quietSockets(t, srv, 1)[0]
+	names := map[SocketID]string{s.ID(): "A"}
+	first, second := watchServer(t, srv, true), watchServer(t, srv, true)
+	change := func() {
+		t.Helper()
+		require.NoError(t, s.Join("a"))
+		require.NoError(t, news.Emit(bg, s, "v"))
+		require.NoError(t, s.Leave("a"))
+	}
+	all := []string{"joined A / a", `sent A / ["news","v"]`, "left A / a"}
+	change()
+	require.Equal(t, all, first.take(names))
+	require.Equal(t, all, second.take(names))
+	first.stop()
+	first.stop()
+	change()
+	require.Empty(t, first.take(names))
+	require.Equal(t, all, second.take(names))
+	second.stop()
+	change()
+	require.Empty(t, second.take(names))
+}
+
+// TestObserverWatermark: the changes count without an observer too, so that two snapshots with
+// a change between them have different watermarks.
+func TestObserverWatermark(t *testing.T) {
+	srv, _ := quietServer(t, Options{})
+	at := srv.Snapshot(0).Watermark
+	later := func(change string) {
+		t.Helper()
+		now := srv.Snapshot(0).Watermark
+		require.Greater(t, now, at, change)
+		at = now
+	}
+	s := quietSockets(t, srv, 1)[0]
+	later("connection")
+	require.NoError(t, s.Join("a"))
+	later("join")
+	require.NoError(t, s.Leave("a"))
+	later("leave")
+	SetData(s, 1)
+	later("data")
+	require.NoError(t, s.Disconnect())
+	later("end")
+	_, err := srv.Namespace(bg, "/b")
+	require.NoError(t, err)
+	later("namespace")
 }
 
 // TestObserverFlush: once Flush has returned, the socket is in every snapshot, also when the call

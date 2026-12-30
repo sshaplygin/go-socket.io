@@ -3,12 +3,15 @@ package admin
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"maps"
 	"runtime"
 	"slices"
+	"sort"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"testing/synctest"
 	"time"
@@ -418,6 +421,66 @@ func TestLargeRecord(t *testing.T) {
 	})
 }
 
+// TestInvalidText has text that is no UTF-8 in the data and the arguments that an application gives,
+// which encoding/json takes and no packet can hold. It costs only the value that has it.
+func TestInvalidText(t *testing.T) {
+	const invalid = "\"\xff\""
+	hide := func(string, json.RawMessage) json.RawMessage { return json.RawMessage(invalid) }
+	for name, c := range map[string]struct {
+		redact func(string, json.RawMessage) json.RawMessage
+		data   string
+	}{
+		"SetData":    {nil, invalid},
+		"RedactData": {hide, `{"a":1}`},
+	} {
+		t.Run(name, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				srv, _, _ := start(t, socketio.Options{}, Options{
+					DisableAuth: true, Mode: ModeDevelopment, RedactData: c.redact,
+					RedactArguments: func(_, _ string, args parser.Arguments) parser.Arguments {
+						args.Values[0] = json.RawMessage(invalid)
+						return args
+					},
+				})
+				n := serve(t, srv)
+				connect := application(t, srv, n, "/")
+				root, err := srv.Namespace(bg, "/")
+				if err != nil {
+					t.Fatal(err)
+				}
+				if err := root.Use(func(_ context.Context, s *socketio.Socket, _ json.RawMessage) error {
+					socketio.SetData(s, json.RawMessage(c.data))
+					return nil
+				}); err != nil {
+					t.Fatal(err)
+				}
+				early := connect()
+				u := n.admin(t)
+				equal(t, u.events(), []string{"CONNECT", "config", "all_sockets 2", "server_stats"})
+				late := connect()
+				equal(t, u.events(), []string{"+" + string(late.socket.ID())})
+				for _, m := range []*member{early, late} {
+					if data := u.sockets[string(m.socket.ID())].Data; data == nil || len(data) != 0 {
+						t.Errorf("data %v, want an empty object", data)
+					}
+				}
+				before := len(u.app.messages())
+				socketio.SetData(early.socket, json.RawMessage(c.data))
+				if got := u.app.messages()[before:]; len(got) != 1 || !strings.HasSuffix(got[0], `"nsp":"/","data":{}}]`) {
+					t.Errorf("after SetData the UI got %v", got)
+				}
+				early.app.send(`2["note","text"]`)
+				equal(t, u.events(), []string{`event_received ["note","[omitted: 9 bytes]"]`})
+				time.Sleep(statsInterval) // the numbers of the view come with the statistics
+				u.update()
+				if u.view != (adminView{stateComplete, 3, 3, 0}) {
+					t.Errorf("view %+v", u.view)
+				}
+			})
+		})
+	}
+}
+
 // TestFullMessage has sockets whose records fit in a message, but not all in one.
 func TestFullMessage(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
@@ -444,6 +507,79 @@ func TestFullMessage(t *testing.T) {
 		}
 		if got := u.events(); len(got) != 3 { // ui reports those of a socket that it does not show
 			t.Errorf("events %v", got)
+		}
+	})
+}
+
+// TestFullMessageLimit has lists around the largest one that a message holds, byte by byte: each arrives,
+// and none is above the limit.
+func TestFullMessageLimit(t *testing.T) {
+	const (
+		limit = 64 << 10
+		large = 28 << 10
+	)
+	for name, opts := range map[string]socketio.Options{
+		"MaxEventBytes": {MaxEventBytes: limit},
+		"MaxPayload":    {Engine: engineio.Options{MaxPayload: limit}},
+	} {
+		t.Run(name, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				srv, _, _ := start(t, opts, Options{DisableAuth: true, Mode: ModeDevelopment, MaxPayloadBytes: 1000})
+				n := serve(t, srv)
+				connect := application(t, srv, n, "/")
+				data := func(m *member, size int) {
+					socketio.SetData(m.socket, map[string]string{"text": strings.Repeat("x", size)})
+				}
+				data(connect(), large)
+				data(connect(), large)
+				last := connect()
+				complete := func(size int) bool { // or truncated
+					t.Helper()
+					data(last, size)
+					u := n.admin(t)
+					u.update()
+					defer u.app.close()
+					if u.lists != 1 {
+						t.Fatalf("no all_sockets with %d bytes of data", size)
+					}
+					if bytes := len(u.app.messages()[2]) + 1; bytes > limit { // the packet type of Engine.IO
+						t.Errorf("all_sockets has %d bytes", bytes)
+					}
+					return u.view.State == stateComplete
+				}
+				most := sort.Search(limit-2*large, func(size int) bool { return !complete(size) }) - 1
+				if most < 1000 {
+					t.Fatalf("no complete list above %d bytes of data", most)
+				}
+				for size := most - 20; size <= most+20; size++ {
+					if got := complete(size); got != (size <= most) {
+						t.Errorf("with %d bytes of data the list is complete: %v", size, got)
+					}
+				}
+			})
+		})
+	}
+}
+
+// TestSmallMessage has a record above what a message of a small Engine.MaxPayload holds: it is reduced
+// and not left out.
+func TestSmallMessage(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		srv, _, _ := start(t, socketio.Options{Engine: engineio.Options{MaxPayload: 64 << 10}}, Options{DisableAuth: true, Mode: ModeDevelopment, MaxPayloadBytes: 1000})
+		n := serve(t, srv)
+		m := application(t, srv, n, "/")()
+		large := map[string]string{"text": strings.Repeat("x", 100<<10)}
+		socketio.SetData(m.socket, large)
+		u := n.admin(t)
+		u.update()
+		if s := u.sockets[string(m.socket.ID())]; s == nil || len(s.Data) != 0 {
+			t.Errorf("the socket is shown as %+v", s)
+		}
+		socketio.SetData(m.socket, large)
+		time.Sleep(statsInterval)
+		u.update()
+		if u.view != (adminView{stateComplete, 2, 2, 0}) {
+			t.Errorf("view %+v", u.view)
 		}
 	})
 }
@@ -623,6 +759,70 @@ func TestSynchronizationOverflow(t *testing.T) {
 	})
 }
 
+// TestEndedClients has clients that leave while a function of the application is slow. Their workers
+// stop there, so that they do not add up above MaxDevelopmentClients.
+func TestEndedClients(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		const limit = 64 << 10
+		var calls atomic.Int32
+		srv, a, _ := start(t, socketio.Options{MaxEventBytes: limit}, Options{
+			DisableAuth: true, Mode: ModeDevelopment, MaxDevelopmentClients: 1, MaxPayloadBytes: 1000,
+			RedactData: func(_ string, data json.RawMessage) json.RawMessage {
+				calls.Add(1)
+				time.Sleep(time.Second)
+				return data
+			},
+		})
+		n := serve(t, srv)
+		connect := application(t, srv, n, "/")
+		root, err := srv.Namespace(bg, "/")
+		if err != nil {
+			t.Fatal(err)
+		}
+		large := false
+		if err := root.Use(func(_ context.Context, s *socketio.Socket, _ json.RawMessage) error {
+			socketio.SetData(s, map[string]int{"a": 1})
+			if large { // the UI does not get the socket, so nothing is sent for it
+				return s.Join(socketio.Room(strings.Repeat("x", limit/2)))
+			}
+			return nil
+		}); err != nil {
+			t.Fatal(err)
+		}
+		for range 5 {
+			connect()
+		}
+		ended := func(want int32) {
+			t.Helper()
+			time.Sleep(time.Second)
+			synctest.Wait()
+			if got := calls.Swap(0); got != want || a.observed() || a.marks() != 0 {
+				t.Errorf("%d calls, want %d; the server is observed: %v, by %d clients", got, want, a.observed(), a.marks())
+			}
+		}
+		for range 10 { // while all_sockets is encoded
+			c := n.connect(t)
+			c.send("0/admin,")
+			c.close()
+			ended(1)
+		}
+
+		large = true
+		connect()
+		u := n.admin(t)
+		time.Sleep(time.Minute)
+		if u.update(); u.view != (adminView{stateTruncated, 6, 7, 0}) {
+			t.Fatalf("view %+v", u.view)
+		}
+		calls.Store(0)
+		for range 5 {
+			connect()
+		}
+		u.app.close() // while the first of five connections is encoded
+		ended(1)
+	})
+}
+
 // TestTruncatedView has more sockets than the view, which some are left out of by the snapshot or
 // because they connect later. No packet tells anything about these, but for the numbers.
 func TestTruncatedView(t *testing.T) {
@@ -791,6 +991,44 @@ func TestTruncatedView(t *testing.T) {
 	})
 }
 
+// TestTruncatedRecord: a view that is truncated again and again gives one record for its connection.
+func TestTruncatedRecord(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		srv, a, log := start(t, socketio.Options{}, Options{DisableAuth: true, Mode: ModeDevelopment, MaxSockets: 2})
+		n := serve(t, srv)
+		connect := application(t, srv, n, "/")
+		connect()
+		connect()
+		count := func() (n int) {
+			synctest.Wait()
+			for _, line := range log.take() {
+				if strings.HasPrefix(line, "WARN admin: view truncated") {
+					n++
+				}
+			}
+			return n
+		}
+		u := n.admin(t)
+		if n := count(); n != 1 {
+			t.Errorf("%d records after the first synchronization", n)
+		}
+		for range 3 {
+			(*a.views.Load())[0].overflow()
+			time.Sleep(maxWait)
+		}
+		if n := count(); n != 0 {
+			t.Errorf("%d more records", n)
+		}
+		if u.update(); u.lists != 4 || u.view.State != stateTruncated {
+			t.Errorf("%d lists, view %+v", u.lists, u.view)
+		}
+		n.admin(t)
+		if n := count(); n != 1 {
+			t.Errorf("%d records for another client", n)
+		}
+	})
+}
+
 // never checks that no packet has the ID of m.
 func (m *member) never(t *testing.T, u *ui) {
 	t.Helper()
@@ -833,6 +1071,41 @@ func TestDelay(t *testing.T) {
 			t.Errorf("the wait %d is %v, want %v", i, got, x.want)
 		}
 	}
+}
+
+// TestDelayOfHeldWorker has an overflow 30 s after a synchronization that the worker finds a minute later:
+// the wait is that of the overflow, twice the one before, and not a first one again.
+func TestDelayOfHeldWorker(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		held, goOn := make(chan struct{}), make(chan struct{})
+		srv, a, log := start(t, socketio.Options{}, Options{
+			DisableAuth: true, Mode: ModeDevelopment, QueueRecords: 10,
+			RedactArguments: func(_, event string, args parser.Arguments) parser.Arguments {
+				if event == "hold" {
+					held <- struct{}{}
+					<-goOn
+				}
+				return args
+			},
+		})
+		n := serve(t, srv)
+		web := application(t, srv, n, "/")()
+		n.admin(t)
+		synctest.Wait()
+		(*a.views.Load())[0].overflow()
+		time.Sleep(firstWait + 30*time.Second)
+		synctest.Wait()
+		log.take()
+		send(t, web.socket, "hold")
+		<-held
+		for range 12 {
+			send(t, web.socket, "more")
+		}
+		time.Sleep(maxWait)
+		goOn <- struct{}{}
+		synctest.Wait()
+		equal(t, log.take(), []string{"WARN admin: queue overflow sid dropped=11 delay=2s"})
+	})
 }
 
 // TestStaleStatistics has a tick of the timer while the view rests.
@@ -913,6 +1186,36 @@ func TestFlowControl(t *testing.T) {
 			})
 		})
 	}
+}
+
+// TestSharedSession has an admin client and one of the application on a session that nobody polls. The
+// worker leaves half of the outbound bytes for the application.
+func TestSharedSession(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		const budget = 256 << 10
+		srv, a, _ := start(t, socketio.Options{OutboundQueueBytes: budget, MaxEventBytes: budget / 2}, Options{DisableAuth: true, Mode: ModeDevelopment, MaxPayloadBytes: 32 << 10})
+		n := serve(t, srv)
+		web := application(t, srv, n, "/")()
+		shared, err := srv.Namespace(bg, "/shared")
+		if err != nil {
+			t.Fatal(err)
+		}
+		p := open(t, srv)
+		p.send("40/admin,")
+		for !p.isStats(p.next()) { // the last one of the synchronization: then the worker follows
+		}
+		p.send("40/shared,")
+		synctest.Wait()
+		text := strings.Repeat("x", 8<<10)
+		for i := range 2 * budget / len(text) {
+			web.app.send(fmt.Sprintf(`2["note",%d,%q]`, i, text))
+		}
+		large := parser.Arguments{Values: []json.RawMessage{quote(strings.Repeat("y", budget/2-1<<10))}}
+		result, err := shared.To().SendPacket(bg, event(t, "large", large))
+		if err != nil || result.LocalRecipients != 1 || a.marks() != 1 {
+			t.Errorf("%d recipients (%v), %d admin clients: the worker has filled the session", result.LocalRecipients, err, a.marks())
+		}
+	})
 }
 
 // TestStalledClient has clients that stop reading during a write, or only stop polling. No socket
@@ -1054,6 +1357,25 @@ func TestClientChurn(t *testing.T) {
 		a.counts.sessions.Range(func(_, _ any) bool { kept++; return true })
 		if kept != srv.Count() {
 			t.Errorf("the transports of %d sessions are kept, %d are open", kept, srv.Count())
+		}
+	})
+}
+
+// TestAttachAfterClose attaches a view when the server has begun to end, which a worker can meet between
+// the CONNECT packet and its first snapshot.
+func TestAttachAfterClose(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		srv, a, _ := start(t, socketio.Options{}, Options{DisableAuth: true, Mode: ModeDevelopment})
+		if err := srv.Close(); err != nil {
+			t.Fatal(err)
+		}
+		v := newView(a.cfg, a.transport)
+		if err := a.attach(v); !errors.Is(err, socketio.ErrNamespaceClosed) {
+			t.Errorf("attach: %v", err)
+		}
+		a.detach(v) // as run does
+		if a.observed() {
+			t.Error("the view is still there")
 		}
 	})
 }

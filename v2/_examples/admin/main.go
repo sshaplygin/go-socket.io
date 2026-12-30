@@ -141,13 +141,24 @@ func newServer(ctx context.Context, log *slog.Logger, c config) (*socketio.Serve
 	}
 	srv, err := socketio.NewServer(opts)
 	if err != nil {
-		return nil, nil, err
+		return nil, nil, errors.Join(err, instrumentation.Close())
 	}
+	if err = handle(ctx, srv); err == nil {
+		err = instrumentation.Start(ctx, srv)
+	}
+	if err != nil {
+		return nil, nil, errors.Join(err, srv.Close(), instrumentation.Close())
+	}
+	return srv, instrumentation, nil
+}
+
+// handle registers the functions for the page.
+func handle(ctx context.Context, srv *socketio.Server) error {
 	n, err := srv.Namespace(ctx, "/")
 	if err != nil {
-		return nil, nil, err
+		return err
 	}
-	err = errors.Join(
+	return errors.Join(
 		n.Use(socketio.Auth(func(_ context.Context, s *socketio.Socket, c credentials) error {
 			if c.Name == "" {
 				return errors.New("a name is required")
@@ -169,8 +180,4 @@ func newServer(ctx context.Context, log *slog.Logger, c config) (*socketio.Serve
 		leave.Handle(n, func(_ context.Context, s *socketio.Socket, room string) error { return s.Leave(socketio.Room(room)) }),
 		upload.Handle(n, func(context.Context, *socketio.Socket, socketio.Binary) error { return nil }),
 	)
-	if err != nil {
-		return nil, nil, err
-	}
-	return srv, instrumentation, instrumentation.Start(ctx, srv)
 }

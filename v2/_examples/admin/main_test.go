@@ -97,6 +97,9 @@ func TestServe(t *testing.T) {
 		if status, allowed, _ := request(t, url+handshake, ui); status != http.StatusOK || allowed != ui {
 			t.Errorf("the UI gets %d and the origin %q", status, allowed)
 		}
+		if status, allowed, _ := request(t, url+handshake, url); status != http.StatusOK || allowed != url {
+			t.Errorf("the page gets %d and the origin %q", status, allowed)
+		}
 		if _, allowed, _ := request(t, url+handshake, "http://other.example"); allowed != "" {
 			t.Errorf("another site gets the origin %q", allowed)
 		}
@@ -127,7 +130,6 @@ func TestServe(t *testing.T) {
 		if got := until(t, conn, `["room_`); !strings.Contains(got, want) {
 			t.Errorf("commands %t: got %s", commands, got)
 		}
-		_ = conn.Close()
 
 		stop()
 		select {
@@ -138,6 +140,24 @@ func TestServe(t *testing.T) {
 		case <-time.After(deadline):
 			t.Fatal("the server does not end")
 		}
+		// http.Server leaves a websocket connection open: its end is that of the Socket.IO server.
+		closed := make(chan struct{})
+		go func() {
+			defer close(closed)
+			for {
+				_, r, err := conn.NextReader()
+				if err != nil {
+					return
+				}
+				_ = r.Close()
+			}
+		}()
+		select {
+		case <-closed:
+		case <-time.After(deadline):
+			t.Error("the session of the client goes on")
+		}
+		_ = conn.Close()
 	}
 }
 

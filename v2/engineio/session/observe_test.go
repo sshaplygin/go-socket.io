@@ -161,7 +161,7 @@ func flowOf(hook func(n int)) *flow {
 // put adds packets of type pt, each with its number as its size.
 func (f *flow) put(pt packet.Type, numbers ...int) {
 	for _, i := range numbers {
-		f.add("websocket", frame.String, pt, make([]byte, i), false)
+		f.add("websocket", frame.String, pt, make([]byte, i), false, pt == packet.MESSAGE)
 	}
 }
 
@@ -241,6 +241,102 @@ func TestFlowControl(t *testing.T) {
 	<-done
 	require.Equal(t, []int{1, 2, 3, 4, 5, 6}, log.sizes())
 	require.Zero(t, f.pending.Load())
+}
+
+// TestFlowLoose: a goroutine that waits for nobody, such as that of the heartbeat or of an upgrade,
+// calls the hook for at most looseCalls packets however many loose ones come meanwhile, and a
+// writer for its messages and looseCalls more; a goroutine of the flow reports the others, in order.
+func TestFlowLoose(t *testing.T) {
+	const last = 50
+	for _, wait := range []bool{false, true} {
+		var log callLog
+		var f *flow
+		own := 0
+		done := make(chan struct{})
+		f = flowOf(func(n int) {
+			log.add(n)
+			switch {
+			case n == last:
+				close(done)
+			case n >= own:
+				f.put(packet.NOOP, n+1) // a loose packet comes during every call
+			}
+		})
+		if wait {
+			f.put(packet.MESSAGE, 1, 2)
+			own = 2
+		} else {
+			f.put(packet.PING, 1)
+		}
+		returns(t, "deliver", func() {
+			f.deliver(wait)
+			log.mu.Lock()
+			defer log.mu.Unlock()
+			buf := make([]byte, 64)
+			me := string(bytes.Fields(buf[:runtime.Stack(buf, false)])[1])
+			calls := 0
+			for _, id := range log.goid {
+				if id == me {
+					calls++
+				}
+			}
+			assert.Equal(t, own+looseCalls, calls, "calls of the goroutine that came with a packet")
+		})
+		returns(t, "the goroutine of the flow", func() { <-done })
+		for i, n := range log.sizes() {
+			require.Equal(t, i+1, n)
+		}
+		slices.Sort(log.goid)
+		require.Len(t, slices.Compact(log.goid), 2, "one goroutine goes on")
+	}
+}
+
+// TestFlowReaderWaits: the reader of the session waits with every packet, a control packet too,
+// until the hook has had it. While a goroutine that waits for nobody, such as an upgrade, is in
+// the hook, no more than its packet and one of the reader wait, however many the reader has to
+// read; that goroutine calls the hook for none of them.
+func TestFlowReaderWaits(t *testing.T) {
+	const noops = 1000
+	var log callLog
+	var f *flow
+	var most atomic.Int32
+	entered, release := make(chan struct{}), make(chan struct{})
+	f = flowOf(func(n int) {
+		most.Store(max(most.Load(), f.pending.Load()))
+		log.add(n)
+		if n == 1 {
+			close(entered)
+			<-release
+		}
+	})
+	f.add("websocket", frame.String, packet.PING, make([]byte, 1), false, false)
+	upgrade := make(chan struct{})
+	go func() { defer close(upgrade); f.deliver(false) }()
+	<-entered
+	reader := make(chan struct{})
+	go func() {
+		defer close(reader)
+		for i := range noops {
+			f.add("polling", frame.String, packet.NOOP, make([]byte, i+2), false, true)
+			f.deliver(true)
+			assert.Contains(t, log.sizes(), i+2, "the reader goes on before the hook has had the packet")
+		}
+	}()
+	f.waiters(t, 1)
+	require.Equal(t, int32(2), f.pending.Load())
+	require.Equal(t, []int{1}, log.sizes())
+	close(release)
+	returns(t, "the reader", func() { <-reader })
+	<-upgrade
+	require.LessOrEqual(t, most.Load(), int32(2))
+	require.Len(t, log.sizes(), noops+1)
+	n := 0
+	for _, id := range log.goid {
+		if id == log.goid[0] {
+			n++
+		}
+	}
+	require.Equal(t, 1, n, "the goroutine of the upgrade calls the hook for packets of the reader")
 }
 
 // TestFlowEnds: the close of the session, which a hook can make, releases the goroutines that wait
@@ -352,7 +448,7 @@ func TestObservedReaderFails(t *testing.T) {
 	hooks.ReadsPackets = true
 	hooks.PacketRead = func(_ context.Context, _ internal.SessionInfo, p internal.PacketInfo) { assert.Equal(t, 3, p.Bytes) }
 	s := &Session{hooks: hooks}
-	r := s.received("app", frame.String, packet.MESSAGE, io.NopCloser(io.MultiReader(strings.NewReader("abc"), iotest.ErrReader(errWriteFailed))))
+	r := s.received("app", frame.String, packet.MESSAGE, io.NopCloser(io.MultiReader(strings.NewReader("abc"), iotest.ErrReader(errWriteFailed))), true)
 	got, err := io.ReadAll(r)
 	require.Equal(t, "abc", string(got))
 	require.ErrorIs(t, err, errWriteFailed)
@@ -382,8 +478,104 @@ func TestFlowCopiesBorrowed(t *testing.T) {
 		return nil
 	}
 	data := []byte("before")
-	f.add("polling", frame.String, packet.MESSAGE, data, true)
+	f.add("polling", frame.String, packet.MESSAGE, data, true, true)
 	copy(data, "after!")
 	f.deliver(true)
 	require.Equal(t, "before", got)
+}
+
+// TestReaderFloodBehindUpgrade: a client sends control packets without end on the connection
+// of the session while PacketRead has the probe of its upgrade. The reader waits with its first
+// packet, so that no more than that one and the packets of the upgrade wait, and the goroutine of
+// the upgrade calls the hook for its own packets only. The upgrade ends, and so does the session
+// when it is closed while the reader waits, from outside or by the hook.
+func TestReaderFloodBehindUpgrade(t *testing.T) {
+	for _, end := range []string{"the upgrade goes on", "Close", "the hook closes the session"} {
+		t.Run(end, func(t *testing.T) {
+			var s *Session
+			var mu sync.Mutex
+			var most int32
+			type call struct {
+				goid string
+				pt   packet.Type
+			}
+			calls := map[call]int{}
+			upgrade := ""
+			entered, release := make(chan struct{}), make(chan struct{})
+			hooks := unobserved()
+			hooks.ReadsPackets = true
+			hooks.PacketRead = func(_ context.Context, _ internal.SessionInfo, p internal.PacketInfo) {
+				buf := make([]byte, 64)
+				id := string(bytes.Fields(buf[:runtime.Stack(buf, false)])[1])
+				mu.Lock()
+				most = max(most, s.in.Load().pending.Load())
+				calls[call{id, p.Type}]++
+				mu.Unlock()
+				if p.Type != packet.PING {
+					return
+				}
+				mu.Lock()
+				upgrade = id
+				mu.Unlock()
+				close(entered)
+				<-release
+				if end == "the hook closes the session" {
+					assert.NoError(t, s.Close())
+				}
+			}
+			ended := make(chan error, 1)
+			hooks.UpgradeEnd = func(_ context.Context, _ internal.SessionInfo, _, _ string, err error) { ended <- err }
+			old := pausablePeer{newPeerConn()}
+			s = openObserved(t, old, "polling", time.Hour, time.Hour, hooks)
+			read := make(chan struct{})
+			go func() { defer close(read); <-readUntilError(s) }()
+			next := newPeerConn()
+			s.Upgrade("websocket", next)
+			next.in <- scriptedPacket{ft: frame.String, pt: packet.PING, data: "probe"}
+			<-entered
+			go func() { // the client: it sends without end, and polls
+				for {
+					select {
+					case old.in <- scriptedPacket{ft: frame.String, pt: packet.NOOP}:
+					case <-old.out:
+					case <-old.done:
+						return
+					}
+				}
+			}()
+			s.in.Load().waiters(t, 1)
+			require.Equal(t, int32(2), s.in.Load().pending.Load())
+
+			var failed *internal.FailedUpgrade
+			switch end {
+			case "the upgrade goes on":
+				close(release)
+				require.Equal(t, packet.PONG, next.receive(t).pt)
+				next.send(t, packet.UPGRADE)
+				returns(t, "the upgrade", func() { require.NoError(t, <-ended) })
+				require.NoError(t, s.Close())
+			case "Close":
+				returns(t, "Close", func() { require.NoError(t, s.Close()) })
+				returns(t, "NextReader", func() { <-read })
+				close(release)
+				returns(t, "the upgrade", func() { require.ErrorAs(t, <-ended, &failed) })
+			default:
+				close(release)
+				returns(t, "the upgrade", func() { require.ErrorAs(t, <-ended, &failed) })
+			}
+			returns(t, "NextReader", func() { <-read })
+			require.Eventually(t, func() bool { return s.in.Load().pending.Load() == 0 }, 5*time.Second, time.Millisecond)
+			mu.Lock()
+			defer mu.Unlock()
+			require.LessOrEqual(t, most, int32(3), "more wait than a packet of the reader and those of the upgrade")
+			// Its own packets; once the session is closed, the one that the reader has left too.
+			own := calls[call{upgrade, packet.PING}] + calls[call{upgrade, packet.UPGRADE}]
+			foreign := calls[call{upgrade, packet.NOOP}]
+			require.LessOrEqual(t, own, 2)
+			if end == "the upgrade goes on" {
+				require.Zero(t, foreign)
+			}
+			require.LessOrEqual(t, foreign, looseCalls)
+		})
+	}
 }

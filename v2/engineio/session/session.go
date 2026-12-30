@@ -453,7 +453,7 @@ func (s *Session) WriteBatch(take func() []payload.Packet) (n int, err error) {
 		})
 		if _, ok := conn.(internal.PacketSource); !ok && f != nil {
 			for _, p := range rest[:written] {
-				f.add(name, p.Frame, p.Type, p.Data, true)
+				f.add(name, p.Frame, p.Type, p.Data, true, true)
 			}
 		}
 		n, rest = n+written, rest[written:]
@@ -699,7 +699,7 @@ func (s *Session) nextReader() (frame.Type, packet.Type, io.ReadCloser, error) {
 			}
 			return 0, 0, nil, err
 		}
-		return ft, pt, s.received(name, ft, pt, r), nil
+		return ft, pt, s.received(name, ft, pt, r, true), nil
 	}
 }
 
@@ -805,7 +805,7 @@ func (s *Session) probed(t string, conn transport.Conn, expire *time.Timer) erro
 		debug("engineio: upgrade probe failed", err)
 		return err
 	}
-	r = s.received(t, ft, pt, r)
+	r = s.received(t, ft, pt, r, false)
 
 	if pt != packet.PING {
 		if err := r.Close(); err != nil {
@@ -878,7 +878,7 @@ func (s *Session) probed(t string, conn transport.Conn, expire *time.Timer) erro
 		debug("engineio: upgrade probe failed", err)
 		return err
 	}
-	r = s.received(t, ft, pt, r)
+	r = s.received(t, ft, pt, r, false)
 
 	err = r.Close()
 	if err != nil {

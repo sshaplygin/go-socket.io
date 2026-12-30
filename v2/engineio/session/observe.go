@@ -166,13 +166,20 @@ func (expiredError) Is(target error) bool { return target == os.ErrDeadlineExcee
 // order and without a lock. Packets enter it under the lock that orders them, if there is one;
 // the goroutine that has written or read a packet then calls deliver.
 //
-// One goroutine at a time delivers. For a goroutine with a MESSAGE, deliver returns when the hook
-// has had it, whoever called the hook, so no more waits than the writes in progress. That goroutine
-// waits for its turn, delivers up to the last MESSAGE that waited when it came, if the hook has
-// not had it yet, and hands over to the next goroutine. A goroutine with a control packet waits for
-// nobody and calls the hook for control packets only: it can hold the heartbeat or an upgrade, or
-// be a hook that closes the session. A control packet behind a MESSAGE is delivered by the
-// goroutine of that MESSAGE, which has yet to end its deliver.
+// One goroutine at a time delivers. A writer of a MESSAGE, and the reader of the session with every
+// packet that it reads, wait: their deliver returns when the hook has had the packet, whoever
+// called the hook, so no more of their packets wait than the writes in progress and one packet
+// that is read. Such a goroutine waits for its turn, delivers up to the last packet that somebody
+// waits for and that waited when it came, if the hook has not had it yet, and hands over to the
+// next goroutine.
+//
+// The other packets are loose: the control packets that the session writes, and what an upgrade
+// reads from its connection. Their goroutine waits for nobody, because it holds the heartbeat or
+// an upgrade, or is a hook that closes the session. Whoever delivers and has no packet of its own
+// left calls the hook for at most looseCalls of the loose packets that are first in the queue,
+// and never for a packet that another goroutine waits for; if loose packets are still first
+// then, a goroutine of the flow goes on with them. So neither the heartbeat nor an upgrade is
+// held by more than looseCalls hook calls each time it has a packet, its own included.
 type flow struct {
 	s       *Session
 	out     bool
@@ -189,13 +196,18 @@ type flow struct {
 	// The goroutines that wait, in the order of their packets. true: it delivers now; false: the
 	// session is closed.
 	turns []chan bool
-	ended bool // the session is closed: nobody waits, and who delivers delivers all
+	ended bool // the session is closed: nobody waits, and the packets that are left are loose
 }
+
+// looseCalls is how many loose packets a goroutine delivers before a goroutine of the flow
+// takes them.
+const looseCalls = 2
 
 type flowPacket struct {
 	internal.PacketInfo
 	transport string
 	payload   []byte // only for the redactor
+	waited    bool   // a goroutine waits until the hook has had it; false: it is loose
 }
 
 // observed returns the flow of the packets that the session writes or reads, or nil when nothing
@@ -223,9 +235,10 @@ func (s *Session) observed(out bool) *flow {
 	return f
 }
 
-// add queues a packet. data stays as it is, or is borrowed until add returns.
-func (f *flow) add(transport string, ft frame.Type, pt packet.Type, data []byte, borrowed bool) {
-	p := flowPacket{PacketInfo: internal.PacketInfo{Type: pt, Frame: ft, Bytes: len(data)}, transport: transport}
+// add queues a packet. data stays as it is, or is borrowed until add returns. waited tells that
+// the caller, or the writer of the packet, calls deliver(true) after it.
+func (f *flow) add(transport string, ft frame.Type, pt packet.Type, data []byte, borrowed, waited bool) {
+	p := flowPacket{PacketInfo: internal.PacketInfo{Type: pt, Frame: ft, Bytes: len(data)}, transport: transport, waited: waited}
 	if f.redacts {
 		p.payload = data
 		if borrowed {
@@ -245,16 +258,16 @@ func (f *flow) addPacket(p flowPacket) {
 	f.mu.Unlock()
 }
 
-// deliver calls the hook for packets that wait. The caller has added a MESSAGE, or control packets
-// only.
-func (f *flow) deliver(message bool) {
+// deliver calls the hook for packets that wait. wait tells that the caller has added packets that
+// it waits for; another caller has added loose ones only.
+func (f *flow) deliver(wait bool) {
 	if f == nil || f.pending.Load() == 0 {
 		return
 	}
 	f.mu.Lock()
 	var upTo int64
-	for i := len(f.waiting) - 1; message && i >= 0; i-- {
-		if f.waiting[i].Type == packet.MESSAGE {
+	for i := len(f.waiting) - 1; wait && i >= 0; i-- {
+		if f.waiting[i].waited {
 			upTo = f.past + int64(i) + 1
 			break
 		}
@@ -273,12 +286,36 @@ func (f *flow) deliver(message bool) {
 		f.mu.Lock()
 	}
 	f.busy = true
-	for len(f.waiting) > 0 && (f.past < upTo || f.ended || len(f.turns) == 0 && f.waiting[0].Type != packet.MESSAGE) {
+	f.run(upTo, looseCalls)
+}
+
+// run delivers the packets up to upTo and then at most loose of the loose ones that follow. The
+// caller has locked mu and has the delivery; run gives both away.
+func (f *flow) run(upTo int64, loose int) {
+	for len(f.waiting) > 0 {
+		if f.past >= upTo {
+			if !f.ended && (len(f.turns) > 0 || f.waiting[0].waited) {
+				break // the goroutine that waits for it delivers it
+			}
+			if loose == 0 {
+				f.mu.Unlock()
+				go f.rest()
+				return
+			}
+			loose--
+		}
 		p := f.waiting[0]
 		f.mu.Unlock()
 		f.call(p)
 	}
 	f.leave()
+}
+
+// rest takes the delivery from a goroutine that has made its calls for loose packets. No other
+// goroutine waits for it, so it has no bound.
+func (f *flow) rest() {
+	f.mu.Lock()
+	f.run(0, -1)
 }
 
 // leave ends the delivery of a goroutine, or gives it to the next one, and unlocks mu.
@@ -345,7 +382,7 @@ type sink struct {
 
 func (k *sink) Wrote(ft frame.Type, pt packet.Type, data []byte, borrowed bool) {
 	if f := k.s.out.Load(); f != nil && f.active.Load() {
-		f.add(k.transport, ft, pt, data, borrowed)
+		f.add(k.transport, ft, pt, data, borrowed, pt == packet.MESSAGE)
 	}
 }
 
@@ -357,8 +394,10 @@ func (k *sink) Later() {
 
 // received reports the packet of r, read from a connection of the named transport, and returns
 // its reader. The connections of this module know the payload of a packet; that of another one is
-// read here.
-func (s *Session) received(transport string, ft frame.Type, pt packet.Type, r io.ReadCloser) io.ReadCloser {
+// read here. wait is true for the reader of the session, which returns when the hook has had the
+// packet, whatever its type: so a client cannot send packets faster than the hook takes them. It
+// is false for an upgrade, which reads two packets and waits for nobody.
+func (s *Session) received(transport string, ft frame.Type, pt packet.Type, r io.ReadCloser, wait bool) io.ReadCloser {
 	f := s.observed(false)
 	if f == nil {
 		return r
@@ -371,8 +410,8 @@ func (s *Session) received(transport string, ft frame.Type, pt packet.Type, r io
 		data, err = io.ReadAll(r)
 		r = &readPacket{bytes.NewReader(data), err, r}
 	}
-	f.add(transport, ft, pt, data, false)
-	f.deliver(pt == packet.MESSAGE)
+	f.add(transport, ft, pt, data, false, wait)
+	f.deliver(wait)
 	return r
 }
 
@@ -423,7 +462,7 @@ func (w *packetCopy) Write(p []byte) (int, error) {
 func (w *packetCopy) Close() error {
 	err := w.WriteCloser.Close()
 	if !w.closed && (err == nil || !w.f.s.rejected(err)) {
-		w.f.addPacket(flowPacket{PacketInfo: w.info, transport: w.transport, payload: w.payload})
+		w.f.addPacket(flowPacket{PacketInfo: w.info, transport: w.transport, payload: w.payload, waited: w.info.Type == packet.MESSAGE})
 	}
 	w.closed = true
 	return err

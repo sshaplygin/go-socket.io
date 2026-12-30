@@ -426,6 +426,10 @@ func TestOmission(t *testing.T) {
 		{"too large", func(a parser.Arguments) parser.Arguments { a.Values[0] = quote(strings.Repeat("x", 48)); return a }, `["a","[omitted: 54 bytes]"]`},
 		{"no JSON", func(a parser.Arguments) parser.Arguments { a.Values[0] = json.RawMessage(`1],[2`); return a }, `["a","[omitted: 9 bytes]"]`},
 		{"no UTF-8", func(a parser.Arguments) parser.Arguments { a.Values[0] = json.RawMessage("\"\xff\""); return a }, `["a","[omitted: 7 bytes]"]`},
+		{"no UTF-8 after the first", func(a parser.Arguments) parser.Arguments {
+			a.Values = append(a.Values, json.RawMessage("\"\xff\""))
+			return a
+		}, `["a","[omitted: 36 bytes]"]`},
 		{"missing attachment", func(a parser.Arguments) parser.Arguments { a.Attachments = nil; return a }, `["a","[omitted: 32 bytes]"]`},
 	} {
 		change = c.change
@@ -433,8 +437,8 @@ func TestOmission(t *testing.T) {
 			t.Errorf("%s: %s, want %s", c.name, got, c.want)
 		}
 	}
-	if want := `/chat a [{"_placeholder":true,"num":0}] [[1]]`; len(calls) != 7 || slices.ContainsFunc(calls, func(c string) bool { return c != want }) {
-		t.Errorf("RedactArguments got %q, want 7 times %q", calls, want)
+	if want := `/chat a [{"_placeholder":true,"num":0}] [[1]]`; len(calls) != 8 || slices.ContainsFunc(calls, func(c string) bool { return c != want }) {
+		t.Errorf("RedactArguments got %q, want 8 times %q", calls, want)
 	}
 	// The name is cut also when the arguments are omitted after the copy.
 	change = func(parser.Arguments) parser.Arguments {
@@ -444,7 +448,7 @@ func TestOmission(t *testing.T) {
 	if got, want := event(long, 1000, `["`+strings.Repeat("n", 300)+`",1]`), `["`+strings.Repeat("n", 256)+`","[omitted: 303 bytes]"]`; got != want {
 		t.Errorf("a long name after RedactArguments: %s, want %s", got, want)
 	}
-	if got := event(r, 10, binary, []byte{1}); len(calls) != 7 || !strings.Contains(got, "[omitted") {
+	if got := event(r, 10, binary, []byte{1}); len(calls) != 8 || !strings.Contains(got, "[omitted") {
 		t.Errorf("RedactArguments was called for omitted arguments: %s", got)
 	}
 }

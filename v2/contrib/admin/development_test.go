@@ -518,20 +518,32 @@ func TestFullMessageLimit(t *testing.T) {
 		limit = 64 << 10
 		large = 28 << 10
 	)
-	for name, opts := range map[string]socketio.Options{
-		"MaxEventBytes": {MaxEventBytes: limit},
-		"MaxPayload":    {Engine: engineio.Options{MaxPayload: limit}},
+	for name, c := range map[string]struct {
+		opts  socketio.Options
+		small int // sockets without data beside the two large ones or in their place
+	}{
+		"MaxEventBytes": {opts: socketio.Options{MaxEventBytes: limit}},
+		"MaxPayload":    {opts: socketio.Options{Engine: engineio.Options{MaxPayload: limit}}},
+		// Each record takes its separator from the message; the spare bytes of the envelope hide that of a few.
+		"many records": {opts: socketio.Options{MaxEventBytes: limit}, small: 100},
 	} {
 		t.Run(name, func(t *testing.T) {
 			synctest.Test(t, func(t *testing.T) {
-				srv, _, _ := start(t, opts, Options{DisableAuth: true, Mode: ModeDevelopment, MaxPayloadBytes: 1000})
+				srv, _, _ := start(t, c.opts, Options{DisableAuth: true, Mode: ModeDevelopment, MaxPayloadBytes: 1000})
 				n := serve(t, srv)
 				connect := application(t, srv, n, "/")
 				data := func(m *member, size int) {
 					socketio.SetData(m.socket, map[string]string{"text": strings.Repeat("x", size)})
 				}
-				data(connect(), large)
-				data(connect(), large)
+				for range c.small {
+					connect()
+				}
+				most := limit / 4 // of the data in the last record; the records without data take about 54 KiB
+				if c.small == 0 {
+					data(connect(), large)
+					data(connect(), large)
+					most = limit - 2*large
+				}
 				last := connect()
 				complete := func(size int) bool { // or truncated
 					t.Helper()
@@ -547,7 +559,7 @@ func TestFullMessageLimit(t *testing.T) {
 					}
 					return u.view.State == stateComplete
 				}
-				most := sort.Search(limit-2*large, func(size int) bool { return !complete(size) }) - 1
+				most = sort.Search(most, func(size int) bool { return !complete(size) }) - 1
 				if most < 1000 {
 					t.Fatalf("no complete list above %d bytes of data", most)
 				}

@@ -35,8 +35,14 @@ described in [PROTOCOL.md](PROTOCOL.md#engineio-protocol-v3).
   A polling session is open once `OPEN` is in the answer to the request that opens it, because no
   other request can name the session before. When that request ends first (its context is done, the
   write fails, `ConnInitor` panics or closes the session), the handshake fails and the session leaves
-  the server; no session waits for a first poll without a bound. The answer to such a request is
-  HTTP 400 with code 3, not a `NOOP` or `CLOSE`: `engine.io-client` would wait for `OPEN` after them. After `OPEN` the ping timeout bounds it.
+  the server; no session waits for a first poll without a bound. When the context is done or the
+  session has been closed, the answer is HTTP 400 with code 3, on which `engine.io-client` and
+  `socket.io-client` report an error at once. A `NOOP` or `CLOSE` would not tell them that: after a `NOOP`
+  `engine.io-client` waits for `OPEN` without a bound, after a `CLOSE` it closes with
+  `transport close`, and `socket.io-client` waits for its `timeout` (default 20 s) after either. A
+  write that fails leaves the client an incomplete answer or none. A panic of `ConnInitor` goes on to
+  the caller of `ServeHTTP`; `net/http` then closes the connection without an answer. After `OPEN` the
+  ping timeout bounds the session.
 - Heartbeat: the server sends `PING` (`2`)
   `pingInterval` after the handshake and `pingInterval` after each `PONG` (`3`), as the Node
   server does, and closes the session with reason `ping timeout` when no `PONG` arrives within

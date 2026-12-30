@@ -263,6 +263,12 @@ A slow hook holds what a slow callback in its place would: `ConnectStart` and `C
 hooks of more than 64 refused CONNECTs of a session run at the same time, or those of more than 64
 ended sockets, the session ends with `handler queue full`. Only a hook that has started and not
 returned counts, so hooks that return at once end no session, however much a client sends in one go.
+The records that the server writes on these goroutines count as a part of the hooks, because the
+server chains them behind `Options.Hooks`: `socketio: namespace connect` of a refused CONNECT when
+`Options.Hooks` is set, and `socketio: disconnect` when `Options.Hooks` or `OnDisconnect` is set. Both
+are DEBUG. A log handler that takes time at that level, such as one that writes to a file, can thus end
+the session of a client that leaves more than 64 namespaces in one request, or sends as many CONNECTs
+that the server refuses. With neither `Options.Hooks` nor `OnDisconnect` the records do not count.
 
 **The end of the server.** A nil error of `Server.Shutdown` means that the hooks of the connections
 have returned: every `HandshakeStart` has had its `HandshakeEnd`, every `SessionOpen` its

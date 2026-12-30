@@ -436,12 +436,13 @@ func TestHooksCoverEveryHookPoint(t *testing.T) {
 		for range maxWaiting {
 			p.alive()
 		}
-		p.send("0/none,")
+		p.send("0/last,")
 		receive(t, ses.done)
 		require.Equal(t, reasonHandlerQueueFull, ses.endReason())
 		gate.open()
 		require.NoError(t, f.srv.Shutdown(bg))
 		require.Len(t, o.find("ConnectEnd"), maxWaiting+1)
+		require.Contains(t, f.log.all(), "WARN socketio: unhandled error nsp=/last err="+errRefusedConnects.Error())
 		o.balanced(t)
 	})
 

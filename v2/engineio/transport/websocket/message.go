@@ -297,7 +297,8 @@ func (c *messageConn) closeWith(code ws.StatusCode) {
 	if code != 0 && c.closing.CompareAndSwap(false, true) && !c.closed.Load() {
 		c.draining.Store(true)
 		c.deadlineMu.Lock()
-		c.closeBy = time.Now().Add(closeTimeout) // no later per-write deadline replaces it
+		by := time.Now().Add(closeTimeout)
+		c.closeBy = by // no later per-write deadline replaces it
 		_ = c.applyDeadline()
 		c.deadlineMu.Unlock()
 		c.writeMu.Lock()
@@ -306,10 +307,7 @@ func (c *messageConn) closeWith(code ws.StatusCode) {
 			frame = ws.MaskFrameInPlace(frame)
 		}
 		err := ws.WriteFrame(c.raw, frame)
-		var halfClosed bool
-		if cw, ok := c.raw.(halfCloser); ok && err == nil {
-			halfClosed = cw.CloseWrite() == nil
-		}
+		halfClosed := err == nil && c.halfClose(by)
 		if !halfClosed {
 			_ = c.closeNow()
 		}
@@ -362,13 +360,34 @@ func (c *messageConn) Close() error {
 // halfCloser is a connection that can send a FIN and still read, as TCP and TLS do.
 type halfCloser interface{ CloseWrite() error }
 
+// halfClose sends the FIN, over TLS after a close_notify, until by, and reports whether it was sent.
+func (c *messageConn) halfClose(by time.Time) bool {
+	cw, ok := c.raw.(halfCloser)
+	if !ok {
+		return false
+	}
+	defer c.cutTLS(by)()
+	return cw.CloseWrite() == nil
+}
+
+// cutTLS closes the connection under a TLS one at the time by, unless the func that it returns is
+// called before: CloseWrite and Close of a tls.Conn give the write of their close_notify 5 s, whatever
+// deadline is set. It does nothing for another connection.
+func (c *messageConn) cutTLS(by time.Time) (stop func() bool) {
+	if t, ok := c.raw.(interface{ NetConn() net.Conn }); ok {
+		return time.AfterFunc(time.Until(by), func() { _ = t.NetConn().Close() }).Stop
+	}
+	return func() bool { return false }
+}
+
 // leave ends a connection that Close has marked closed. No read or write waits any more, so it
 // gets the mutexes soon.
 func (c *messageConn) leave() {
 	c.writeMu.Lock()
+	by := time.Now().Add(closeTimeout)
 	if !c.cut {
 		c.deadlineMu.Lock()
-		c.closeBy = time.Now().Add(closeTimeout)
+		c.closeBy = by
 		_ = c.applyDeadline()
 		c.deadlineMu.Unlock()
 		frame := ws.NewCloseFrame(nil)
@@ -377,7 +396,7 @@ func (c *messageConn) leave() {
 		}
 		_ = ws.WriteFrame(c.raw, frame) // the FIN tells the peer too
 	}
-	halfClosed := c.raw.(halfCloser).CloseWrite() == nil
+	halfClosed := c.halfClose(by)
 	c.writeMu.Unlock()
 	if !halfClosed {
 		_ = c.closeNow()
@@ -407,10 +426,11 @@ func (c *messageConn) shut() error {
 	return c.closeNow()
 }
 
-// closeNow marks the connection closed and closes the socket.
+// closeNow marks the connection closed and closes the socket, over TLS within closeTimeout.
 func (c *messageConn) closeNow() error {
 	c.closeOnce.Do(func() {
 		c.closed.Store(true)
+		defer c.cutTLS(time.Now().Add(closeTimeout))()
 		c.closeErr = c.raw.Close()
 	})
 	return c.closeErr

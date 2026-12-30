@@ -2,10 +2,12 @@ package websocket
 
 import (
 	"bytes"
+	"crypto/tls"
 	"errors"
 	"io"
 	"math"
 	"net"
+	"net/http/httptest"
 	"os"
 	"sync"
 	"testing"
@@ -136,16 +138,113 @@ func TestCloseCutsTheWrite(t *testing.T) {
 	within(t, conn.closed, 10*time.Second, "the close of the socket")
 }
 
-// TestCloseWithFullBuffer: when the peer takes no byte, the close frame has a bound.
+// TestCloseWithFullBuffer: when the peer takes no byte, the close frame has a bound, and so have the
+// close_notify and the FIN over TLS, where a write can also be in progress. crypto/tls alone would
+// wait for its close_notify for 5 s.
 func TestCloseWithFullBuffer(t *testing.T) {
-	s, _ := tcpPair(t)
-	conn := newStalledConn(s, 0)
-	c, err := newMessageConn(conn, nil, false, 1<<20, 0)
+	socketClosed := func(t *testing.T, c *messageConn, conn *stalledConn) {
+		t.Helper()
+		start := time.Now()
+		if err := c.Close(); err != nil {
+			t.Fatal(err)
+		}
+		within(t, conn.closed, 20*time.Second, "the close of the socket")
+		if d := time.Since(start); d > 2*closeTimeout+2*time.Second {
+			t.Errorf("socket closed %v after Close; want at most %v", d, 2*closeTimeout)
+		}
+	}
+	t.Run("TCP", func(t *testing.T) {
+		s, _ := tcpPair(t)
+		conn := newStalledConn(s, 0)
+		c, err := newMessageConn(conn, nil, false, 1<<20, 0)
+		if err != nil {
+			t.Fatal(err)
+		}
+		socketClosed(t, c, conn)
+	})
+	for _, writes := range []bool{false, true} {
+		name := "TLS"
+		if writes {
+			name = "TLS, a write in progress"
+		}
+		t.Run(name, func(t *testing.T) {
+			s, p := tcpPair(t)
+			conn := newStalledConn(s, math.MaxInt)
+			raw := tlsServer(t, conn, p)
+			c, err := newMessageConn(raw, nil, false, 1<<20, 0)
+			if err != nil {
+				t.Fatal(err)
+			}
+			conn.setRoom(0)
+			if writes {
+				go func() { _ = c.writeMessage(ws.OpBinary, make([]byte, 1000)) }()
+				within(t, conn.blocked, 10*time.Second, "the write")
+			}
+			socketClosed(t, c, conn)
+		})
+	}
+	t.Run("TLS, a violation of the peer", func(t *testing.T) {
+		s, p := tcpPair(t)
+		conn := newStalledConn(s, math.MaxInt)
+		raw := tlsServer(t, conn, p)
+		c, err := newMessageConn(raw, nil, false, 1<<20, 0)
+		if err != nil {
+			t.Fatal(err)
+		}
+		conn.setRoom(0)
+		start := time.Now()
+		_ = c.fail(ErrTooLarge)
+		within(t, conn.closed, 20*time.Second, "the close of the socket")
+		if d := time.Since(start); d > 2*closeTimeout+2*time.Second {
+			t.Errorf("socket closed after %v; want at most %v", d, 2*closeTimeout)
+		}
+	})
+}
+
+// TestCloseOverTLS: the peer of a TLS connection reads the close frame and then EOF.
+func TestCloseOverTLS(t *testing.T) {
+	s, p := tcpPair(t)
+	conn := newStalledConn(s, math.MaxInt)
+	peer := tls.Client(p, &tls.Config{InsecureSkipVerify: true})
+	raw := tlsServerFor(t, conn, peer)
+	c, err := newMessageConn(raw, nil, false, 1<<20, 0)
 	if err != nil {
+		t.Fatal(err)
+	}
+	if err := peer.SetDeadline(time.Now().Add(20 * time.Second)); err != nil {
 		t.Fatal(err)
 	}
 	if err := c.Close(); err != nil {
 		t.Fatal(err)
 	}
+	if f, err := readFrame(peer); err != nil || f.Header.OpCode != ws.OpClose {
+		t.Fatalf("frame %+v, %v; want a close frame", f, err)
+	}
+	if _, err := readFrame(peer); !errors.Is(err, io.EOF) {
+		t.Errorf("after the close frame: %v; want EOF", err)
+	}
+	_ = p.Close()
 	within(t, conn.closed, 20*time.Second, "the close of the socket")
+}
+
+// tlsServer returns the server end of a TLS connection between conn and p.
+func tlsServer(t *testing.T, conn net.Conn, p net.Conn) *tls.Conn {
+	t.Helper()
+	return tlsServerFor(t, conn, tls.Client(p, &tls.Config{InsecureSkipVerify: true}))
+}
+
+func tlsServerFor(t *testing.T, conn net.Conn, peer *tls.Conn) *tls.Conn {
+	t.Helper()
+	ts := httptest.NewTLSServer(nil)
+	defer ts.Close()
+	server := tls.Server(conn, &tls.Config{Certificates: ts.TLS.Certificates})
+	done := make(chan error, 1)
+	go func() { done <- peer.Handshake() }()
+	if err := server.Handshake(); err != nil {
+		t.Fatal(err)
+	}
+	if err := <-done; err != nil {
+		t.Fatal(err)
+	}
+	return server
 }

@@ -640,6 +640,9 @@ are recorded in Git commits and PRs; see the [contribution policy](../CONTRIBUTI
 
 ### Fixed
 
+- A websocket connection over TLS whose peer does not read is closed at most two seconds after
+  `Close`, as over TCP. Before, it could stay open for six, because `crypto/tls` gives its
+  `close_notify` five seconds.
 - A `SessionOpen` hook that ends its goroutine, as `t.FailNow` does, closes the session. Before, the
   session stayed in the server for ever, and an upgrade request for it was never answered.
 - However many upgrades of a polling session fail after their probe, one goroutine with one `NOOP`

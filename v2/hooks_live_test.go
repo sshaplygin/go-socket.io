@@ -189,7 +189,7 @@ func TestHooksCoverEveryHookPoint(t *testing.T) {
 			t.Run(by, func(t *testing.T) {
 				calls.Store(0)
 				o := &observer{}
-				var h slog.Handler = slog.DiscardHandler
+				h := slog.DiscardHandler
 				if by == "hook" {
 					o.onCall = func(c hookCall) {
 						for _, id := range []string{of[SocketInfo](c).SocketID, of[EventInfo](c).Socket.SocketID, of[EmitInfo](c).Socket.SocketID} {

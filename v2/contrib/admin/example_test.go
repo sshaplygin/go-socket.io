@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"log/slog"
 	"net/http"
+	"testing"
 
 	"golang.org/x/crypto/bcrypt"
 
@@ -37,10 +38,10 @@ func newServer(ctx context.Context, hash []byte) (*socketio.Server, *admin.Admin
 	}
 	srv, err := socketio.NewServer(opts)
 	if err != nil {
-		return nil, nil, err
+		return nil, nil, errors.Join(err, instrumentation.Close())
 	}
 	if err := instrumentation.Start(ctx, srv); err != nil {
-		return nil, nil, errors.Join(err, srv.Close())
+		return nil, nil, errors.Join(err, srv.Close(), instrumentation.Close())
 	}
 	return srv, instrumentation, nil
 }
@@ -59,4 +60,24 @@ func Example() {
 		panic(err)
 	}
 	// Output: [{/admin 0}]
+}
+
+// TestNewServerAgain: what newServer has started ends with its error, the default ServerID included.
+func TestNewServerAgain(t *testing.T) {
+	hash, err := bcrypt.GenerateFromPassword([]byte("changeit"), bcrypt.MinCost)
+	if err != nil {
+		t.Fatal(err)
+	}
+	ended, cancel := context.WithCancel(context.Background())
+	cancel()
+	if _, _, err := newServer(ended, hash); !errors.Is(err, context.Canceled) {
+		t.Fatalf("with an ended context: %v", err)
+	}
+	srv, instrumentation, err := newServer(context.Background(), hash)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := errors.Join(srv.Close(), instrumentation.Close()); err != nil {
+		t.Error(err)
+	}
 }

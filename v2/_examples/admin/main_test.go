@@ -2,7 +2,9 @@ package main
 
 import (
 	"context"
+	"errors"
 	"io"
+	"log/slog"
 	"net"
 	"net/http"
 	"strings"
@@ -136,5 +138,22 @@ func TestServe(t *testing.T) {
 		case <-time.After(deadline):
 			t.Fatal("the server does not end")
 		}
+	}
+}
+
+// TestNewServerAgain: a failed call leaves nothing that a second one meets.
+func TestNewServerAgain(t *testing.T) {
+	log := slog.New(slog.DiscardHandler)
+	ended, cancel := context.WithCancel(context.Background())
+	cancel()
+	if _, _, err := newServer(ended, log, config{password: "changeit"}); !errors.Is(err, context.Canceled) {
+		t.Fatalf("with an ended context: %v", err)
+	}
+	srv, instrumentation, err := newServer(context.Background(), log, config{password: "changeit"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := errors.Join(srv.Close(), instrumentation.Close()); err != nil {
+		t.Error(err)
 	}
 }

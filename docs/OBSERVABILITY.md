@@ -250,14 +250,14 @@ has ended.
 | `Emit`, `MessageQueued`, `EmitStart`, `EmitEnd`, `BroadcastStart`, `BroadcastEnd` | the caller, or that on which an adapter delivers |
 | `WriteBufferFull` | the one whose packet did not fit |
 
-A log handler can still run on the reader: without `Options.Hooks`, middleware and `OnConnect` a
-CONNECT is answered there, with its records.
+A log handler can still run on the reader; the documentation of package `logger` names the cases.
 
 A slow hook holds what a slow callback in its place would: `ConnectStart` and `ConnectEnd` a slot of
 `Options.MaxConcurrentConnects`, `EventStart` and `EventEnd` the handler queue of the socket. When the
-hooks of more than 64 refused CONNECTs of a session run, or those of more than 64 ended sockets, the
-session ends with `handler queue full`. `Server.Shutdown` waits for the hooks as for handlers, until
-its `ctx` ends; `Server.Close` does not.
+hooks of more than 64 refused CONNECTs of a session run at the same time, or those of more than 64
+ended sockets, the session ends with `handler queue full`. Only a hook that has started and not
+returned counts, so hooks that return at once end no session, however much a client sends in one go.
+`Server.Shutdown` waits for the hooks as for handlers, until its `ctx` ends; `Server.Close` does not.
 
 **What a hook may do.** It can call the server and its sockets, for example `Socket.Rooms`,
 `Socket.Disconnect` or `Event.Emit`, which calls the hooks again. `Event.Emit` only queues, so it is

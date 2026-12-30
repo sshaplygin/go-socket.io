@@ -230,8 +230,8 @@ func (ses *session) overdue(w *waitingConnect) {
 	}
 }
 
-// refuse answers a CONNECT that gets no task, logs it and reports it to the hooks. They run on a
-// goroutine of their own, at most maxWaiting for a session, not on the reader.
+// refuse answers a CONNECT that gets no task, logs it and reports it to the hooks. Those of the
+// application run on a goroutine of their own, not on the reader.
 func (ses *session) refuse(nsp string, cause error) {
 	srv, info := ses.srv, SocketInfo{SID: ses.conn.ID(), Namespace: nsp}
 	ses.mu.Lock()
@@ -239,20 +239,12 @@ func (ses *session) refuse(nsp string, cause error) {
 		ses.mu.Unlock()
 		return
 	}
-	ses.refused++
-	crowded := ses.refused > maxWaiting
 	srv.userCode.enter() // before the answer, for a Shutdown that comes behind it
 	ses.mu.Unlock()
-	returned := func() {
-		ses.mu.Lock()
-		ses.refused--
-		ses.mu.Unlock()
-		srv.userCode.leave()
-	}
 
 	answer, _ := rejection(nsp, cause.Error(), nil)
 	if err := ses.out.push(answer); err != nil {
-		returned()
+		defer srv.userCode.leave()
 		if !errors.Is(err, ErrSocketClosed) { // else the session drains or has ended
 			if errors.Is(cause, ErrUnknownNamespace) {
 				info.Namespace = "" // the client has chosen it, and metrics have it
@@ -261,15 +253,36 @@ func (ses *session) refuse(nsp string, cause error) {
 		}
 		return
 	}
-	go func() {
-		defer returned()
-		start, ctx := time.Now(), ses.ctx
-		defer func() { srv.hooks.ConnectEnd(ctx, info, cause, time.Since(start)) }()
-		ctx = srv.hooks.ConnectStart(ctx, info)
-	}()
+	if srv.opts.Hooks != nil {
+		go ses.reportRefused(info, cause)
+	} else {
+		defer ses.reportRefused(info, cause) // also when the log handler ends the goroutine
+	}
 	srv.log.WarnContext(ses.ctx, "socketio: unhandled error", "sid", info.SID, "nsp", clip(nsp, loggedName), "err", cause)
+}
+
+// reportRefused calls the hooks of a CONNECT that was refused for cause, and ends the session when
+// more than maxWaiting such calls of the application run: a client could start any number of them.
+func (ses *session) reportRefused(info SocketInfo, cause error) {
+	hooks := ses.srv.hooks
+	defer ses.srv.userCode.leave()
+	ses.mu.Lock()
+	ses.refused++
+	crowded := ses.refused > maxWaiting
+	ses.mu.Unlock()
+	defer func() {
+		ses.mu.Lock()
+		ses.refused--
+		ses.mu.Unlock()
+	}()
+	// Deferred, because a log handler can end the goroutine in the record of fail.
+	defer func() {
+		start, ctx := time.Now(), ses.ctx
+		defer func() { hooks.ConnectEnd(ctx, info, cause, time.Since(start)) }()
+		ctx = hooks.ConnectStart(ctx, info)
+	}()
 	if crowded {
-		ses.fail(reasonHandlerQueueFull, nsp, errRefusedConnects)
+		ses.fail(reasonHandlerQueueFull, info.Namespace, errRefusedConnects)
 	}
 }
 

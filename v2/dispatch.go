@@ -84,23 +84,30 @@ func (s *Socket) workers() *userCode {
 
 // startWorker lets the worker run, now that ConnectEnd has returned: no event and no Disconnect
 // is reported before it. What has arrived meanwhile starts the worker here, also the end of the
-// socket, which release then has not counted.
+// socket.
 func (s *Socket) startWorker() {
-	crowded := false
 	s.mu.Lock()
+	defer s.mu.Unlock()
 	s.reported = true
 	switch {
 	case !s.acked:
 	case s.ended:
 		s.wake(s.watched())
-		crowded = s.ses.outlives(s)
 	case len(s.queue) > 0:
 		s.wake(true)
 	}
-	s.mu.Unlock()
-	if crowded {
-		s.ses.fail(reasonHandlerQueueFull, s.nsp.name, errEndedSockets)
+}
+
+// started notes that the goroutine of the worker runs. When s has ended before, it counts s in
+// session.outlived, which release then has not done, and reports whether that is one too many.
+func (s *Socket) started() (crowded bool) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.running {
+		return false // after runtime.Goexit
 	}
+	s.running = true
+	return s.ended && s.ses.outlives(s)
 }
 
 // watched reports whether the application is told of the end of s.
@@ -147,7 +154,7 @@ func (s *Socket) next() (task, inbound) {
 			return todo, inbound{}
 		}
 	}
-	s.working = false
+	s.working, s.running = false, false
 	s.queue = nil
 	outlived, workers := s.outlived, s.workers()
 	s.mu.Unlock()
@@ -180,6 +187,9 @@ func (s *Socket) work(current *call) {
 		}
 		go s.work(current) // after runtime.Goexit
 	}()
+	if s.started() {
+		s.ses.fail(reasonHandlerQueueFull, s.nsp.name, errEndedSockets)
+	}
 	if current != nil {
 		s.conclude(current)
 		current = nil

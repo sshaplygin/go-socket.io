@@ -95,8 +95,11 @@ type session struct {
 	tasks     map[*Socket]struct{} // at most Options.MaxConcurrentConnects
 	authBytes int                  // of waiting and of the pending sockets, at most Options.HandlerQueueBytes
 
-	outlived int // sockets that have ended and whose worker, which runs code of the application, has not
-	refused  int // CONNECT_ERRORs without a task whose hooks run
+	// Goroutines that run code of the application and that nothing else bounds. One counts from its
+	// start on, not from the go statement: what a client sends at once can come to more of them than
+	// the bound before the first one runs, and most return at once.
+	outlived int // sockets that have ended and whose worker has not, at most maxOutlived
+	refused  int // CONNECT_ERRORs without a task whose hooks run, at most maxWaiting
 }
 
 // maxOutlived bounds session.outlived while the session is open. Without it a client could
@@ -264,8 +267,9 @@ func (ses *session) overflow(s SocketInfo) {
 // The end of the session comes before the farewell: a pending CONNECT then gets no answer, and
 // a connected socket a DISCONNECT only when Socket.Close ends the session.
 //
-// It counts s in outlived when its worker runs, and reports whether that is one too many
-// (counts), for which the caller ends the session.
+// It counts s in outlived when its worker has started, and reports whether that is one too many
+// (counts), for which the caller ends the session. A worker that starts later counts s itself
+// (Socket.started).
 func (ses *session) release(s *Socket, farewell *group) (crowded bool) {
 	ses.mu.Lock()
 	defer ses.mu.Unlock()
@@ -288,7 +292,7 @@ func (ses *session) release(s *Socket, farewell *group) (crowded bool) {
 // application, and reports whether that is one too many for an open session. The bound does not
 // cut a drain short. The locks of s and ses are held.
 func (ses *session) counts(s *Socket) (crowded bool) {
-	if !s.working || s.logsOnly {
+	if !s.running || s.logsOnly {
 		return false
 	}
 	s.outlived = true
@@ -296,7 +300,7 @@ func (ses *session) counts(s *Socket) (crowded bool) {
 	return ses.state == sessionOpen && ses.outlived > maxOutlived
 }
 
-// outlives is counts for a socket that release has found without a worker. The lock of s is held.
+// outlives is counts for a socket whose worker starts after its end. The lock of s is held.
 func (ses *session) outlives(s *Socket) (crowded bool) {
 	ses.mu.Lock()
 	defer ses.mu.Unlock()

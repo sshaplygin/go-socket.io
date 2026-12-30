@@ -64,6 +64,16 @@ updates:
     groups:
       go-minor-patch:
         update-types: ["minor", "patch"]
+  - package-ecosystem: gomod
+    # The example of v2 with the Admin UI, a module of its own that requires Go 1.26. Its
+    # requirements of v2 and /v2/contrib/admin are replaced by the tree. The images of its
+    # docker-compose.yml are pinned by hand.
+    directory: "/v2/_examples/admin"
+    schedule:
+      interval: weekly
+    groups:
+      go-minor-patch:
+        update-types: ["minor", "patch"]
   # The other standalone v2 modules have no entry. The rest of /v2/_examples/* is written against
   # the v1 API and does not build until stage 2.5D of docs/ROADMAP.md migrates it, and the go
   # command rejects its go.mod files. Add an entry for /v2/_examples/* with that stage, and for

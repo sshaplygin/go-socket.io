@@ -479,3 +479,28 @@ func TestClosedSessionReadsNoMore(t *testing.T) {
 	receive(t, read, "end of the reader")
 	require.Equal(t, int32(last), calls.Load())
 }
+
+// TestProbeBehindReaderHook: while PacketRead holds the reader, the goroutine of an upgrade reads
+// the probe and answers it: it waits for no call of the hook.
+func TestProbeBehindReaderHook(t *testing.T) {
+	entered, release := make(chan struct{}), make(chan struct{})
+	var once sync.Once
+	f := newGuardFixture(t, &engineio.Options{Hooks: &engineio.Hooks{
+		PacketRead: func(_ context.Context, _ engineio.SessionInfo, p engineio.PacketInfo) {
+			if p.Type == packet.NOOP {
+				once.Do(func() {
+					close(entered)
+					<-release
+				})
+			}
+		},
+	}})
+	conn := f.openPolling(t)
+	go readMessages(conn, nil)
+	go request(t, http.MethodPost, f.url+"/?EIO=4&transport=polling&sid="+conn.ID(), "6", nil)
+	<-entered
+	defer close(release)
+	ws, err := f.dial(t, conn.ID(), nil)
+	require.NoError(t, err)
+	sendProbe(t, ws)
+}

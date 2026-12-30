@@ -24,6 +24,7 @@ import (
 	"github.com/sshaplygin/go-socket.io/v2/engineio/transport"
 	"github.com/sshaplygin/go-socket.io/v2/engineio/transport/polling"
 	"github.com/sshaplygin/go-socket.io/v2/engineio/transport/websocket"
+	"github.com/sshaplygin/go-socket.io/v2/logger"
 )
 
 // TestUncomparableContexts: contexts of a type that cannot be compared open a session, and their
@@ -297,4 +298,74 @@ func TestInitorPanicWhileOpenIsReported(t *testing.T) {
 	require.EqualError(t, end.err, "panic in application code")
 	require.Empty(t, log.find("SessionOpen", "RequestRejected"))
 	require.Zero(t, srv.Count())
+}
+
+// failSecond is a loopConn that takes one write, the answer to the handshake, and fails the others.
+type failSecond struct {
+	*loopConn
+	wrote *atomic.Bool
+}
+
+func (c failSecond) Write(p []byte) (int, error) {
+	if c.wrote.Swap(true) {
+		return 0, errDenied
+	}
+	return c.loopConn.Write(p)
+}
+
+// TestOpenWriteFailedOnWebsocket: an OPEN whose write fails on websocket, where no later packet
+// can bring its report, has its PacketWrite, and the handshake ends with init.
+func TestOpenWriteFailedOnWebsocket(t *testing.T) {
+	var log hookLog
+	srv := engineio.NewServer(&engineio.Options{Hooks: log.hooks(), Logger: slog.New(slog.DiscardHandler)})
+	defer func() { _ = srv.Close() }()
+	r := httptest.NewRequest(http.MethodGet, "/?EIO=4&transport=websocket", nil)
+	setHandshakeHeaders(r)
+	srv.ServeHTTP(hijackable{httptest.NewRecorder(), failSecond{&loopConn{frame: []byte{0}}, new(atomic.Bool)}}, r)
+	end := log.wait(t, "HandshakeEnd", 1)[0]
+	require.Equal(t, engineio.HandshakeResultInit, end.result)
+	require.ErrorIs(t, end.err, errDenied)
+	written := packets(log.find("PacketWrite"))
+	require.Len(t, written, 1)
+	require.True(t, strings.HasPrefix(written[0], "open text "), written[0])
+}
+
+// TestClosePacketRead: a CLOSE of the client has its PacketRead, the last one of the session.
+func TestClosePacketRead(t *testing.T) {
+	var log hookLog
+	f := newGuardFixture(t, &engineio.Options{Hooks: log.hooks(), PingInterval: time.Hour})
+	conn := f.openPolling(t)
+	read := make(chan struct{})
+	go readMessages(conn, read)
+	go request(t, http.MethodPost, f.url+"/?EIO=4&transport=polling&sid="+conn.ID(), "6\x1e1\x1e6", nil)
+	receive(t, read, "end of the reader")
+	require.Equal(t, []string{"noop text 0 polling", "close text 0 polling"}, packets(log.find("PacketRead")))
+}
+
+// TestPreviewsDecidedAtOpen: whether the redactor gets the packets of a session is decided when the
+// session opens. One that opened with a consumer keeps its redactor when the consumer goes, so
+// that the redactor sees every packet in order; one that opened without gets none later.
+func TestPreviewsDecidedAtOpen(t *testing.T) {
+	for _, atOpen := range []slog.Level{logger.LevelTrace, slog.LevelInfo} {
+		level := new(slog.LevelVar)
+		level.Set(atOpen)
+		var redacted atomic.Int32
+		f := newGuardFixture(t, &engineio.Options{
+			Logger:              slog.New(slog.NewTextHandler(io.Discard, &slog.HandlerOptions{Level: level})),
+			PayloadPreviewBytes: 16,
+			PayloadRedactor:     func(engineio.PacketPayload) []byte { redacted.Add(1); return nil },
+		})
+		_, err := f.dial(t, "", nil)
+		require.NoError(t, err)
+		conn := f.accept(t)
+		level.Set(slog.LevelInfo + logger.LevelTrace - atOpen) // the other one
+		before := redacted.Load()
+		require.NoError(t, writeText(conn, "one"))
+		require.NoError(t, writeText(conn, "two"))
+		if atOpen == logger.LevelTrace {
+			require.Equal(t, before+2, redacted.Load())
+		} else {
+			require.Zero(t, redacted.Load())
+		}
+	}
 }

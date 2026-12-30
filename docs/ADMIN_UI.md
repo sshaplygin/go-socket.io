@@ -209,7 +209,10 @@ count a restarted server twice until the page is reloaded.
 | the default `serverId` is the host name, in a cluster worker with `#` and the process ID | the host name | see [Server ID](#server-id) |
 | arguments of any size are sent | above `MaxPayloadBytes` they are omitted | bounded memory |
 | `all_sockets` holds every socket | at most `MaxSockets`, and what fits one message | see [Large servers](#large-servers) |
-| a socket record of any size is sent | above half of `MaxEventBytes` with empty `headers`, `query`, `url` and `data` | one record cannot displace the others |
+| a socket record of any size is sent | above half of `MaxEventBytes` with empty `headers`, `query`, `url` and `data` | one record does not fill the message, see [Large servers](#large-servers) |
+| a command whose arguments are missing or of a wrong type runs: `_disconnect` without `close` disconnects | ignored | see *Arguments* above |
+| the store in memory never forgets a session | it ends after `SessionTTL`, and with more than 10 000 the first to expire is dropped | see [Sessions](#sessions) |
+| any number of admin clients | in development mode `MaxDevelopmentClients`, then `too many admin clients` | see [Check](#check) |
 | `data` of the admin's own socket is its `socket.data` | the object with the member `adminView` | the state of the view, see [Large servers](#large-servers) |
 
 ### Comparison with the fixtures
@@ -310,7 +313,8 @@ a command.
   the UI opens its login dialog on a reconnection. To keep it so, the context of the store
   and of `Authenticate` ends one second before `ConnectTimeout` (10 s by default), or after
   half of it when it is below two seconds. A result that comes after the end of the context
-  is a failure, whatever it is.
+  is a failure, whatever it is. An `AuthFunc` or a `SessionStore` that ends its goroutine with
+  `runtime.Goexit` breaks its contract, and the client gets another text.
 - The check runs in the CONNECT task of the client; the module starts no goroutine for it.
   The task keeps its slot until the check has really returned, after its deadline too, and a
   session has `MaxConcurrentConnects` slots, four by default (ROADMAP 2.3, *CONNECT tasks*).
@@ -360,10 +364,15 @@ own `AuthFunc`.
   a session ID sends no `session`.
 - After a page load the UI holds only the session ID. A page that logged in through the form
   repeats its credentials on a reconnection, which creates another session.
+- The module saves the session before the client is admitted. A login that is then refused with
+  `too many admin clients` or by a middleware of the application leaves a session in the store, whose
+  ID nobody receives, until its TTL has passed.
 - Credentials and session IDs are never logged, never stored in `SetData` and never sent to
   another admin client. Packets of the admin namespace have an empty preview
   (`PacketInfo.Preview`), also when `PayloadPreviewBytes` is set: `Instrument` adds the
-  namespace to `Options.PreviewExclude`, see [Hooks](#hooks-reused-from-stage-24).
+  namespace to `Options.PreviewExclude`, see [Hooks](#hooks-reused-from-stage-24). The errors of
+  `Authenticate` and of the store are logged as they are, so their text must have neither: a client of a
+  database that quotes its key in an error needs a wrapper that leaves the ID out.
 
 A session ID is a bearer token without an identity: the store does not know whose it is, and
 the records of commands name the socket, not a user. Changing the password ends neither a
@@ -494,6 +503,11 @@ about 1000 sockets of browsers. The view of an admin client has at most `MaxSock
   carries, is sent with empty `headers`, `query`, `url` and `data`; one that is still above it is
   left out, except the own socket. That keeps its `adminView`, and is then listed with the room of
   its ID only and an empty `address`, which a header can make as large.
+- A record up to that size counts whole, so a few clients with large records can fill the message and
+  leave out the others: two whose request headers have nearly 512 KiB each are enough with the default
+  `MaxEventBytes`. `net/http` admits headers of 1 MiB by default. A server whose clients are not trusted
+  sets `http.Server.MaxHeaderBytes` to what they need, and does not put large values of a client into
+  `SetData`, or drops them in `RedactData`.
 - Live updates and events are sent for the sockets of the view only. A socket that connects
   joins the view while it has fewer than `MaxSockets`, otherwise the view becomes truncated.
   A socket that was left out does not appear before the next synchronization, which follows
@@ -509,7 +523,8 @@ The state is shown in the `data` of the admin's own socket, on the page of that 
 
 - `state` is `complete` when every connected socket is in the view, `truncated` when some
   were left out, and `stale` from an overflow to the next `all_sockets`. `shown` is the
-  number of sockets in the view, `connected` the number of connected sockets of the server
+  number of sockets in the view, and in a stale view, which has none, that of the sockets the UI still
+  lists; `connected` the number of connected sockets of the server
   and `dropped` the number of records dropped since the connection.
 - The member is always sent, `complete` included: the UI displays a later change only of a
   member that the socket already had when it was listed.
@@ -517,7 +532,8 @@ The state is shown in the `data` of the admin's own socket, on the page of that 
   it at once when `state` changes, and before the next `server_stats` when only a number
   changed.
 - Each admin sees only its own. In the view of another admin the `data` of this socket is
-  `{}`.
+  `{}`. What the application stores with `SetData` on a socket of the admin namespace is shown to no
+  admin and gives no `socket_updated`.
 - An `all_sockets` does not reach a page of one socket that is open in the UI. After a
   synchronization such a page of the own socket still reads `stale`, and that of a socket
   that is gone still shows it as connected, until the page is opened again. The lists are
@@ -1031,7 +1047,8 @@ type AuthFunc func(ctx context.Context, username, password string) (bool, error)
 func BasicAuth(username string, bcryptHash []byte) (AuthFunc, error)
 
 // SessionStore keeps login sessions. Implementations are safe for concurrent use and honour
-// ctx. A session is unknown once ttl has passed since SaveSession.
+// ctx. A session is unknown once ttl has passed since SaveSession. The text of an error is logged
+// and must not have the session ID.
 type SessionStore interface {
 	SaveSession(ctx context.Context, id string, ttl time.Duration) error
 	SessionExists(ctx context.Context, id string) (bool, error)

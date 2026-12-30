@@ -38,17 +38,23 @@ value that is not a recorded event, such as the result of an acknowledgement.
 Recorded events of the client are `connect`, `disconnect <reason>`, `event <arguments>` and
 `connect_error <message> <data>`, without the data if there is none and with ` (active)` if the
 client tries again by itself. Those of the server are `middleware <auth>`, `connect` (the start
-of `OnConnect`) and `disconnect <reason>`.
+of `OnConnect`), `replaced` (the end of a callback whose CONNECT a later one has replaced) and
+`disconnect <reason>`.
 
 ## Order of the events of the server
 
 The server has one socket for each CONNECT, and a case lists the events of each socket. The
 order inside a socket is exact. The order of the list has no meaning: the server calls the
-callbacks of two sockets from different goroutines, and no text of `docs/ROADMAP.md` 2.3 orders
-them, with one exception. A CONNECT that replaces a pending one waits for the callbacks of the
-pending one. A case about this sets `replaced`, and then the events of the two sockets must not
-mix. If a case needs another order between two sockets, its script waits for the event that
-makes it.
+callbacks of two sockets from different goroutines. `docs/ROADMAP.md` 2.3 orders them in two
+places only:
+
+- A CONNECT that replaces a pending one waits for the callbacks of the pending one. A case about
+  this sets `replaced`, and then the events of the two sockets must not mix. It shows a server
+  that does not wait for the middleware or `OnConnect`; `OnDisconnect` of the replaced socket is
+  left to `TestConnectTask` of the root package.
+- A CONNECT above `MaxConcurrentConnects` waits for a slot. No case asserts this.
+
+If a case needs another order between two sockets, its script waits for the event that makes it.
 
 ## End of a case
 

@@ -412,9 +412,10 @@ Differences from the Node server:
   `transport error` over polling when no poll was waiting, and reconnects (*Close during an
   upgrade* apart). Node has no limit.
 - A client over polling that has sent a CONNECT and has not read its answer when the server
-  closes the session gets `connect_error` `xhr poll error` before `disconnect`: its next poll
-  fails, and its socket is not connected yet. Node sends what it has queued first, so its
-  client usually reads the CONNECT ack instead.
+  closes the session, and has no poll waiting, gets `connect_error` `xhr poll error` before
+  `disconnect`: its next poll fails, and its socket is not connected yet. A poll that waits
+  carries the close, and there is no `connect_error`. Node sends what it has queued first, so
+  its client usually reads the CONNECT ack instead.
 - *Close during an upgrade.* `socket.io-client` can miss that the server closes the session
   while the client moves from polling to websocket. The client has begun to pause polling, its
   last poll is already answered, and it reads the close of the websocket first: it gives up the

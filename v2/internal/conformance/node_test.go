@@ -55,9 +55,9 @@ var transports = []struct{ name, list string }{
 // A namespace that is not listed has no events. The client has one socket for a namespace, and
 // its events are a regular expression, in which LOST is the reason of a client that lost its
 // transport: over polling it depends on whether a poll was waiting (docs/V2_PROTOCOL.md). The
-// server has a socket for each CONNECT. Their events are in the order of each socket; nothing
-// orders the callbacks of two sockets, except what replaced is about, so the order of the list
-// has no meaning.
+// server has a socket for each CONNECT. Their events are in the order of each socket. The order
+// of the list has no meaning: the callbacks of two sockets are ordered only by what replaced is
+// about and by the slots of MaxConcurrentConnects, which no case asserts.
 type nodeCase struct {
 	name    string
 	options socketio.Options

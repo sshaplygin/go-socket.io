@@ -201,6 +201,19 @@ func TestNodeClientConnect(t *testing.T) {
 			server: map[string][]string{"/": {gone}, "/b": {"connect; disconnect client namespace disconnect"}},
 		},
 		{
+			// The client closes the session behind the DISCONNECT.
+			name:      "disconnect of the only namespace",
+			setup:     func(s *goServer) { s.onConnect("/", nil) },
+			reference: `track("/")`,
+			script: `
+				await upgraded();
+				const root = socket("/");
+				await connected(root);
+				root.disconnect();`,
+			client: map[string]string{"/": "connect; disconnect io client disconnect"},
+			server: map[string][]string{"/": {"connect; disconnect client namespace disconnect"}},
+		},
+		{
 			// The middleware of the first CONNECT still runs when the second one arrives, which
 			// replaces it.
 			name:     "two CONNECTs with a middleware",

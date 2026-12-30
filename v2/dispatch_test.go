@@ -1202,6 +1202,38 @@ func TestHandlerContext(t *testing.T) {
 
 // TestHandlerExit: code of the application that ends its goroutine with runtime.Goexit, as
 // testing.T.FailNow does, has failed. The worker of the socket goes on.
+// TestDiscardedEventMemory: an ended socket whose handler runs on keeps nothing of the events that
+// waited but what the hooks get, whatever the client has made large.
+func TestDiscardedEventMemory(t *testing.T) {
+	const ended, waiting, size = 4, 7, 128 << 10
+	large := strings.Repeat("x", size-64)
+	for name, text := range map[string]string{
+		"name": `2["` + large + `"]`, "escaped name": `2["\u0061` + large + `"]`, "argument": `2["a","` + large + `"]`,
+	} {
+		t.Run(name, func(t *testing.T) {
+			f := start(t, Options{})
+			h := f.blocker(f.namespace("/"))
+			p := f.dial(nil)
+			before := heapInUse()
+			for range ended {
+				s := f.connect(p, "/")
+				p.send(`2["runs"]`)
+				h.next()
+				for range waiting {
+					p.send(text)
+				}
+				f.waitingEvents(s, waiting)
+				p.send("1")
+				receive(t, s.Context().Done())
+			}
+			// 3.5 MiB have waited.
+			require.Eventually(t, func() bool { return heapInUse()-before < ended*waiting*size/2 }, waitFor, 10*time.Millisecond)
+			h.open()
+			f.idle()
+		})
+	}
+}
+
 func TestHandlerExit(t *testing.T) {
 	f := start(t, Options{})
 	n := f.namespace("/")

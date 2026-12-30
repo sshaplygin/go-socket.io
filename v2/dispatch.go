@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -23,9 +24,9 @@ type inbound struct {
 }
 
 // discard keeps of e what its hooks get: many ended sockets, whose handlers run on, can wait for
-// their worker.
+// their worker. The name is a copy, because a part of a string holds the whole one in memory.
 func (e *inbound) discard() {
-	*e = inbound{packet: parser.Packet{ID: e.packet.ID}, arrived: e.arrived, name: clip(eventName(e.packet.Data), loggedName)}
+	*e = inbound{packet: parser.Packet{ID: e.packet.ID}, arrived: e.arrived, name: strings.Clone(clip(eventName(e.packet.Data), loggedName))}
 }
 
 // receive takes an EVENT or ACK for the socket. It runs on the reader and waits for nothing:

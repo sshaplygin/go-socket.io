@@ -115,6 +115,7 @@ from the declaration, and `make graph` checks the package graph.
 | `adapter.go` | `LocalSockets` | `Deliver(ctx, SocketID, parser.Packet) error`; `Snapshot(SocketID) (RemoteSocket, bool)` |
 | `adapter.go` | `AdapterFactory` | `func(ctx, nsp *Namespace) (Adapter, error)` |
 | `adapter.go` | `BroadcastOptions` | `{Rooms, Except []Room; Flags BroadcastFlags}` |
+| `memory.go` | `MemoryAdapter` | `MemoryAdapter(ctx, *Namespace) (Adapter, error)`; the `AdapterFactory` of a nil `Options.Adapter` (added by 5L-B, stage B3) |
 | `adapter.go` | `RedactHandshake` | `RedactHandshake(json.RawMessage) (json.RawMessage, error)`; drops `auth` and the three headers (names compared without case), keeps every other member byte for byte; nil yields nil, a value that is not an object an error |
 | `adapter.go` | `BroadcastFlags` | `{Local bool}`; other flags are later additive fields, so literals use field names |
 | `adapter.go` | `RemoteSocket` | `{ID SocketID; Rooms []Room; Handshake, Data json.RawMessage}`; `Handshake` omits `auth` and three headers only (see *Frozen at G2*), `Data` is nil or valid JSON |
@@ -251,6 +252,22 @@ its behaviour.
 | `contrib/otel/otel.go` | `WithoutTraces`, `WithoutMetrics`, `WithEventAllowList` | `()`, `()`, `(...string)` |
 | `contrib/otel/slog.go` | `NewSlogHandler` | `NewSlogHandler(slog.Handler) slog.Handler` |
 
+### Module `contrib/admin`
+
+Added by roadmap stage 5L-B, after G2; it is not part of the freeze. The module
+`github.com/sshaplygin/go-socket.io/v2/contrib/admin/v2` has its own `go.mod`, so that the v2
+module does not depend on `golang.org/x/crypto`. [ADMIN_UI.md](ADMIN_UI.md#module-contribadmin)
+owns its contract, also of the declarations that B4 adds.
+
+| File | Declaration | Signature |
+| --- | --- | --- |
+| `contrib/admin/admin.go` | `Instrument` | `Instrument(socketio.Options, Options) (socketio.Options, *Admin, error)` |
+| `contrib/admin/admin.go` | `Admin.Start`, `Admin.Close` | `(*Admin) Start(ctx, *socketio.Server) error`; `(*Admin) Close() error` |
+| `contrib/admin/options.go` | `Options`, `Mode` with `ModeProduction` and `ModeDevelopment` | `Namespace`, `ServerID`, `Authenticate`, `DisableAuth`, `Sessions`, `SessionTTL`, `Mode`, `AllowCommands`, `CommandTimeout`, `MaxDevelopmentClients`, `MaxSockets`, `QueueRecords`, `QueueBytes`, `MaxPayloadBytes` |
+| `contrib/admin/auth.go` | `AuthFunc`, `BasicAuth` | `func(ctx, username, password string) (bool, error)`; `BasicAuth(string, []byte) (AuthFunc, error)` |
+| `contrib/admin/sessions.go` | `SessionStore` | `SaveSession(ctx, string, time.Duration) error`; `SessionExists(ctx, string) (bool, error)` |
+| `contrib/admin/sessions.go` | `MemorySessionStore`, `NewMemorySessionStore`, `MemorySessionStore.Clear` | implements `SessionStore`; `NewMemorySessionStore() *MemorySessionStore`; `Clear()` |
+
 ## Frozen contract
 
 Recorded by the G2 review of the 2A owner. The decision on each item and its reason are in
@@ -302,7 +319,7 @@ defined by the stage named; all are additions to the frozen declarations.
 | Behaviour of the root `ChainHooks` and `LoggingHooks`, and every hook fire point of the root | 2.4S |
 | The in-memory adapter and the runtime behind every declaration | 2.2, 2.1 to 2.4 |
 | `client/`, with the v1 names of ROADMAP 2.3 *v1 continuity*: `New`, the v1 `With*` options except `WithPerMessageDeflate`, with `WithAuth` and the reconnection options, `Client.Connect`, `Client.Close`, `Client.OnConnect`, `Client.OnDisconnect`, `Client.OnError` and the reconnect callbacks; `*Client` implements `ClientRegistration` | 2.3C |
-| The root additions of the Admin UI: `Server.Observe`, `Server.Snapshot`, `Server.Namespaces`, `Socket.Snapshot`, `Socket.Flush`, `BroadcastOperator.SendPacket`, `Namespace.Commands`, `SocketCommander`, `LocalCommander` and their types, and `MemoryAdapter`; `docs/ADMIN_UI.md`, written by 5L-A, owns their contract | 5L-B (B1, B2; `MemoryAdapter` B3) |
+| The root additions of the Admin UI: `Server.Observe`, `Server.Snapshot`, `Server.Namespaces`, `Socket.Snapshot`, `Socket.Flush`, `BroadcastOperator.SendPacket`, `Namespace.Commands`, `SocketCommander`, `LocalCommander` and their types; `docs/ADMIN_UI.md`, written by 5L-A, owns their contract | 5L-B (B1, B2) |
 | The legacy fields of `engineio.Options` outside the two above, including `WriteBufferSize` | 2.1 |
 | `parser.Format` with `FormatJSON` (the zero value) and `FormatMessagePack`, `parser.EncodeMessagePack` and `parser.DecodeMessagePack`; the field `Options.Parser` and the client option `WithParser` ([ROADMAP 2.3M](ROADMAP.md#23m-opt-in-messagepack-parser)) | 2.3M, after M3A |
 

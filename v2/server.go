@@ -230,8 +230,9 @@ func (s *Server) lookup(name string) (n *Namespace, open bool) {
 // A namespace that a rule of NamespaceFunc has created, or is creating, is returned too, and becomes
 // permanent in the step that finds it: it is no longer removed when it is idle, and does not count
 // towards DynamicNamespace.Max. That holds also when ctx ends while the call waits for the creation, but
-// a ctx that had ended before makes nothing permanent that the call does not return. With another name the call creates an ordinary namespace, also when a
-// rule matches the name. So what the call returns lives until the shutdown, whatever a client did first.
+// a call with a ctx that had ended before makes nothing permanent that it does not return. With another
+// name the call creates an ordinary namespace, also when a rule matches the name. So what the call
+// returns lives until the shutdown, whatever a client did first.
 //
 // Once Shutdown or Close has begun, a call returns an error that matches
 // ErrNamespaceClosed, also for a registered namespace, and ctx.Err() too when ctx has

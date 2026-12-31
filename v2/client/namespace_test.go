@@ -151,11 +151,13 @@ func TestSockets(t *testing.T) {
 	t.Run("budgets", socketBudgets)
 	t.Run("callbacks", socketCallbacks)
 	t.Run("churn", socketChurn)
+	t.Run("loss in Connect", lossInConnect)
 	overTransports(t, func(t *testing.T, tr transport.Transport) {
 		for name, test := range map[string]func(*testing.T, transport.Transport){
 			"server": socketServer, "server that blocks": blockedServer, "restart": socketRestart,
 			"one ends": oneEnds, "last one": lastEnds, "given up": givenUp, "given up and lost": givenUpAndLost,
-			"timeout": socketTimeout, "reconnection": socketReconnection, "all end": allEnd,
+			"DISCONNECT for an answer": disconnectAnswers,
+			"timeout":                  socketTimeout, "reconnection": socketReconnection, "all end": allEnd,
 		} {
 			t.Run(name, func(t *testing.T) { test(t, tr) })
 		}
@@ -321,7 +323,7 @@ func lastEnds(t *testing.T, tr transport.Transport) {
 				require.Equal(t, "0/c,", p.next())
 				require.NoError(t, sockets[1].Disconnect())
 				require.Equal(t, "1/b,", p.next())
-				p.send(`4/c,{"message":"no"}`)
+				p.ends(`4/c,{"message":"no"}`)
 				require.EqualError(t, receive(t, result), "no")
 			} else {
 				require.NoError(t, sockets[1].Disconnect())
@@ -331,7 +333,7 @@ func lastEnds(t *testing.T, tr transport.Transport) {
 					require.NoError(t, c.Disconnect())
 					require.Equal(t, "1/c,", p.next())
 				} else {
-					p.send("1/c,")
+					p.ends("1/c,")
 				}
 			}
 			require.Equal(t, "closed", p.next())
@@ -350,6 +352,29 @@ func lastEnds(t *testing.T, tr transport.Transport) {
 			require.NoError(t, receive(t, result))
 			p.works(c)
 			require.False(t, f.cl.Connected())
+		})
+	}
+}
+
+// A DISCONNECT in place of the ack answers the CONNECT, also one that the socket has given up, so the
+// next CONNECT does not wait. The session goes on for the other namespace.
+func disconnectAnswers(t *testing.T, tr transport.Transport) {
+	for _, gaveUp := range []bool{false, true} {
+		t.Run(fmt.Sprint("given up ", gaveUp), func(t *testing.T) {
+			f := start(t, tr, engineio.Options{})
+			a, b := f.cl.Socket("/"), f.cl.Socket("/b")
+			p := f.connect("a")
+			result := connects(bg, b)
+			require.Equal(t, "0/b,", p.next())
+			if gaveUp {
+				require.NoError(t, b.Disconnect())
+			}
+			p.send("1/b,")
+			require.ErrorIs(t, receive(t, result), socketio.ErrSocketClosed)
+			p.works(a)
+			p.open(b, "b")
+			p.works(a, b)
+			require.Empty(t, f.peers)
 		})
 	}
 }
@@ -653,6 +678,39 @@ func socketReconnection(t *testing.T, tr transport.Transport) {
 	require.Empty(t, f.peers)
 }
 
+// A first Connect whose session is lost after another namespace was acknowledged waits for the
+// reconnection: WithTimeout does not bound it any more, and the end of its ctx leaves its socket wanted.
+func lossInConnect(t *testing.T) {
+	f := start(t, nil, engineio.Options{}, at(time.Millisecond))
+	resume := make(chan struct{})
+	f.cl.OnReconnectAttempt(func(int) { <-resume })
+	p := f.connect("a")
+	b, c := f.cl.Socket("/b"), f.cl.Socket("/c")
+	ctx, cancel := context.WithCancel(bg)
+	left := connects(ctx, b)
+	require.Equal(t, "0/b,", p.next())
+	waiting := connects(bg, c)
+	require.Equal(t, "0/c,", p.next())
+	f.drop(p)
+	f.cl.mu.Lock()
+	a := c.attempt
+	f.cl.mu.Unlock()
+	require.False(t, c.expire(a), "as at the end of WithTimeout")
+	cancel()
+	require.ErrorIs(t, receive(t, left), context.Canceled)
+	require.NoError(t, b.SendPacket(bg, event(`["held"]`)), "still wanted")
+	resume <- struct{}{}
+	p = f.reconnected("a2")
+	for range 2 {
+		s := map[string]*Socket{"0/b,": b, "0/c,": c}[p.next()]
+		require.NotNil(t, s)
+		p.ack(s, "2")
+	}
+	require.NoError(t, receive(t, waiting))
+	require.Equal(t, `2/b,["held"]`, p.next())
+	p.works(f.cl.Socket("/"), b, c)
+}
+
 // What ends every socket.
 func allEnd(t *testing.T, tr transport.Transport) {
 	t.Run("Close", func(t *testing.T) {
@@ -672,6 +730,45 @@ func allEnd(t *testing.T, tr transport.Transport) {
 			rest(t, s, called[i])
 		}
 		f.idle()
+	})
+	t.Run("Close without a Connect", func(t *testing.T) {
+		f := start(t, tr, engineio.Options{}, WithWriteBufferSize(4))
+		fresh := f.cl.Socket("/fresh")
+		hold := func() chan error {
+			t.Helper()
+			request := make(chan error, 1)
+			go func() {
+				_, err := fresh.RequestAck(bg, event(`["wait"]`))
+				request <- err
+			}()
+			require.NoError(t, fresh.SendPacket(bg, event(`["held"]`)))
+			f.queued(2)
+			return request
+		}
+		request := hold()
+		require.NoError(t, f.cl.Close(), "without effect on a new client")
+		f.queued(2)
+		p := f.connect("a")
+		require.NoError(t, f.cl.Close())
+		require.ErrorIs(t, receive(t, request), socketio.ErrSocketClosed)
+		require.Equal(t, "1", p.next())
+		require.Equal(t, "closed", p.next())
+		closed(t, fresh)
+		f.queued(0)
+
+		// Also when the client has ended before.
+		fresh = f.cl.Socket("/fresh2")
+		request = hold()
+		require.NoError(t, f.cl.Close())
+		require.ErrorIs(t, receive(t, request), socketio.ErrSocketClosed)
+		f.queued(0)
+
+		result := connects(bg, fresh) // connects it as any other
+		p = receive(t, f.peers)
+		require.Equal(t, "0/fresh2,", p.next())
+		p.ack(fresh, "b")
+		require.NoError(t, receive(t, result))
+		p.works(fresh)
 	})
 	t.Run("loss without reconnection", func(t *testing.T) {
 		f := start(t, tr, engineio.Options{}, WithReconnection(false))

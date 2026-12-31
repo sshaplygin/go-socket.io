@@ -22,18 +22,28 @@ const (
 )
 
 // enlist gives conn, which the server has just answered, to the worker. An ended connection whose
-// callbacks have not started goes without them: callbacks that block pile up nothing, however
-// often the client connects meanwhile. mu is held.
+// callbacks have not started goes without them when conn is acknowledged, and a rejection also when
+// conn is another one: callbacks that block pile up nothing, however often the client connects
+// meanwhile. mu is held.
 func (s *Socket) enlist(conn *connection) {
 	s.lives = slices.DeleteFunc(s.lives, func(old *connection) bool {
-		if old.phase != unstarted {
+		if old.phase != unstarted || conn.refusal != nil && old.refusal == nil {
 			return false
 		}
-		s.discard(old)
+		s.retire(old)
 		return true
 	})
 	s.lives = append(s.lives, conn)
 	s.wake()
+}
+
+// retire takes conn from the worker: no callback of it starts any more, the events of it that wait
+// are forgotten, and arrived drops those that still come, which a connection on a silent session can
+// get until its end. Nothing else sets the phase over, so a connection that has left Socket.lives
+// has no events. mu is held.
+func (s *Socket) retire(conn *connection) {
+	conn.phase = over
+	s.discard(conn)
 }
 
 // wake starts the worker unless it runs or nothing is left to do. mu is held.
@@ -119,7 +129,7 @@ func (s *Socket) next() *job {
 		case conn.phase == over:
 			s.lives = slices.Delete(s.lives, 0, 1)
 		case conn.refusal != nil:
-			conn.phase = over
+			s.retire(conn)
 			j.kind = refusing
 			return j
 		case conn.phase == unstarted && s.calls.onConnect == nil:
@@ -137,7 +147,7 @@ func (s *Socket) next() *job {
 			j.kind, j.event, j.err = handling, &e.packet, errCallbackExited
 			return j
 		case conn.ended:
-			conn.phase = over
+			s.retire(conn)
 			if s.calls.onDisconnect != nil {
 				j.kind = disconnecting
 				return j
@@ -228,16 +238,16 @@ func (s *Socket) settled(j *job, err error) *sio.Failure {
 // settledConnect takes err, the result of OnConnect: nil opens conn for its events, and an error ends
 // the socket as Disconnect does, without OnDisconnect. It reports whether err is left to report.
 //
-// When conn had ended meanwhile, the socket goes on as it was. An emit that failed because of that
-// end is then no error of the application.
+// When conn had ended meanwhile, or its session sends nothing any more, the socket goes on as it was.
+// An emit that failed because of that is then no error of the application. On such a session conn
+// stays the connection of the socket until the reader has the end, and its events are dropped.
 func (s *Socket) settledConnect(conn *connection, err error) (failed bool) {
 	s.c.mu.Lock()
-	gone := conn.ended
+	gone := conn.ended || conn.ses.silent
 	if err == nil {
 		conn.phase = opened
 	} else {
-		conn.phase = over
-		s.discard(conn)
+		s.retire(conn)
 		if !gone {
 			s.quit(socketio.ErrSocketClosed, socketio.DisconnectReasonClientDisconnect, true)
 		}

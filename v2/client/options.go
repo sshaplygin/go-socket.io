@@ -7,6 +7,7 @@ import (
 	"log/slog"
 	"maps"
 	"math"
+	"math/rand/v2"
 	"net/http"
 	"net/url"
 	"slices"
@@ -37,6 +38,7 @@ const (
 	maxHandlerEvents = 1024
 	maxPendingAcks   = 128
 	ackTimeout       = 30 * time.Second
+	lossTimeout      = 5 * time.Second
 )
 
 // options are the settings of a Client. They do not change after New.
@@ -59,9 +61,11 @@ type options struct {
 	randomizationFactor  float64 // outside (0, 1] for none
 
 	// Without an option.
-	limits     parser.Limits
-	queueBytes int
-	ackTimeout time.Duration
+	limits      parser.Limits
+	queueBytes  int
+	ackTimeout  time.Duration
+	lossTimeout time.Duration  // of the reader after a write that failed; it needs far less
+	sample      func() float64 // in [0, 1), of the delay of a reconnection
 }
 
 // Option configures a Client. New applies the options in order, so the last setting of a value
@@ -94,10 +98,10 @@ func WithAuth(value json.RawMessage) Option {
 	return func(o *options) { o.auth = value }
 }
 
-// WithTimeout bounds Client.Connect: the dial and the wait for the CONNECT ack together. When it
-// expires, Connect returns ErrConnectTimeout. Zero means 20 s, the default, and a negative value
-// no bound. At a reconnection it bounds each dial, up to the opening of the session. It bounds
-// Socket.Connect too, each call on its own.
+// WithTimeout bounds each call of Client.Connect: the dial and the wait for the CONNECT ack
+// together. When it expires, the call returns ErrConnectTimeout. Zero means 20 s, the default, and
+// a negative value no bound. At a reconnection it bounds each dial, up to the opening of the
+// session. It bounds Socket.Connect too.
 //
 // Within it each transport that the dial tries has 10 s until the server has opened the
 // Engine.IO session (HandshakeTimeout of the Engine.IO Dialer), also with a negative value.
@@ -110,10 +114,12 @@ func WithTimeout(value time.Duration) Option {
 // value that is not positive, is 1024, as that of socketio.Options.OutboundQueueGroups, where v1
 // has 64. It is one bound for all namespaces of the client. Everything that an application emits
 // before Client.Connect has to fit together with what it emits right after it. The bound of the
-// memory is 8 MiB, or that of WithMaxMessageSize when it is larger.
+// memory is 8 MiB, or that of WithMaxMessageSize when it is larger. What waits for a namespace that
+// nobody connects stays in it: see Client.Socket.
 //
 // One message more returns socketio.ErrWriteBufferFull. While the client waits for its
-// connection, that changes nothing else; on a connected client it ends the session with the
+// connection, or for the end of a session that can send nothing any more (Client.SendPacket), that
+// changes nothing else; on a connected client whose session can send it ends the session with the
 // reason "write buffer full", discards what is queued, and the client reconnects.
 func WithWriteBufferSize(value int) Option {
 	return func(o *options) { o.writeBufferSize = value }
@@ -199,8 +205,10 @@ func WithRandomizationFactor(value float64) Option {
 // resolve applies opts and the defaults and copies what the application can change.
 func resolve(opts []Option) (*options, error) {
 	o := &options{
-		transports: []transport.Transport{polling.Default, websocket.Default},
-		ackTimeout: ackTimeout,
+		transports:  []transport.Transport{polling.Default, websocket.Default},
+		ackTimeout:  ackTimeout,
+		lossTimeout: lossTimeout,
+		sample:      rand.Float64,
 
 		reconnection: true,
 	}
@@ -246,10 +254,16 @@ func resolve(opts []Option) (*options, error) {
 		case nil:
 			return nil, errNoTransport
 		case *websocket.Transport:
+			if t == nil {
+				return nil, errNoTransport
+			}
 			c := *t
 			c.MaxPayload = size
 			o.transports[i] = &c
 		case *polling.Transport:
+			if t == nil {
+				return nil, errNoTransport
+			}
 			c := *t
 			c.MaxPayload = size
 			o.transports[i] = &c

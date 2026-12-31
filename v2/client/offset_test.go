@@ -148,6 +148,11 @@ func TestClientOffsetArity(t *testing.T) {
 			c <- "fail " + v
 			return parser.ErrArity
 		}))
+		// Its payload is decoded whatever the event has, also without the offset.
+		require.NoError(t, socketio.NewEvent[struct{}]("void").HandleClient(f.cl, func(context.Context, socketio.Endpoint, struct{}) error {
+			c <- "void"
+			return parser.ErrArity
+		}))
 		f.handle("raw", func(_ context.Context, _ socketio.Endpoint, e socketio.RawEvent) error {
 			c <- fmt.Sprint("raw ", len(e.Args.Values))
 			return parser.ErrArity
@@ -160,8 +165,13 @@ func TestClientOffsetArity(t *testing.T) {
 		c.expect(t, "fail a", arity)
 		p.send(`2["fail","a","o"]`)
 		c.expect(t, "fail a", arity)
+		p.send(`2["void","a","o"]`)
+		c.expect(t, "void", arity)
 		p.send(`2["raw","a","o"]`)
 		c.expect(t, "raw 2", arity)
+		// Only the arity starts the second decoding: an argument of the wrong type is reported as it is.
+		p.send(`2["pair","x","o"]`)
+		require.Contains(t, receive(t, c), `error: socketio: the payload of the event "pair": `)
 		p.works(f.cl.base)
 		f.rested(c)
 

@@ -176,6 +176,21 @@ func TestReconnectDelay(t *testing.T) {
 			last = next
 		}
 	})
+
+	// Each delay has a sample of its own, so that clients do not return together.
+	t.Run("samples", func(t *testing.T) {
+		tr := &diverted{Transport: websocket.Default}
+		f := start(t, tr, engineio.Options{}, WithReconnectionDelay(time.Millisecond), WithReconnectionAttempts(3))
+		require.NotEqual(t, f.cl.options.sample(), f.cl.options.sample())
+		samples := make(chan struct{}, 8)
+		f.cl.options.sample = func() float64 { samples <- struct{}{}; return 0 }
+		steps := f.observe()
+		p := f.connect("a")
+		tr.down()
+		f.drop(p)
+		steps.expect(t, "attempt 1", "error: private", "attempt 2", "error: private", "attempt 3", "error: private", "failed")
+		require.Len(t, samples, 3)
+	})
 }
 
 // A server that shuts down, and another one at its address.
@@ -246,14 +261,14 @@ func TestReconnectConnect(t *testing.T) {
 		f.cl.OnReconnectAttempt(func(int) { <-joined })
 		f.drop(f.connect("a"))
 		result := make(chan error, 1)
+		f.timeout(time.Millisecond) // which does not bound the wait
 		go func() { result <- f.cl.Connect(bg) }()
 		f.waiting(1)
+		f.timeout(defaultTimeout) // which bounds the dial
+		time.Sleep(20 * time.Millisecond)
 		close(joined)
 		p := f.redialed()
 		require.Empty(t, result, "not before the ack")
-		f.cl.mu.Lock()
-		require.Nil(t, f.cl.base.attempt.limit, "WithTimeout does not bound the wait")
-		f.cl.mu.Unlock()
 
 		// A call whose ctx ends leaves the reconnection alone, also after the CONNECT.
 		p.send(`0{"sid":"b"}`)
@@ -271,6 +286,21 @@ func TestReconnectConnect(t *testing.T) {
 		f.isConnected("c")
 		f.synced(p)
 		require.Empty(t, f.peers, "no handshake of its own")
+	})
+
+	// The dials of a reconnection have the headers of the first one, and no bound either.
+	t.Run("WithHeader, negative WithTimeout", func(t *testing.T) {
+		overTransports(t, func(t *testing.T, tr transport.Transport) {
+			f := start(t, tr, engineio.Options{}, at(time.Millisecond), WithTimeout(-1), WithHeader(http.Header{"X-Key": {"k"}}))
+			steps := f.observe()
+			p := f.connect("a")
+			require.Equal(t, "k", p.conn.RemoteHeader().Get("X-Key"))
+			f.drop(p)
+			p = f.reconnected("b")
+			require.Equal(t, "k", p.conn.RemoteHeader().Get("X-Key"))
+			f.synced(p)
+			steps.expect(t, "attempt 1", "open 1")
+		})
 	})
 
 	t.Run("in a backoff", func(t *testing.T) {
@@ -313,12 +343,14 @@ func TestReconnectBudget(t *testing.T) {
 			_, err := f.cl.RequestAck(bg, event(`["three"]`))
 			require.ErrorIs(t, err, socketio.ErrWriteBufferFull)
 		}
-		f.drop(f.connect("a"))
+		p := f.connect("a")
+		calls.expect(t, "connect") // a connection that ends before that can go without
+		f.drop(p)
 		require.NoError(t, f.cl.SendPacket(bg, event(`["one"]`)))
 		require.NoError(t, f.cl.SendPacket(bg, event(`["two"]`)))
 		full()
 		next <- struct{}{}
-		p := f.redialed()
+		p = f.redialed()
 		full()
 		f.drop(p) // before the ack
 		full()
@@ -330,7 +362,6 @@ func TestReconnectBudget(t *testing.T) {
 			f.synced(p)
 		}
 		require.Empty(t, f.log.all())
-		require.Equal(t, "connect", receive(t, calls))
 		require.Contains(t, receive(t, calls), "disconnect: transport")
 		calls.expect(t, "connect")
 	})
@@ -344,6 +375,7 @@ func TestReconnectBudget(t *testing.T) {
 		next := make(chan struct{})
 		f.cl.OnReconnectAttempt(func(int) { <-next })
 		p := f.connect("a")
+		calls.expect(t, "connect") // a connection that ends before that can go without
 		f.queued(0)
 		reopen := g.shut()
 		require.NoError(t, f.cl.SendPacket(bg, event(`["lost"]`)))
@@ -354,7 +386,7 @@ func TestReconnectBudget(t *testing.T) {
 		reopen()
 		p = f.reconnected("b")
 		require.Equal(t, `2["held"]`, p.next())
-		calls.expect(t, "connect", "disconnect: write buffer full", "connect")
+		calls.expect(t, "disconnect: write buffer full", "connect")
 		f.logged("WARN socketio: unhandled error nsp=/ err=socketio: write buffer full")
 	})
 }
@@ -603,7 +635,9 @@ func TestReconnectLost(t *testing.T) {
 		t.Run("before the ack", func(t *testing.T) {
 			f := start(t, tr, engineio.Options{}, at(time.Millisecond))
 			calls, steps := f.watch(), f.observe()
-			f.drop(f.connect("a"))
+			first := f.connect("a")
+			calls.expect(t, "connect") // a connection that ends before that can go without
+			f.drop(first)
 			require.NoError(t, f.cl.SendPacket(bg, event(`["held"]`)))
 			for range 3 {
 				steps.expect(t, "attempt 1", "open 1")
@@ -615,7 +649,6 @@ func TestReconnectLost(t *testing.T) {
 			p := f.reconnected("b")
 			require.Equal(t, `2["held"]`, p.next())
 			f.synced(p)
-			calls.expect(t, "connect")
 			require.Contains(t, receive(t, calls), "disconnect: transport")
 			calls.expect(t, "connect")
 			f.rested(calls)
@@ -645,6 +678,37 @@ func TestReconnectLost(t *testing.T) {
 				leave <- struct{}{}
 			}
 			steps.expect(t, "attempt 1", "open 1")
+			leave <- struct{}{}
+			f.synced(f.reconnected("b"))
+			require.Empty(t, steps)
+		})
+
+		// The number of the dial that opened the lost session does not go on, and the delay comes first.
+		t.Run("during OnReconnect of dial 2", func(t *testing.T) {
+			const delay = 50 * time.Millisecond
+			d := &diverted{Transport: tr}
+			f := start(t, d, engineio.Options{}, at(delay), WithReconnectionAttempts(2))
+			steps := f.observe()
+			leave := make(chan struct{})
+			f.cl.OnReconnectError(func(error) { d.up() })
+			f.cl.OnReconnect(func(n int) { steps <- fmt.Sprint("open ", n); <-leave })
+			p := f.connect("a")
+			d.down()
+			f.drop(p)
+			steps.expect(t, "attempt 1", "attempt 2", "open 2")
+			p = receive(t, f.peers)
+			require.NoError(t, p.conn.Close())
+			require.Eventually(t, func() bool {
+				f.cl.mu.Lock()
+				defer f.cl.mu.Unlock()
+				return f.cl.ses == nil
+			}, waitFor, time.Millisecond)
+			d.down()
+			begun := time.Now()
+			leave <- struct{}{}
+			steps.expect(t, "attempt 1")
+			require.GreaterOrEqual(t, time.Since(begun), delay*3/4, "a clock can advance in steps")
+			steps.expect(t, "attempt 2", "open 2")
 			leave <- struct{}{}
 			f.synced(f.reconnected("b"))
 			require.Empty(t, steps)
@@ -687,7 +751,7 @@ func TestReconnectLost(t *testing.T) {
 			}
 			calls.expect(t, "connect")
 			f.synced(p)
-			f.rested(calls)
+			rest(t, f.cl.base, calls) // the discarded events do not count any more
 		})
 
 		// What the client gives up itself is a loss too.
@@ -695,11 +759,13 @@ func TestReconnectLost(t *testing.T) {
 			f := start(t, tr, engineio.Options{}, at(time.Millisecond))
 			calls := f.watch()
 			p := f.connect("a")
+			calls.expect(t, "connect") // a connection that ends before that can go without
 			p.ends("nonsense")
 			require.Equal(t, "closed", p.next())
 			f.records(1) // before that of the next session
+			calls.expect(t, "disconnect: "+parseError)
 			p = f.reconnected("b")
-			calls.expect(t, "connect", "disconnect: "+parseError, "connect")
+			calls.expect(t, "connect")
 			started, leave := make(chan struct{}), make(chan struct{})
 			f.handle("block", func(context.Context, socketio.Endpoint, socketio.RawEvent) error { close(started); <-leave; return nil })
 			p.send(`2["block"]`)
@@ -989,10 +1055,11 @@ func TestReconnectExit(t *testing.T) {
 		f.log.watch("socketio: packet dropped", runtime.Goexit)
 		calls := f.watch()
 		p := f.connect("a")
+		calls.expect(t, "connect") // a connection that ends before that can go without
 		p.ends("30[]")
 		require.Equal(t, "closed", p.next())
 		p = f.reconnected("b")
-		calls.expect(t, "connect", "disconnect: transport error", "connect")
+		calls.expect(t, "disconnect: transport error", "connect")
 		f.log.watch("", nil)
 		f.synced(p)
 	})

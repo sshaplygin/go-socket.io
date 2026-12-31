@@ -1422,8 +1422,8 @@ nsp.OnRaw(func(ctx context.Context, s *socketio.Socket, e socketio.RawEvent) err
     arrived, where v1 returned once the CONNECT was queued; `OnConnect` runs after that,
     concurrently with the caller. `ctx` and `WithTimeout` bound the dial and the wait for
     the ack, whichever ends first, the second with v1's `ErrConnectTimeout`; cancelling `ctx`
-    after `Connect` returned has no effect. An attempt that several calls share goes on while
-    one of them waits; when the last one leaves, it ends as a failed first dial does. A session
+    after `Connect` returned has no effect. `WithTimeout` counts from the start of each call. An
+    attempt that several calls share goes on while one of them waits; when the last one leaves, it ends as a failed first dial does. A session
     that is lost before the first CONNECT ack, or a DISCONNECT that comes in its place, is a
     failed attempt too: the error matches `ErrSocketClosed`.
     A CONNECT_ERROR is returned as a `*socketio.ConnectError` with the server's `message` and
@@ -1472,7 +1472,13 @@ nsp.OnRaw(func(ctx context.Context, s *socketio.Socket, e socketio.RawEvent) err
     Events that arrived before a DISCONNECT of the server or the loss of the session are handled,
     with a `ctx` that is done, before `OnDisconnect` runs, so an event that a server emits right
     before it disconnects a client is not lost; Node's client and v1 do the same, while the server
-    discards such events. `Close`, an `OnConnect` error and `handler queue full` discard them. The
+    discards such events. A write that fails does not end the session before that: over polling a
+    server that ends the session answers a POST with an error beside its last answer to a poll, so
+    the client handles the packets of the poll in flight first, for whose answer it waits 1 s at
+    most, and a DISCONNECT among them is the end. Node's client ends at the failed POST and loses
+    an answer that arrives after it. From that failure on the session sends nothing: the `ctx` of its
+    connections is done, an emit waits for the next connection (*Reconnection*), and an answer to an
+    event returns an error matching `ErrSocketClosed`, while `Connected` stays true until the end. `Close`, an `OnConnect` error and `handler queue full` discard them. The
     limits of the handler queue are those of the namespace, across its connections.
     `OnDisconnect` runs once per namespace connection that reached `OnConnect`, with a 2.4
     disconnect reason, `client namespace disconnect` after `Close`; it is not called after an
@@ -1485,12 +1491,14 @@ nsp.OnRaw(func(ctx context.Context, s *socketio.Socket, e socketio.RawEvent) err
     `OnConnect` of the next connection starts after `OnDisconnect` of the last one returned. A
     connection that ended before its `OnConnect` started still gets both, as from Node's client,
     unless the next one is acknowledged first: then it gets neither and its events are discarded,
-    so callbacks that block pile nothing up. For the same reason `OnError` does not get a
-    CONNECT_ERROR when the next attempt is answered before it could start. An `OnConnect` error
-    of a connection that was lost meanwhile does not close the
+    so callbacks that block pile nothing up. A CONNECT_ERROR does not take them away. For the same
+    reason a CONNECT_ERROR gets neither `OnError` nor a record when the next attempt is answered,
+    with an ack or another CONNECT_ERROR, before it could start. An `OnConnect` error
+    of a connection that was lost meanwhile, or whose session can send nothing any more, does not close the
     client: the reconnection goes on, `OnDisconnect` does not run for it, and `OnError` gets
     the error unless it matches that of the
-    `ctx` or `ErrSocketClosed`. A CONNECT_ERROR and an `OnConnect` error have the record
+    `ctx` or `ErrSocketClosed`. On such a session the namespace stays connected until the session ends, and
+    the events that still arrive for that connection are dropped and do not count in the handler queue. A CONNECT_ERROR and an `OnConnect` error have the record
     `socketio: unhandled error`, at DEBUG when `OnError` or a call of `Connect` gets the error and
     at WARN otherwise; a DISCONNECT in place of the ack of a reconnection has it at WARN. No
     record of the client has the error of a dial or of a transport, whose
@@ -1522,12 +1530,16 @@ nsp.OnRaw(func(ctx context.Context, s *socketio.Socket, e socketio.RawEvent) err
     Pending acks end with `ErrSocketClosed` at the loss (2.0). An emit made while a
     connection is expected, before the first CONNECT ack or during reconnection, is queued
     within the outbound budget and sent after the next CONNECT ack, as v1 queues
-    pre-connect events; an emit that would exceed that budget returns `ErrWriteBufferFull`
+    pre-connect events. So is an emit made on a session that can send nothing any more, from the
+    failed write or POST until its end, as in Node; a volatile one is dropped, and what the lost
+    session had taken before is not sent again. A DISCONNECT in the last poll, or a loss while
+    reconnection is off, ends the client and discards these emits like the others. In all these
+    cases an emit that would exceed that budget returns `ErrWriteBufferFull`
     and is not queued, and the client and the emits already queued stay as they are, since
-    there is no session to close. An emit whose `ctx` has ended returns the error of `ctx` and is
+    there is no session whose end would help. An emit whose `ctx` has ended returns the error of `ctx` and is
     not queued, so an `OnConnect` that passes its own `ctx` on queues nothing for the connection
-    after its own, whose `OnConnect` sends the same. On a connected namespace it ends the
-    session with `write buffer
+    after its own, whose `OnConnect` sends the same. On a connected namespace whose session can
+    send it ends the session with `write buffer
     full`. An `EmitWithAck` that ended while its emit was queued in this way is not sent, as in
     Node. The client is *ended* after `Close`, a CONNECT_ERROR, an
     `OnConnect` error, a failed first dial, `OnReconnectFailed`, a server namespace
@@ -1536,8 +1548,9 @@ nsp.OnRaw(func(ctx context.Context, s *socketio.Socket, e socketio.RawEvent) err
     the next `Connect` an emit or `EmitWithAck` returns an error matching `ErrSocketClosed`
     at once and queues nothing. The reconnection loop and its callbacks run on one
     goroutine of the client, never on the reader; `Close` during a backoff returns at once.
-    `Close` is idempotent: on a client that never connected or has ended, and on a repeated
-    call, it returns nil with no effect.
+    `Close` is idempotent: on a client that never connected, and on a repeated call, it returns nil
+    with no effect. On a client that has ended it discards the events that no handler has started,
+    and it ends the sockets that have had no `Connect` (2.3F).
   - *Offset argument.* A server with connection state recovery, Node's
     `connectionStateRecovery` or 2.3R, answers a CONNECT with a `pid` beside the `sid` and
     appends an offset, a string, as the last argument of every event it stores: in Node an
@@ -1827,7 +1840,8 @@ func (s *Socket) Volatile() socketio.Endpoint
     has ended is not queued, in whichever namespace. A
     failed first dial, `OnReconnectFailed` and a loss with `WithReconnection(false)` end every
     socket; `Client.Close` ends them all,
-    with a DISCONNECT for each connected one.
+    with a DISCONNECT for each connected one. It is alone in ending the sockets that have had no
+    `Connect` too, once another one has had one; on a client without any `Connect` it has no effect.
   - *Limits.* The outbound budget is that of the session; the handler queue, the pending acks
     and the worker belong to one namespace, so a blocked handler holds up no other one.
   - *Auth.* `WithAuth` applies to the namespace of `addr` only. `SetAuth` sets the payload of

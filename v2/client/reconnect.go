@@ -3,7 +3,6 @@ package client
 import (
 	"context"
 	"math"
-	"math/rand/v2"
 	"time"
 
 	"github.com/sshaplygin/go-socket.io/v2/engineio"
@@ -156,7 +155,7 @@ func (r *loop) next(ctx context.Context) bool {
 		case <-ctx.Done():
 		}
 	case loopRest:
-		delay := time.NewTimer(c.options.reconnectDelay(r.n, rand.Float64()))
+		delay := time.NewTimer(c.options.reconnectDelay(r.n, c.options.sample()))
 		defer delay.Stop()
 		select {
 		case <-delay.C:

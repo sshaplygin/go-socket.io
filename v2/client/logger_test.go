@@ -213,7 +213,7 @@ func testClientRecords(t *testing.T, tr transport.Transport, registered bool) {
 
 	f.cl.OnConnect(func(context.Context, *Client) error { return private })
 	p, result = dialed()
-	p.send(`0{"sid":"id"}`)
+	p.ends(`0{"sid":"id"}`)
 	require.NoError(t, receive(t, result))
 	expect(level + unhandled + "|private")
 	f.cl.OnConnect(nil)

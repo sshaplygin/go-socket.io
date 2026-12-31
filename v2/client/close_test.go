@@ -63,6 +63,81 @@ func TestClientClose(t *testing.T) {
 		return f, p
 	}
 
+	// The server has disconnected the namespaces of the client, whose handlers hold up the events of
+	// before: Close discards those of each namespace, and OnDisconnect still runs.
+	t.Run("ended client", func(t *testing.T) {
+		f := start(t, nil, engineio.Options{})
+		calls := f.watch()
+		leave := f.blocks("block")
+		other, others := f.cl.Socket("/b"), make(chan string, 8)
+		other.OnDisconnect(func(_ context.Context, _ *Socket, reason string) { others <- "disconnect: " + reason })
+		for _, name := range []string{"block", "e"} {
+			require.NoError(t, other.RegisterEvent(name, func(context.Context, socketio.Endpoint, socketio.RawEvent) error {
+				others <- name
+				<-leave
+				return nil
+			}))
+		}
+		p := f.connect("a")
+		calls.expect(t, "connect")
+		p.open(other, "b")
+		p.send(`2/b,["block"]`)
+		require.Equal(t, "block", receive(t, others))
+		p.send(`2/b,["e"]`)
+		p.send("1/b,")
+		p.send(`2["block"]`)
+		p.send(`2["e",1]`)
+		p.send(`2["e",2]`)
+		p.ends("1")
+		require.Eventually(t, func() bool { return !f.cl.Connected() && !other.Connected() }, waitFor, time.Millisecond)
+		require.NoError(t, f.cl.Close())
+		close(leave)
+		calls.expect(t, "disconnect: "+serverDisconnect)
+		require.Equal(t, "disconnect: "+serverDisconnect, receive(t, others))
+		f.rested(calls)
+		f.ended()
+		require.Empty(t, others)
+	})
+
+	// The Close of a connection waits for the network, and no method of the client waits for it.
+	t.Run("connection whose Close blocks", func(t *testing.T) {
+		stuck := &stuckClose{Transport: websocket.Default, entered: make(chan struct{}, 8), leave: make(chan struct{})}
+		f := start(t, stuck, engineio.Options{})
+		f.connect("a")
+		done := make(chan struct{})
+		go func() {
+			defer close(done)
+			_ = f.cl.Close()
+			<-stuck.entered
+			f.cl.Connected()
+		}()
+		select {
+		case <-done:
+		case <-time.After(waitFor):
+			t.Error("the client waits for the connection")
+		}
+		close(stuck.leave)
+	})
+
+	// A dial can bring its connection after the client has left it. It is closed like any other.
+	t.Run("connection that comes late", func(t *testing.T) {
+		f := start(t, nil, engineio.Options{})
+		late := &lateConn{entered: make(chan struct{}), leave: make(chan struct{})}
+		done := make(chan struct{})
+		go func() {
+			defer close(done)
+			f.cl.dialed(&link{cancel: func() {}}, late, nil)
+			<-late.entered
+			f.cl.Connected()
+		}()
+		select {
+		case <-done:
+		case <-time.After(waitFor):
+			t.Error("the client waits for the connection")
+		}
+		close(late.leave)
+	})
+
 	t.Run("Connect while it drains", func(t *testing.T) {
 		g := &gated{Transport: websocket.Default}
 		g.shut()()
@@ -313,4 +388,41 @@ func (exiting) Name() string { return "exiting" }
 func (exiting) Dial(*url.URL, http.Header) (transport.Conn, error) {
 	runtime.Goexit()
 	return nil, nil
+}
+
+// lateConn is a connection whose Close returns when leave is closed.
+type lateConn struct {
+	engineConn
+	entered, leave chan struct{}
+}
+
+func (c *lateConn) Close() error {
+	close(c.entered)
+	<-c.leave
+	return nil
+}
+
+// stuckClose is a transport whose connections close when leave is closed.
+type stuckClose struct {
+	transport.Transport
+	entered, leave chan struct{}
+}
+
+func (s *stuckClose) Dial(u *url.URL, header http.Header) (transport.Conn, error) {
+	conn, err := s.Transport.Dial(u, header)
+	if err != nil {
+		return nil, err
+	}
+	return &stuckConn{conn, s}, nil
+}
+
+type stuckConn struct {
+	transport.Conn
+	s *stuckClose
+}
+
+func (c *stuckConn) Close() error {
+	c.s.entered <- struct{}{}
+	<-c.s.leave
+	return c.Conn.Close()
 }

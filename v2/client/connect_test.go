@@ -198,6 +198,50 @@ func TestConnectShared(t *testing.T) {
 		require.Empty(t, f.peers, "one handshake")
 	})
 
+	// WithTimeout bounds each call from its own start, and the attempt goes on while one of them waits.
+	for _, name := range []string{"/", "/b"} {
+		t.Run("WithTimeout, "+name, func(t *testing.T) {
+			const short = 50 * time.Millisecond
+			f := start(t, nil, engineio.Options{})
+			s := f.cl.Socket(name)
+			first, _, err := s.join(nil) // a call that starts the attempt
+			require.NoError(t, err)
+			second := connects(bg, s)
+			waits(t, s, 2)
+			p := receive(t, f.peers)
+			require.Equal(t, "0"+prefix(s), p.next())
+			require.True(t, s.expire(first))
+			waits(t, s, 1)
+			f.timeout(short)
+			require.ErrorIs(t, s.Connect(bg), ErrConnectTimeout, "a call that joins")
+			waits(t, s, 1)
+			p.ack(s, "a")
+			require.NoError(t, receive(t, second))
+			p.works(s)
+			require.NoError(t, s.Disconnect())
+
+			// The first call leaves, and the only one that waits then has its whole time.
+			f.timeout(waitFor)
+			ctx, cancel := context.WithCancel(bg)
+			gone := connects(ctx, s)
+			waits(t, s, 1)
+			f.timeout(short)
+			started := time.Now()
+			last := connects(bg, s)
+			require.Eventually(t, func() bool {
+				f.cl.mu.Lock()
+				defer f.cl.mu.Unlock()
+				return s.attempt.calls == 2 || len(last) > 0
+			}, waitFor, time.Millisecond)
+			cancel()
+			require.ErrorIs(t, receive(t, gone), context.Canceled)
+			require.ErrorIs(t, receive(t, last), ErrConnectTimeout)
+			require.GreaterOrEqual(t, time.Since(started), short*3/4, "a clock can advance in steps")
+			closed(t, s)
+			f.idle()
+		})
+	}
+
 	t.Run("before the session", func(t *testing.T) {
 		srv, addr, handshakes := serve(t, socketio.Options{})
 		_, err := srv.Namespace(bg, "/")
@@ -376,6 +420,19 @@ func TestEmitBeforeConnect(t *testing.T) {
 		require.Empty(t, f.log.all())
 	})
 
+	// A request that ends while it is held frees its part of the bound.
+	t.Run("withdrawn", func(t *testing.T) {
+		f := start(t, nil, engineio.Options{}, WithWriteBufferSize(2))
+		for range 5 {
+			ctx, cancel := context.WithCancel(bg)
+			answer := f.ask(ctx, `["gone"]`)
+			f.held(1)
+			cancel()
+			require.Equal(t, context.Canceled.Error(), receive(t, answer))
+			f.queued(0)
+		}
+	})
+
 	// The context of a connection ends while its OnConnect emits: the next connection does not get
 	// what its own OnConnect sends again.
 	t.Run("ctx that ends in the emit", func(t *testing.T) {
@@ -438,4 +495,50 @@ func (f *fixture) held(n int) {
 		defer f.cl.mu.Unlock()
 		return len(f.cl.base.held) == n
 	}, waitFor, time.Millisecond)
+}
+
+// A Connect of another socket that finds a first dial has the bounds of a first Connect: the end of its
+// ctx, or WithTimeout, ends its socket, during the dial and on the session, and the dial goes on for
+// the socket that started it.
+func TestConnectJoinsDial(t *testing.T) {
+	for _, how := range []string{"ctx", "WithTimeout", "WithTimeout on the session"} {
+		t.Run(how, func(t *testing.T) {
+			d := &diverted{Transport: websocket.Default}
+			f := start(t, d, engineio.Options{})
+			opened := make(chan struct{})
+			d.by(func() (transport.Conn, error) { <-opened; return nil, nil })
+			a, b := f.cl.Socket("/"), f.cl.Socket("/b")
+			first := connects(bg, a)
+			waits(t, a, 1)
+			ctx, cancel := context.WithCancel(bg)
+			defer cancel()
+			if how != "ctx" {
+				f.timeout(300 * time.Millisecond)
+			}
+			second := connects(ctx, b)
+			waits(t, b, 1)
+			var p *peer
+			if how == "WithTimeout on the session" {
+				close(opened)
+				p = receive(t, f.peers)
+				require.Equal(t, "0", p.next())
+				require.Equal(t, "0/b,", p.next())
+			}
+			if how == "ctx" {
+				cancel()
+				require.ErrorIs(t, receive(t, second), context.Canceled)
+			} else {
+				require.ErrorIs(t, receive(t, second), ErrConnectTimeout)
+			}
+			closed(t, b)
+			if p == nil {
+				close(opened)
+				p = receive(t, f.peers)
+				require.Equal(t, "0", p.next())
+			}
+			p.ack(a, "a")
+			require.NoError(t, receive(t, first))
+			p.works(a)
+		})
+	}
 }

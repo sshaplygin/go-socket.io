@@ -111,6 +111,23 @@ func TestClientLimits(t *testing.T) {
 			})
 		}
 
+		// The time of a binary message ends with it, and the next one has its own.
+		t.Run("time of the attachments", func(t *testing.T) {
+			const timeout = 500 * time.Millisecond
+			f := start(t, tr, engineio.Options{}, WithReconnection(false))
+			f.cl.options.limits.AttachmentTimeout = timeout
+			calls := f.watch()
+			p := f.connect("a")
+			calls.expect(t, "connect")
+			p.send(`51-["e",{"_placeholder":true,"num":0}]`, "x")
+			calls.expect(t, `event {"_placeholder":true,"num":0}`)
+			time.Sleep(timeout + timeout/4)
+			f.synced(p)
+			p.ends(`51-["e",{"_placeholder":true,"num":0}]`)
+			calls.expect(t, "disconnect: "+parseError)
+			f.logged("WARN socketio: unhandled error err=" + parser.ErrAttachmentTimeout.Error())
+		})
+
 		t.Run("outbound queue", func(t *testing.T) {
 			g := &gated{Transport: tr}
 			g.shut()()
@@ -341,6 +358,42 @@ func TestClientBlocked(t *testing.T) {
 		leave <- struct{}{}
 	})
 
+	// A rejection leaves the callbacks and events of the connection before it, and takes the place of
+	// another rejection.
+	t.Run("rejections", func(t *testing.T) {
+		f := start(t, nil, engineio.Options{}, at(time.Millisecond))
+		calls := f.watch()
+		blocked, leave := make(chan struct{}), make(chan struct{})
+		f.cl.OnDisconnect(func(_ context.Context, _ *Client, reason string) {
+			calls <- "disconnect: " + reason
+			blocked <- struct{}{}
+			<-leave
+		})
+		f.drop(f.connect("a"))
+		calls.expect(t, "connect", "disconnect: "+transportClose)
+		receive(t, blocked)
+		p := f.reconnected("b")
+		p.send(`2["e",1]`)
+		f.synced(p)
+		f.drop(p)
+		p = f.redialed()
+		p.ends(`4{"message":"first"}`)
+		require.Equal(t, "closed", p.next())
+		p, result := f.dialed()
+		p.ends(`4{"message":"second"}`)
+		require.EqualError(t, receive(t, result), "second")
+		f.cl.mu.Lock()
+		require.Len(t, f.cl.base.lives, 3)
+		f.cl.mu.Unlock()
+		close(leave)
+		calls.expect(t, "connect", "event 1 done", "disconnect: "+transportClose)
+		receive(t, blocked)
+		calls.expect(t, "error: second")
+		f.rested(calls)
+		f.empty()
+		f.logged("DEBUG socketio: unhandled error nsp=/ err=second")
+	})
+
 	// Connections that end behind a blocked callback do not pile up.
 	t.Run("many connections", func(t *testing.T) {
 		f := start(t, nil, engineio.Options{})
@@ -349,6 +402,9 @@ func TestClientBlocked(t *testing.T) {
 		f.cl.OnConnect(func(_ context.Context, cl *Client) error { calls <- "connect"; <-leave; return nil })
 		for i := range 4 {
 			p := f.connect(fmt.Sprint("id", i))
+			if i == 0 {
+				calls.expect(t, "connect") // a connection that ends before that can go without
+			}
 			p.send(`2["e",` + fmt.Sprint(i) + `]`)
 			f.synced(p)
 			p.ends("1")
@@ -362,7 +418,7 @@ func TestClientBlocked(t *testing.T) {
 		require.EqualError(t, receive(t, result), "no")
 		f.connect("last")
 		close(leave)
-		calls.expect(t, "connect", "event 0 done", "disconnect: "+serverDisconnect, "connect")
+		calls.expect(t, "event 0 done", "disconnect: "+serverDisconnect, "connect")
 		require.NoError(t, f.cl.Close())
 		calls.expect(t, "disconnect: "+clientDisconnect)
 		f.rested(calls)

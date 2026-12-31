@@ -574,7 +574,8 @@ have no record; `OnConnect` and `OnDisconnect` tell them.
 
 The record of a session that the client ended is written after that end: `OnDisconnect` can run before
 it, and `Close` does not wait for it. A rejection whose callbacks have not started when the server
-acknowledges the next attempt has neither a call of `OnError` nor a record.
+answers the next attempt, with an acknowledgement or another rejection, has neither a call of `OnError`
+nor a record.
 
 No record has the payload of `WithAuth` or `Socket.SetAuth`, a header, the user information or the query of the address, a value of
 an event or of an acknowledgement, or the data of a rejection. What the texts of the server can bring into

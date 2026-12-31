@@ -28,7 +28,9 @@
 // A new client dials nothing. Connect connects it to the namespace that the path of the address
 // names. The client ends with Close, with a DISCONNECT or a rejection of the server, with an
 // error of OnConnect, with a Connect that fails, and with a reconnection that gives up. Connect
-// connects an ended client again, with the same options, callbacks and handlers.
+// connects an ended client again, with the same options, callbacks and handlers. An error of
+// OnConnect ends nothing when its connection has ended, or can send nothing any more
+// (Client.OnConnect).
 //
 // When the session is lost, the client reconnects: it dials after a delay that grows from
 // WithReconnectionDelay to WithReconnectionDelayMax, until a dial opens a session, or
@@ -38,7 +40,7 @@
 // reconnection, at the same time as the callbacks below.
 //
 // What is emitted before the CONNECT ack waits for it, on a new client and during a reconnection
-// too, within WithWriteBufferSize. When the client ends, everything that waits is discarded, and
+// too, and from the moment in which a session can send nothing any more, within WithWriteBufferSize. When the client ends, everything that waits is discarded, and
 // until the next Connect an emit returns an error that matches socketio.ErrSocketClosed.
 //
 // # Several namespaces
@@ -67,15 +69,21 @@
 // The callbacks and the event handlers of a namespace run one at a time, on a goroutine of the
 // namespace that reads no packet: heartbeats and acknowledgements go on meanwhile, so all of them can
 // call EmitWithAck and every other method. For each connection OnConnect comes first, then the
-// events in the order in which they arrived, then OnDisconnect, and then the next connection. The
+// events in the order in which they arrived, then OnDisconnect, and then the next connection. Behind
+// a callback that blocks, only the last connection that the server has acknowledged waits: one that
+// has ended before it gets no call (Client.OnConnect). The
 // events that wait are bounded: one more than 1024, or than 8 MiB of payloads, ends the session
 // with "handler queue full" and discards those that wait in this namespace.
 //
 // An event that arrived before the server disconnected the client, or before the session was
-// lost, is handled all the same, with a ctx that is done. After Close, and after an error of
-// OnConnect, no further event is handled.
+// lost, is handled all the same, with a ctx that is done. Over polling that includes the answer to
+// the poll in flight when a request to send fails: a server that ends the session refuses that request
+// beside its last answer. The client waits for that answer for 1 s at most. It is still connected then,
+// and can send nothing: an emit waits for the next connection, and an answer to an event returns an
+// error that matches socketio.ErrSocketClosed. After Close, and after an error of OnConnect, no further
+// event is handled.
 //
-// The ctx of a callback or handler is done when its connection ends. Pass it to what the callback
+// The ctx of a callback or handler is done when its connection ends, or can send nothing any more. Pass it to what the callback
 // emits: an emit whose ctx is done sends nothing, so nothing of an old connection reaches the
 // next one. A panic in a callback is not recovered, and runtime.Goexit counts as an error.
 package client

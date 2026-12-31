@@ -100,6 +100,11 @@ func TestClientCloseSessionWithoutClosePacket(t *testing.T) {
 		require.NoError(t, c.Close())
 		require.NoError(t, c.CloseSession())
 		assert.Empty(t, posts())
+		select {
+		case <-c.SendFailed():
+			t.Error("a Close is no POST that failed")
+		default:
+		}
 	})
 	t.Run("poll failed", func(t *testing.T) {
 		c, posts := dialClosing(t, func(w http.ResponseWriter, _ *http.Request) { http.Error(w, "gone", http.StatusBadRequest) }, nil)
@@ -325,4 +330,102 @@ func (b *notifiedBody) Close() error {
 	err := b.ReadCloser.Close()
 	b.once.Do(func() { close(b.closed) })
 	return err
+}
+
+// TestClientFailedPost: after a POST that fails the reader still gets what the poll in flight
+// brings, and its failure then; no poll and no CLOSE follow. The poll has closeTimeout for that.
+func TestClientFailedPost(t *testing.T) {
+	message := func(t *testing.T, c *clientConn, data string) {
+		t.Helper()
+		w, err := c.NextWriter(frame.String, packet.MESSAGE)
+		require.NoError(t, err)
+		_, _ = io.WriteString(w, data)
+		require.NoError(t, w.Close())
+	}
+	// start returns once the client knows of the failure. The poll then waits for a value of answer.
+	start := func(t *testing.T) (c *clientConn, posts func() []string, answer chan string, polls *atomic.Int32) {
+		answer, polls = make(chan string, 1), new(atomic.Int32)
+		c, posts = dialClosing(t, func(w http.ResponseWriter, r *http.Request) {
+			polls.Add(1)
+			select {
+			case body := <-answer:
+				_, _ = io.WriteString(w, body)
+			case <-r.Context().Done():
+			}
+		}, func(w http.ResponseWriter, _ *http.Request) { http.Error(w, "gone", http.StatusBadRequest) })
+		require.Eventually(t, func() bool { return polls.Load() == 1 }, 5*time.Second, time.Millisecond)
+		select {
+		case <-c.SendFailed():
+			t.Fatal("no POST has failed")
+		default:
+		}
+		message(t, c, "a")
+		select {
+		case <-c.SendFailed(): // long before the poll ends
+		case <-time.After(5 * time.Second):
+			t.Fatal("the connection does not tell that it sends nothing any more")
+		}
+		require.True(t, c.lastPoll.Load())
+		message(t, c, "b") // a writer is not held
+		require.False(t, c.Closed())
+		return c, posts, answer, polls
+	}
+
+	t.Run("answered", func(t *testing.T) {
+		c, posts, answer, polls := start(t)
+		answer <- "4one\x1e4two"
+		for _, want := range []string{"one", "two"} {
+			_, _, r, err := c.NextReader()
+			require.NoError(t, err)
+			b, _ := io.ReadAll(r)
+			assert.Equal(t, want, string(b))
+			assert.False(t, c.Closed())
+			require.NoError(t, r.Close())
+		}
+		_, _, _, err := c.NextReader()
+		require.ErrorContains(t, err, "400")
+		_, err = c.NextWriter(frame.String, packet.MESSAGE)
+		require.ErrorContains(t, err, "400")
+		require.NoError(t, c.CloseSession())
+		assert.Equal(t, []string{"4a"}, posts())
+		assert.EqualValues(t, 1, polls.Load())
+	})
+	// The answer has arrived, and the reader comes for it after the bound.
+	t.Run("read late", func(t *testing.T) {
+		c, _, answer, _ := start(t)
+		answer <- "4one\x1e4two"
+		require.Eventually(t, c.Closed, 5*closeTimeout, time.Millisecond)
+		for _, want := range []string{"one", "two"} {
+			_, _, r, err := c.NextReader()
+			require.NoError(t, err)
+			b, _ := io.ReadAll(r)
+			assert.Equal(t, want, string(b))
+			require.NoError(t, r.Close())
+		}
+		_, _, _, err := c.NextReader()
+		require.ErrorContains(t, err, "400")
+	})
+	t.Run("not answered", func(t *testing.T) {
+		c, posts, _, _ := start(t)
+		begin := time.Now()
+		_, _, _, err := c.NextReader()
+		require.ErrorContains(t, err, "400")
+		assert.Less(t, time.Since(begin), 3*closeTimeout)
+		require.NoError(t, c.CloseSession())
+		assert.Equal(t, []string{"4a"}, posts())
+	})
+	t.Run("CloseSession", func(t *testing.T) {
+		c, posts, _, _ := start(t)
+		begin := time.Now()
+		require.NoError(t, c.CloseSession())
+		assert.Less(t, time.Since(begin), closeTimeout/2, "nothing is left to wait for")
+		_, _, _, err := c.NextReader()
+		require.Error(t, err)
+		assert.Equal(t, []string{"4a"}, posts())
+	})
+	t.Run("Pause", func(t *testing.T) {
+		c, _, _, _ := start(t)
+		c.Pause()
+		require.Eventually(t, c.Closed, closeTimeout/2, time.Millisecond)
+	})
 }

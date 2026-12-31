@@ -181,7 +181,9 @@ described in [PROTOCOL.md](PROTOCOL.md#engineio-protocol-v3).
   malformed ends the client with an error; the server still has the session, so the client sends
   it `CLOSE` at once. It sends no `CLOSE` before OPEN, once `NextReader` has read the server's
   `CLOSE`, when a request had failed before `Close`, or when the POST in flight fails: with a
-  transport error, a status other than 200 or, for a poll, a wrong content type. The Node client
+  transport error, a status other than 200 or, for a poll, a wrong content type. A POST that fails
+  ends the client after the answer to the poll in flight, for which it waits one second at most, and
+  sends nothing of what is written meanwhile; the Node client drops that poll. The Node client
   (`engine.io-client` 6.6.4) also sends `CLOSE` after a response with another status and after a
   dropped connection, and it ignores a wrong content type. A client that disappears without `CLOSE` while no poll
   waits is noticed at the ping timeout.
@@ -689,6 +691,10 @@ Package `v2/client`, stages C2 to C4 of 2.3C and F4 of 2.3F. Compared with the s
   does. The client sends no `pid` and no `offset`, so every connection is a new session.
 - Events that arrive in front of a DISCONNECT, or before the session is lost, are handled before
   `OnDisconnect` runs, as in Node. `Close` discards those that wait.
+- A server that ends a session over polling answers an open POST with an error beside its last answer to a
+  poll. The client handles that answer first, also when it arrives up to 1 s after the error, and a DISCONNECT
+  in it decides the end: there is no reconnection. From the error on, the client sends nothing on that session.
+  An emit waits for the next one, as during a reconnection and as in Node, and a volatile one is dropped.
 - A DISCONNECT or a CONNECT_ERROR ends its namespace. The session goes on while another namespace is connected
   or to be connected, and the client closes it after the last one, as Node's manager does.
 - `Socket.Disconnect` sends a DISCONNECT for a connected namespace and nothing for one whose CONNECT has no
@@ -711,6 +717,9 @@ Package `v2/client`, stages C2 to C4 of 2.3C and F4 of 2.3F. Compared with the s
 
 Differences from `socket.io-client`:
 
+- A POST that fails: Node ends the session at once with `transport error` and reconnects. It has handled an
+  answer to a poll that arrived before that and loses one that arrives after it; here the poll in flight is
+  handled in both cases.
 - An event that arrives before the CONNECT ack is handled after `OnConnect`; Node emits it before
   `connect`. An acknowledgement that arrives before the ack is dropped; Node completes an emit that waits
   with that ID.
@@ -722,7 +731,8 @@ Differences from `socket.io-client`:
 - `Volatile` drops a message when another one waits for the transport or is being written, and always when the
   namespace is not connected. Node's `volatile` looks only at the transport: when that can write, a message of a
   namespace that is not connected waits for its CONNECT ack.
-- An error of `OnConnect` ends the namespace with a DISCONNECT; Node has no such callback.
+- An error of `OnConnect` ends the namespace with a DISCONNECT, unless the session has ended meanwhile or can send
+  nothing any more: the client then connects again. Node has no such callback.
 - A CONNECT ack without a `sid` ends the session with `parse error`; Node reports a server of an old
   version and waits.
 - A DISCONNECT in place of the ack ends the namespace without `OnDisconnect`, and `Connect` returns an error;

@@ -136,5 +136,6 @@ func dial(client *http.Client, url *url.URL, requestHeader http.Header, maxPaylo
 		request:    *req,
 		ctx:        ctx,
 		cancel:     cancel,
+		sendFailed: make(chan struct{}),
 	}, nil
 }

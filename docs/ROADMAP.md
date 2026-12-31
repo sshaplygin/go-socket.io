@@ -1489,8 +1489,9 @@ nsp.OnRaw(func(ctx context.Context, s *socketio.Socket, e socketio.RawEvent) err
     `OnConnect` of the next connection starts after `OnDisconnect` of the last one returned. A
     connection that ended before its `OnConnect` started still gets both, as from Node's client,
     unless the next one is acknowledged first: then it gets neither and its events are discarded,
-    so callbacks that block pile nothing up. For the same reason `OnError` does not get a
-    CONNECT_ERROR when the next attempt is answered before it could start. An `OnConnect` error
+    so callbacks that block pile nothing up. A CONNECT_ERROR does not take them away. For the same
+    reason a CONNECT_ERROR gets neither `OnError` nor a record when the next attempt is answered,
+    with an ack or another CONNECT_ERROR, before it could start. An `OnConnect` error
     of a connection that was lost meanwhile does not close the
     client: the reconnection goes on, `OnDisconnect` does not run for it, and `OnError` gets
     the error unless it matches that of the

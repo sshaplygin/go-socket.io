@@ -147,7 +147,10 @@ func (c *Client) ID() socketio.SocketID { return c.base.ID() }
 
 // OnConnect sets the function that runs after each CONNECT ack, that of a reconnection too; nil
 // removes it. A later call replaces the function of an earlier one, here and in the other setters,
-// which can be called at any time: the client reads each function when it is due.
+// which can be called at any time: the client reads each function when it is due. A connection that
+// has ended before its turn came, because an earlier callback or handler blocked, still gets its calls,
+// unless the server has acknowledged the next CONNECT by then: OnConnect and OnDisconnect do not run
+// for it, and its events are discarded.
 //
 // Events of the server that arrive meanwhile wait until f has returned. An error of f goes to
 // OnError and ends the namespace as Socket.Disconnect does, without OnDisconnect and without a
@@ -163,7 +166,8 @@ func (c *Client) OnConnect(f func(ctx context.Context, cl *Client) error) {
 }
 
 // OnDisconnect sets the function that runs once after the end of each connection whose OnConnect
-// returned nil, or that found no OnConnect; nil removes it. ctx is not done. reason is one of the
+// returned nil, or that found no OnConnect; nil removes it. OnConnect names the connections that go
+// without. ctx is not done. reason is one of the
 // socketio.DisconnectReason constants: "server namespace disconnect" for a DISCONNECT of the
 // server, "client namespace disconnect" for Close, "transport close", "transport error" or "ping
 // timeout" for a lost session, and "parse error", "write buffer full" or "handler queue full" for
@@ -181,8 +185,9 @@ func (c *Client) OnDisconnect(f func(ctx context.Context, cl *Client, reason str
 // result that cannot be encoded. It also gets the *socketio.ConnectError of a rejection, which
 // Connect returns too. ctx is that of the connection, so after a rejection and an error of
 // OnConnect it is done. The end of a session is no error (OnDisconnect), and a dial of a
-// reconnection that fails goes to OnReconnectError. An error is logged at
-// DEBUG when this function or Connect gets it, and at WARN otherwise.
+// reconnection that fails goes to OnReconnectError. An error is logged at DEBUG when this function or
+// Connect gets it, and at WARN otherwise. A rejection that waits behind a callback that blocks is
+// dropped without a call and a record when the server answers the next CONNECT meanwhile.
 func (c *Client) OnError(f func(ctx context.Context, cl *Client, err error)) {
 	if f == nil {
 		c.base.OnError(nil)

@@ -341,6 +341,42 @@ func TestClientBlocked(t *testing.T) {
 		leave <- struct{}{}
 	})
 
+	// A rejection leaves the callbacks and events of the connection before it, and takes the place of
+	// another rejection.
+	t.Run("rejections", func(t *testing.T) {
+		f := start(t, nil, engineio.Options{}, at(time.Millisecond))
+		calls := f.watch()
+		blocked, leave := make(chan struct{}), make(chan struct{})
+		f.cl.OnDisconnect(func(_ context.Context, _ *Client, reason string) {
+			calls <- "disconnect: " + reason
+			blocked <- struct{}{}
+			<-leave
+		})
+		f.drop(f.connect("a"))
+		calls.expect(t, "connect", "disconnect: "+transportClose)
+		receive(t, blocked)
+		p := f.reconnected("b")
+		p.send(`2["e",1]`)
+		f.synced(p)
+		f.drop(p)
+		p = f.redialed()
+		p.ends(`4{"message":"first"}`)
+		require.Equal(t, "closed", p.next())
+		p, result := f.dialed()
+		p.ends(`4{"message":"second"}`)
+		require.EqualError(t, receive(t, result), "second")
+		f.cl.mu.Lock()
+		require.Len(t, f.cl.base.lives, 3)
+		f.cl.mu.Unlock()
+		close(leave)
+		calls.expect(t, "connect", "event 1 done", "disconnect: "+transportClose)
+		receive(t, blocked)
+		calls.expect(t, "error: second")
+		f.rested(calls)
+		f.empty()
+		f.logged("DEBUG socketio: unhandled error nsp=/ err=second")
+	})
+
 	// Connections that end behind a blocked callback do not pile up.
 	t.Run("many connections", func(t *testing.T) {
 		f := start(t, nil, engineio.Options{})

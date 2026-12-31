@@ -67,7 +67,9 @@
 // The callbacks and the event handlers of a namespace run one at a time, on a goroutine of the
 // namespace that reads no packet: heartbeats and acknowledgements go on meanwhile, so all of them can
 // call EmitWithAck and every other method. For each connection OnConnect comes first, then the
-// events in the order in which they arrived, then OnDisconnect, and then the next connection. The
+// events in the order in which they arrived, then OnDisconnect, and then the next connection. Behind
+// a callback that blocks, only the last connection that the server has acknowledged waits: one that
+// has ended before it gets no call (Client.OnConnect). The
 // events that wait are bounded: one more than 1024, or than 8 MiB of payloads, ends the session
 // with "handler queue full" and discards those that wait in this namespace.
 //

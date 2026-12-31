@@ -22,11 +22,12 @@ const (
 )
 
 // enlist gives conn, which the server has just answered, to the worker. An ended connection whose
-// callbacks have not started goes without them: callbacks that block pile up nothing, however
-// often the client connects meanwhile. mu is held.
+// callbacks have not started goes without them when conn is acknowledged, and a rejection also when
+// conn is another one: callbacks that block pile up nothing, however often the client connects
+// meanwhile. mu is held.
 func (s *Socket) enlist(conn *connection) {
 	s.lives = slices.DeleteFunc(s.lives, func(old *connection) bool {
-		if old.phase != unstarted {
+		if old.phase != unstarted || conn.refusal != nil && old.refusal == nil {
 			return false
 		}
 		s.discard(old)

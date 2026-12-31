@@ -27,6 +27,7 @@ internal tests live beside the implementation they verify.
 | `v2/contrib/admin/` | The Socket.IO Admin UI on a v2 server; its own module. `testdata/` has the recorded packets and pins the npm packages, `browsertest/` the tests with the UI in headless Chrome (tag `browsertest`) |
 | `v2/cmd/socketio-migrate/` | Tool that rewrites a project on the v1 module into v2 code; its own module with a Go 1.22 floor. `internal/migrate/testdata/` has the subjects and goldens (`go test ./internal/migrate -update` writes them), and `corpus/` in it a part of socketio-live-lab |
 | `v2/_examples/` | Applications on the v2 API, each a module of its own, listed in its `README.md`; the two Redis examples are written against the v1 API and do not build |
+| `v2/engineio/_examples/` | Engine.IO echo application in the v2 module |
 | `v2/_examples/admin/` | A server and the pinned Admin UI in Docker Compose; its own module |
 | `v2/_examples/observability/` | Chat on the v2 API with a collector, Jaeger and `/metrics`; its own module |
 
@@ -208,7 +209,7 @@ workflow exercises the report action with the collected benchmark samples.
   `log.Panic*` or `os.Exit`; a failing example `main` panics with the error
   (`panic(err)`). golangci-lint (forbidigo) enforces this in the default-build files of
   the packages that `make lint`, `make -C v2 lint` and `make -C v2 examples` lint; the two
-  Redis examples of v2, `v2/engineio/_examples` and the other gaps listed in W73 of
+  Redis examples of v2 and the other gaps listed in W73 of
   [docs/V1_RELEASE_REVIEW.md](docs/V1_RELEASE_REVIEW.md#w73-forbid-fatal-exits-by-lint)
   are not covered. The exceptions are the `.github` CI tools, which report through
   their exit status, and `os.Exit` in the `TestMain` functions that set a test binary's

@@ -3277,8 +3277,8 @@ changed to `done — #<PR>` after the merge.
   once in the PR); an example started on a busy port panics with the error and exits with
   status 2.
 - **Definition of done:** standard.
-- **Out of scope:** `v2/_examples` and `v2/engineio/_examples`, which are not linted and
-  are replaced in v2 stage 2.5D. Known gaps of the rule:
+- **Out of scope:** the examples of v2, which `make -C v2 examples` lints, except the two
+  Redis examples. Known gaps of the rule:
   - golangci-lint checks only files in the default build: not the `conformance`-tagged
     tests, nor the `parser` files built only with `GOEXPERIMENT=jsonv2`
     (`json_mode_v2.go`, `json_mode_v2_pre127.go`, `json_methods_v2.go` and its test) or

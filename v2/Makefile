@@ -1,6 +1,7 @@
-# The example applications, and _examples/smoke, which tests them. The Redis examples are written against
-# the v1 API and do not build: they wait for the Redis adapter (stage 4b of docs/ROADMAP.md).
-EXAMPLES := $(filter-out _examples/redis-adapter%,$(patsubst %/go.mod,%,$(wildcard _examples/*/go.mod)))
+# The example applications, _examples/smoke, which tests them, and engineio/_examples, which is in the
+# v2 module, where ./... leaves it out. The Redis examples are written against the v1 API and do not
+# build: they wait for the Redis adapter (stage 4b of docs/ROADMAP.md).
+EXAMPLES := $(filter-out _examples/redis-adapter%,$(patsubst %/go.mod,%,$(wildcard _examples/*/go.mod))) engineio/_examples
 # Those with a copy of chat.go and of lifecycle.go.
 CHAT_EXAMPLES := $(filter $(EXAMPLES),$(patsubst %/chat.go,%,$(wildcard _examples/*/chat.go)))
 LIFECYCLE_EXAMPLES := $(patsubst %/lifecycle.go,%,$(wildcard _examples/*/lifecycle.go))
@@ -65,8 +66,8 @@ vuln:
 cover:
 	go test -count=1 -coverprofile=c.out ./... && go tool cover -html=c.out
 
-# Vet, format, lint and race tests of every example, each a module of its own that replaces the v2
-# module, and what else of the repository it uses, with this tree. The race tests of _examples/smoke
+# Vet, format, lint and race tests of every example. Each but engineio/_examples is a module of its own
+# that replaces the v2 module, and what else of the repository it uses, with this tree. The race tests of _examples/smoke
 # start the chat of each HTTP framework and use it with the Go client. The examples with the chat then
 # run with socket.io-client 4 (_examples/chat-test.mjs). Needs Node and examples-deps.
 .PHONY: examples

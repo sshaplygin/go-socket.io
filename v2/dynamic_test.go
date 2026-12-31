@@ -940,6 +940,66 @@ func TestDynamicNamespaces(t *testing.T) {
 		require.Equal(t, []string{` pattern="" socket=false`}, o.infos("WriteBufferFull"))
 	})
 
+	// The answer to a CONNECT for a child that exists does not fit beside the one of another CONNECT. The
+	// hook has the Pattern, which the metric takes in place of the name that the client chose.
+	t.Run("overflow of a child", func(t *testing.T) {
+		o := &observer{}
+		opts := Options{OutboundQueueBytes: controlBytes + len("/x1")}
+		o.watch(&opts)
+		f := start(t, opts)
+		h := newHold(t)
+		f.rule(DynamicNamespace{Pattern: "p", Match: under("/x"), Setup: func(_ context.Context, n *Namespace) error {
+			if n.Name() == "/x1" {
+				return n.Use(h.middleware)
+			}
+			return nil
+		}})
+		f.connect(f.dial(nil), "/x2")
+		p := f.dial(nil)
+		p.send("0/x1,")
+		h.next()
+		p.send("0/x2,")
+		require.Equal(t, "closed", p.next())
+		o.wait(t, "WriteBufferFull", 1)
+		require.Equal(t, []string{`/x2 pattern="p" socket=false`}, o.infos("WriteBufferFull"))
+		h.open()
+		f.idle()
+	})
+
+	// ConnectTimeout goes on when the CONNECT has created its namespace.
+	for _, blocks := range []string{"middleware", "OnConnect"} {
+		t.Run("blocked "+blocks+" of a new child", func(t *testing.T) {
+			atDeadline(t, 50*time.Millisecond, func(t *testing.T, timeout time.Duration) bool {
+				o := &observer{}
+				opts := Options{ConnectTimeout: timeout}
+				o.watch(&opts)
+				f := start(t, opts)
+				h := newHold(t)
+				f.rule(DynamicNamespace{Pattern: "p", Match: under("/x"), Setup: func(_ context.Context, n *Namespace) error {
+					if blocks == "middleware" {
+						return n.Use(h.middleware)
+					}
+					return n.OnConnect(h.run)
+				}})
+				p := f.dial(nil)
+				p.send("0/x,")
+				s, answer := h.nextOr(p)
+				if s == nil {
+					require.Equal(t, "4/x,"+deadlineError, answer)
+					return false // the deadline came before the callback
+				}
+				require.Equal(t, "4/x,"+deadlineError, p.next(), "the callback has not returned")
+				h.open()
+				err := of[error](o.wait(t, "ConnectEnd", 1)[0])
+				require.ErrorIs(t, err, context.DeadlineExceeded)
+				require.NotErrorIs(t, err, ErrUnknownNamespace)
+				require.Equal(t, []string{`/x pattern="p" socket=true context deadline exceeded`}, o.infos("ConnectEnd"))
+				f.settled(f.session(p.conn.ID()))
+				return true
+			})
+		})
+	}
+
 	ending := func(t *testing.T, f *fixture) {
 		t.Helper()
 		ctx, cancel := context.WithTimeout(bg, 20*time.Millisecond)
@@ -968,6 +1028,32 @@ func TestDynamicNamespaces(t *testing.T) {
 		built, _ := c.of("/x")
 		require.Zero(t, built)
 		require.Empty(t, f.log.all())
+	})
+
+	// Shutdown has begun during Setup and has not reached the session. A CONNECT_ERROR would keep the
+	// client from connecting again, and the failure is that of the shutdown.
+	t.Run("Shutdown before the drain of the session", func(t *testing.T) {
+		for name, result := range map[string]error{"Setup returns": nil, "Setup fails": errors.New("canceled")} {
+			t.Run(name, func(t *testing.T) {
+				f := start(t, Options{ConnectTimeout: time.Hour})
+				entered, release := make(chan struct{}), make(chan struct{})
+				f.rule(DynamicNamespace{Pattern: "p", Match: under("/x"), Setup: func(context.Context, *Namespace) error {
+					close(entered)
+					<-release
+					return result
+				}})
+				p := f.dial(nil)
+				p.send("0/x,")
+				receive(t, entered)
+				f.srv.mu.Lock()
+				f.srv.closing = true
+				f.srv.mu.Unlock()
+				close(release)
+				require.Equal(t, "closed", p.next(), "the client got an answer")
+				f.idle()
+				require.Empty(t, f.log.all())
+			})
+		}
 	})
 
 	t.Run("Shutdown during Match", func(t *testing.T) {

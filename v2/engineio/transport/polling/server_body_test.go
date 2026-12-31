@@ -3,6 +3,7 @@ package polling
 import (
 	"bufio"
 	"bytes"
+	"cmp"
 	"context"
 	"fmt"
 	"io"
@@ -15,6 +16,7 @@ import (
 	"testing/synctest"
 	"time"
 
+	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
 
@@ -67,9 +69,14 @@ func servePipe(t *testing.T, h http.Handler, readTimeout time.Duration) pipeServ
 // postEnd sends a POST and no more, and returns the status of the answer when the server has ended
 // the connection.
 func postEnd(c net.Conn, head, body string) (int, error) {
+	return requestEnd(c, http.MethodPost, head, body)
+}
+
+// requestEnd is postEnd for a request with any method.
+func requestEnd(c net.Conn, method, head, body string) (int, error) {
 	defer func() { _ = c.Close() }()
 	go func() { // fails when the server does not read all of it
-		_, _ = io.WriteString(c, "POST /?transport=polling HTTP/1.1\r\nHost: x\r\n"+head+"\r\n\r\n"+body)
+		_, _ = io.WriteString(c, method+" /?transport=polling HTTP/1.1\r\nHost: x\r\n"+head+"\r\n\r\n"+body)
 	}()
 	r := bufio.NewReader(c)
 	resp, err := http.ReadResponse(r, nil)
@@ -96,6 +103,7 @@ func TestServerUnfinishedPostEnds(t *testing.T) {
 	const unfinished = "Content-Length: 50"
 	for _, tc := range []struct {
 		name       string
+		method     string // POST when empty
 		head, body string
 		before     func(*serverConn, pipeServer) // the POST
 		during     func(*serverConn)             // 100 ms after its start
@@ -119,6 +127,7 @@ func TestServerUnfinishedPostEnds(t *testing.T) {
 			before: func(c *serverConn, _ pipeServer) { _ = c.Close() }},
 		{name: "closed after the check of ServeHTTP", head: unfinished, body: "4a", status: http.StatusBadRequest,
 			inOrigin: func(c *serverConn) { _ = c.Close() }},
+		{name: "another method", method: http.MethodPut, head: unfinished, body: "4a", status: http.StatusBadRequest},
 		{name: "stalled", head: unfinished, body: "4a", accepted: true, status: http.StatusBadRequest},
 		{name: "stalled, closed", head: unfinished, body: "4a", accepted: true, status: http.StatusBadRequest,
 			during: func(c *serverConn) { _ = c.Close() }},
@@ -163,7 +172,7 @@ func TestServerUnfinishedPostEnds(t *testing.T) {
 					}
 					c := ln.dial()
 					require.NoError(t, c.SetReadDeadline(start.Add(10*time.Second)))
-					status, err := postEnd(c, tc.head, tc.body)
+					status, err := requestEnd(c, cmp.Or(tc.method, http.MethodPost), tc.head, tc.body)
 					ended := time.Since(start)
 					wg.Wait()
 					require.NoError(t, err, "the server has not ended the connection after %v", ended)
@@ -171,6 +180,84 @@ func TestServerUnfinishedPostEnds(t *testing.T) {
 					require.Equal(t, tc.status, status)
 				})
 			})
+		}
+	}
+}
+
+// TestServerUnfinishedPostAfterAnother: what an earlier POST of the session has left behind, whether its
+// body was read whole or refused, does not take the bound from a later one. The test watches the
+// connection of the later one.
+func TestServerUnfinishedPostAfterAnother(t *testing.T) {
+	const deadline = 600 * time.Millisecond
+	const chunked = "Transfer-Encoding: chunked"
+	big := "4" + strings.Repeat("a", 150) // over MaxPayload; 0x97 bytes
+	first := map[string]struct {
+		head, body string
+		status     int
+	}{
+		"a whole POST":   {"Content-Length: 2", "4a", http.StatusOK},
+		"a refused POST": {chunked, "97\r\n" + big + "\r\n0\r\n\r\n", http.StatusRequestEntityTooLarge},
+	}
+	for _, tc := range []struct {
+		name       string
+		head, body string
+		overlap    bool // another unfinished POST is in progress
+		status     int
+	}{
+		{"chunked, over the limit", chunked, "c8\r\n" + big, false, http.StatusRequestEntityTooLarge},
+		{"content type", "Content-Type: application/octet-stream\r\nContent-Length: 50", "4a", false, http.StatusBadRequest},
+		{"overlap", "Content-Length: 50", "4a", true, http.StatusBadRequest},
+		{"stalled", "Content-Length: 50", "4a", false, http.StatusBadRequest},
+	} {
+		for name, before := range first {
+			for _, same := range []bool{true, false} {
+				t.Run(fmt.Sprintf("%s after %s, same connection %t", tc.name, name, same), func(t *testing.T) {
+					synctest.Test(t, func(t *testing.T) {
+						conn := newServerConn(&Transport{MaxPayload: 100}, httptest.NewRequest(http.MethodGet, "/", nil))
+						ln := servePipe(t, conn, 0)
+						start := time.Now()
+						require.NoError(t, conn.SetReadDeadline(start.Add(deadline)))
+						var wg sync.WaitGroup
+						defer func() { _ = conn.Close(); wg.Wait() }()
+						wg.Go(func() {
+							if _, _, r, err := conn.NextReader(); err == nil {
+								_ = r.Close()
+							}
+						})
+						dial := func() net.Conn {
+							c := ln.dial()
+							require.NoError(t, c.SetDeadline(start.Add(10*time.Second)))
+							return c
+						}
+
+						c := dial()
+						defer func() { _ = c.Close() }()
+						_, err := io.WriteString(c, "POST / HTTP/1.1\r\nHost: x\r\n"+before.head+"\r\n\r\n"+before.body)
+						require.NoError(t, err)
+						resp, err := http.ReadResponse(bufio.NewReader(c), nil) // the server sends nothing after it
+						require.NoError(t, err)
+						_, err = io.Copy(io.Discard, resp.Body)
+						require.NoError(t, err)
+						require.Equal(t, before.status, resp.StatusCode)
+						if !same {
+							c = dial()
+						}
+						if tc.overlap {
+							other := dial()
+							wg.Go(func() {
+								_, err := postEnd(other, "Content-Length: 50", "4a")
+								assert.NoError(t, err, "the end of the other connection")
+								assert.InDelta(t, deadline.Milliseconds(), time.Since(start).Milliseconds(), 40)
+							})
+							time.Sleep(10 * time.Millisecond) // the server reads its body
+						}
+						status, err := postEnd(c, tc.head, tc.body)
+						require.NoError(t, err, "the server has not ended the connection after %v", time.Since(start))
+						require.Equal(t, tc.status, status)
+						require.InDelta(t, deadline.Milliseconds(), time.Since(start).Milliseconds(), 40)
+					})
+				})
+			}
 		}
 	}
 }
@@ -361,6 +448,7 @@ func TestServerRequestBodyTimeoutPlainWriter(t *testing.T) {
 // the request, and the client stops before the end of the request. The POST has its answer, but the
 // connection still ends in time: net/http reads the rest of the request before the answer leaves.
 func TestServerReplacedBody(t *testing.T) {
+	whole := func(r *http.Request) { r.Body = io.NopCloser(r.Body) }
 	limited := func(r *http.Request) { r.Body = io.NopCloser(io.LimitReader(r.Body, 3)) }
 	readFirst := func(r *http.Request) {
 		b, _ := io.ReadAll(io.LimitReader(r.Body, 3))
@@ -375,7 +463,9 @@ func TestServerReplacedBody(t *testing.T) {
 		replace func(*http.Request)
 		timeout time.Duration
 		reads   []time.Duration // of http.Server.ReadTimeout
-		head    string
+		head    string          // that of 50 bytes, of which five come, when empty
+		body    string          // the five bytes when empty
+		paused  bool            // by an upgrade
 		status  int
 		ends    time.Duration // the read deadline of the session is 600 ms
 	}{
@@ -388,14 +478,23 @@ func TestServerReplacedBody(t *testing.T) {
 			status: http.StatusOK, ends: 600 * time.Millisecond},
 		{name: "limited, malformed", replace: func(r *http.Request) { r.Body = io.NopCloser(io.LimitReader(r.Body, 0)) },
 			reads: []time.Duration{0, 5 * time.Second}, status: http.StatusBadRequest, ends: 600 * time.Millisecond},
-		{name: "limited, refused", replace: limited, reads: []time.Duration{0, 5 * time.Second}, head: "Content-Type: application/octet-stream\r\n",
+		{name: "limited, content type", replace: limited, reads: []time.Duration{0, 5 * time.Second},
+			head: "Content-Type: application/octet-stream\r\nContent-Length: 50", status: http.StatusBadRequest, ends: 600 * time.Millisecond},
+		{name: "limited, paused", replace: limited, reads: []time.Duration{0, 5 * time.Second}, paused: true,
 			status: http.StatusBadRequest, ends: 600 * time.Millisecond},
+		{name: "whole, over the limit", replace: whole, reads: []time.Duration{0, 5 * time.Second}, head: "Transfer-Encoding: chunked",
+			body: "c8\r\n4" + strings.Repeat("a", 150), status: http.StatusRequestEntityTooLarge, ends: 600 * time.Millisecond},
+		{name: "whole, over the limit", replace: whole, reads: []time.Duration{200 * time.Millisecond}, head: "Transfer-Encoding: chunked",
+			body: "c8\r\n4" + strings.Repeat("a", 150), status: http.StatusRequestEntityTooLarge, ends: 200 * time.Millisecond},
 	} {
 		for _, readTimeout := range tc.reads {
 			t.Run(tc.name+", ReadTimeout "+readTimeout.String(), func(t *testing.T) {
 				synctest.Test(t, func(t *testing.T) {
-					conn := newServerConn(&Transport{RequestBodyTimeout: tc.timeout}, httptest.NewRequest(http.MethodGet, "/", nil))
+					conn := newServerConn(&Transport{RequestBodyTimeout: tc.timeout, MaxPayload: 100}, httptest.NewRequest(http.MethodGet, "/", nil))
 					defer func() { _ = conn.Close() }()
+					if tc.paused {
+						conn.Pause()
+					}
 					ln := servePipe(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 						tc.replace(r)
 						conn.ServeHTTP(w, r)
@@ -409,7 +508,7 @@ func TestServerReplacedBody(t *testing.T) {
 					}()
 					c := ln.dial()
 					require.NoError(t, c.SetReadDeadline(start.Add(10*time.Second)))
-					status, err := postEnd(c, tc.head+"Content-Length: 50", "4abcd")
+					status, err := postEnd(c, cmp.Or(tc.head, "Content-Length: 50"), cmp.Or(tc.body, "4abcd"))
 					require.NoError(t, err)
 					require.Equal(t, tc.status, status)
 					require.InDelta(t, tc.ends.Milliseconds(), time.Since(start).Milliseconds(), 40)

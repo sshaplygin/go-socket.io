@@ -387,14 +387,14 @@ func (e *spokenError) Unwrap() error { return e.error }
 func (s *Server) settle(c *creation, n *Namespace, adapter Adapter, err error) {
 	var failed error
 	if err != nil {
-		failed = fmt.Errorf("socketio: namespace %q: %w", n.name, err)
+		failed = fmt.Errorf("socketio: namespace %q: %w", n.label(), err)
 	}
 	if failed == nil && s.register(c, n, adapter) {
 		return
 	}
 	if s.fail(c, n, adapter, err, failed) {
 		defer s.logging.leave()
-		s.log.WarnContext(s.ctx, "socketio: unhandled error", "nsp", clip(n.name, loggedName), "err", failed)
+		s.log.WarnContext(s.ctx, "socketio: unhandled error", "nsp", clip(n.label(), loggedName), "err", failed)
 	}
 }
 
@@ -461,13 +461,13 @@ func (s *Server) register(c *creation, n *Namespace, adapter Adapter) bool {
 // that creation. adapter and err are nil when the factory was not called.
 func (s *Server) discard(n *Namespace, adapter Adapter, err error) error {
 	if err != nil {
-		return fmt.Errorf("socketio: namespace %q: %w: %w", n.name, ErrNamespaceClosed, err)
+		return fmt.Errorf("socketio: namespace %q: %w: %w", n.label(), ErrNamespaceClosed, err)
 	}
 	if adapter != nil {
 		n.adapter = adapter // nobody else has n
 		s.closeLast(n)
 	}
-	return fmt.Errorf("socketio: namespace %q: %w", n.name, ErrNamespaceClosed)
+	return fmt.Errorf("socketio: namespace %q: %w", n.label(), ErrNamespaceClosed)
 }
 
 // begin marks the start of shutdown and returns the open sessions; no session is added to
@@ -673,7 +673,7 @@ func (s *Server) closeLast(n *Namespace) {
 func (s *Server) closeAdapter(n *Namespace) error {
 	result := make(chan error, 1)
 	go func() {
-		wrap := func(err error) error { return fmt.Errorf("socketio: namespace %q: close adapter: %w", n.name, err) }
+		wrap := func(err error) error { return fmt.Errorf("socketio: namespace %q: close adapter: %w", n.label(), err) }
 		err := wrap(errAdapterExited)
 		defer func() { result <- err }()
 		if failure := n.adapter.Close(); failure != nil {

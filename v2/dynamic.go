@@ -48,8 +48,10 @@ type DynamicNamespace struct {
 	// apply: ctx is that of the server and ends when Shutdown or Close begins, n has no adapter yet, so
 	// Setup does not broadcast on it, and it does not call Server.Namespace for the name of n, which
 	// would wait for itself. The clients that connect to one name at the same time share one call. After
-	// an error, which the server logs, they are refused with the message "internal error", nothing is
-	// registered and the next CONNECT calls Setup again. Nil registers nothing.
+	// an error, which the server logs and Hooks.ConnectEnd gets, they are refused with the message
+	// "internal error", nothing is registered and the next CONNECT calls Setup again. The server adds the
+	// name up to the first brace to the error, because it can hold credentials (Match). Nil registers
+	// nothing.
 	Setup func(ctx context.Context, n *Namespace) error
 
 	// Max bounds the children at a time, those being created included and the permanent ones not. A
@@ -279,6 +281,15 @@ func (s *Server) unregister(k *child, turn int) bool {
 	s.mu.Unlock()
 	close(reported)
 	return true
+}
+
+// label is the name of n in the text of an error. A client has chosen that of a dynamic namespace, and
+// one that was not created can have credentials in it (withoutPayload).
+func (n *Namespace) label() string {
+	if n.child == nil || n.registered.Load() || n.removed.Load() {
+		return n.name
+	}
+	return clip(withoutPayload(n.name), loggedName)
 }
 
 // info identifies n for the hooks and observers.

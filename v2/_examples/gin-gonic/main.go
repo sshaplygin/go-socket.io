@@ -1,8 +1,14 @@
+// Command gin-gonic is the chat on gin.
 package main
 
 import (
-	"log"
+	"context"
+	"errors"
+	"flag"
 	"net/http"
+	"os"
+	"os/signal"
+	"syscall"
 
 	"github.com/gin-gonic/gin"
 
@@ -10,24 +16,27 @@ import (
 )
 
 func main() {
-	router := gin.New()
-
-	server := socketio.NewServer(nil)
-
-	registerChat(server)
-
-	go func() {
-		if err := server.Serve(); err != nil {
-			log.Fatalf("socketio listen error: %s\n", err)
-		}
-	}()
-	defer server.Close()
-
-	router.GET("/socket.io/*any", gin.WrapH(server))
-	router.POST("/socket.io/*any", gin.WrapH(server))
-	router.StaticFS("/public", http.Dir("../asset"))
-
-	if err := router.Run(":8000"); err != nil {
-		log.Fatal("failed run app: ", err)
+	addr := flag.String("addr", ":8000", "address of the server")
+	flag.Parse()
+	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+	defer stop()
+	if err := run(ctx, *addr); err != nil {
+		panic(err)
 	}
+}
+
+func run(ctx context.Context, addr string) error {
+	srv, err := socketio.NewServer(socketio.Options{})
+	if err != nil {
+		return err
+	}
+	if err := registerChat(ctx, srv); err != nil {
+		return errors.Join(err, srv.Close())
+	}
+
+	router := gin.New()
+	router.GET("/socket.io/*any", gin.WrapH(srv))
+	router.POST("/socket.io/*any", gin.WrapH(srv))
+	router.StaticFS("/public", http.Dir("../asset"))
+	return serve(ctx, srv, &http.Server{Addr: addr, Handler: router})
 }

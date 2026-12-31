@@ -1,6 +1,9 @@
-# The example applications of the v2 API. All others are written against the v1 API.
-EXAMPLES := _examples/admin _examples/observability
-LEGACY_EXAMPLES := $(filter-out $(EXAMPLES),$(patsubst %/go.mod,%,$(wildcard _examples/*/go.mod)))
+# The example applications. The Redis examples and _examples/client are written against the v1 API and do
+# not build: they wait for the Redis adapter (stage 4b of docs/ROADMAP.md) and the Go client (2.3C).
+EXAMPLES := $(filter-out _examples/redis-adapter%,$(patsubst %/go.mod,%,$(wildcard _examples/*/go.mod)))
+# Those with a copy of chat.go and of lifecycle.go.
+CHAT_EXAMPLES := $(filter $(EXAMPLES),$(patsubst %/chat.go,%,$(wildcard _examples/*/chat.go)))
+LIFECYCLE_EXAMPLES := $(patsubst %/lifecycle.go,%,$(wildcard _examples/*/lifecycle.go))
 EXPERIMENTS := $(patsubst %/go.mod,%,$(wildcard _experiments/*/go.mod))
 CONTRIB := $(patsubst %/go.mod,%,$(wildcard contrib/*/go.mod))
 
@@ -50,8 +53,6 @@ vet:
 	@set -e; for os in linux darwin windows; do echo "==> GOOS=$$os"; GOOS=$$os go vet ./...; done
 	go vet -tags conformance ./internal/conformance
 
-# LEGACY_EXAMPLES are not scanned: they are written against the v1 API, which the v2 root
-# package does not have, and do not build until stage 2.5D migrates them (docs/ROADMAP.md, 2.0).
 .PHONY: vuln
 vuln:
 	set -e; \
@@ -64,22 +65,24 @@ vuln:
 cover:
 	go test -count=1 -coverprofile=c.out ./... && go tool cover -html=c.out
 
-# Vet, format, lint and race tests of every example of the v2 API, each a module of its own that
-# replaces the v2 module, and contrib/otel, with this tree.
-#
-# LEGACY_EXAMPLES are written against the v1 API, which stage 2.0 removed from the v2 root
-# package (v1 is the module at the repository root), so they are not built or tested until stage
-# 2.5D migrates them. The check that every chat.go is identical to
-# _examples/default-http/chat.go still runs, on the files only.
+# Vet, format, lint and race tests of every example, each a module of its own that replaces the v2
+# module, and what else of the repository it uses, with this tree. The examples with the chat then run
+# with socket.io-client 4 (_examples/chat-test.mjs). Needs Node and examples-deps.
 .PHONY: examples
 examples:
-	@set -e; for d in $(LEGACY_EXAMPLES); do cmp $$d/chat.go _examples/default-http/chat.go; done
+	@set -e; for d in $(CHAT_EXAMPLES); do cmp $$d/chat.go _examples/default-http/chat.go; done
+	@set -e; for d in $(LIFECYCLE_EXAMPLES); do cmp $$d/lifecycle.go _examples/default-http/lifecycle.go; done
 	@set -e; for d in $(EXAMPLES); do \
 		echo "==> $$d"; \
 		(cd $$d && go vet ./... && test -z "$$(gofmt -s -l . | tee /dev/stderr)" \
 			&& golangci-lint run --config "$(CURDIR)/.golangci.yml" ./... \
 			&& go test -race -count=1 ./...); \
 	done
+	node _examples/chat-test.mjs $(CHAT_EXAMPLES)
+
+.PHONY: examples-deps
+examples-deps:
+	npm ci --ignore-scripts --no-audit --no-fund --prefix _examples
 
 # The package graph check of docs/API.md: no import cycle and the layering of the
 # roadmap (the root never imports adapter/, adaptertest/, client/, contrib/ or

@@ -112,7 +112,7 @@ func with(changes map[string]string) map[string]string {
 
 var fullV1 = map[string]string{
 	"v1": "true", "v1_packages": "./...", "gates_v1": "true", "examples_v1": "true",
-	"conformance": "true", "browser_v1": "true", "migrate_v2": "true",
+	"conformance": "true", "browser_v1": "true", "examples_v2": "true", "migrate_v2": "true",
 }
 
 var fullV2 = map[string]string{
@@ -151,12 +151,12 @@ func TestClassify(t *testing.T) {
 		{name: "function body of a leaf package", edit: map[string]string{
 			"adapter/adapter.go": "package adapter\n\nfunc Broadcast() int { return 2 }\n",
 		}, want: with(map[string]string{
-			"migrate_v2": "true", "v1": "true", "v1_packages": "./adapter", "examples_v1": "true", "conformance": "true",
+			"migrate_v2": "true", "examples_v2": "true", "v1": "true", "v1_packages": "./adapter", "examples_v1": "true", "conformance": "true",
 		})},
 		{name: "package imported by the server root", edit: map[string]string{
 			"parser/parser.go": "package parser\n\n// Parse parses.\nfunc Parse(s string) int {\n\treturn len(s) + 1\n}\n",
 		}, want: with(map[string]string{
-			"migrate_v2": "true", "v1": "true", "v1_packages": ". ./engineio ./parser", "examples_v1": "true",
+			"migrate_v2": "true", "examples_v2": "true", "v1": "true", "v1_packages": ". ./engineio ./parser", "examples_v1": "true",
 			"conformance": "true", "browser_v1": "true", "bench_v1": "./parser", "changed": "true",
 		})},
 		// Comments that linters read run lint only.
@@ -182,28 +182,28 @@ func TestClassify(t *testing.T) {
 		{name: "compiler directive", edit: map[string]string{
 			"parser/parser.go": "package parser\n\n// Parse parses.\n//\n//go:noinline\nfunc Parse(s string) int {\n\treturn len(s)\n}\n",
 		}, want: with(map[string]string{
-			"migrate_v2": "true", "v1": "true", "v1_packages": ". ./engineio ./parser", "examples_v1": "true",
+			"migrate_v2": "true", "examples_v2": "true", "v1": "true", "v1_packages": ". ./engineio ./parser", "examples_v1": "true",
 			"conformance": "true", "browser_v1": "true", "bench_v1": "./parser", "changed": "true",
 		})},
 		{name: "line directive", edit: map[string]string{
 			"adapter/adapter.go": "package adapter\n\n//line broadcast.go:10\nfunc Broadcast() int { return 1 }\n",
 		}, want: with(map[string]string{
-			"migrate_v2": "true", "v1": "true", "v1_packages": "./adapter", "examples_v1": "true", "conformance": "true",
+			"migrate_v2": "true", "examples_v2": "true", "v1": "true", "v1_packages": "./adapter", "examples_v1": "true", "conformance": "true",
 		})},
 		{name: "block line directive", edit: map[string]string{
 			"adapter/adapter.go": "package adapter\n\n/*line broadcast.go:10*/\nfunc Broadcast() int { return 1 }\n",
 		}, want: with(map[string]string{
-			"migrate_v2": "true", "v1": "true", "v1_packages": "./adapter", "examples_v1": "true", "conformance": "true",
+			"migrate_v2": "true", "examples_v2": "true", "v1": "true", "v1_packages": "./adapter", "examples_v1": "true", "conformance": "true",
 		})},
 		{name: "embed pattern", edit: map[string]string{
 			"adapter/embed.go": "package adapter\n\nimport _ \"embed\"\n\n//go:embed *.go\nvar source string\n",
 		}, want: with(map[string]string{
-			"migrate_v2": "true", "v1": "true", "v1_packages": "./adapter", "examples_v1": "true", "conformance": "true",
+			"migrate_v2": "true", "examples_v2": "true", "v1": "true", "v1_packages": "./adapter", "examples_v1": "true", "conformance": "true",
 		})},
 		{name: "cgo preamble comment", edit: map[string]string{
 			"native/native.go": "package native\n\n/*\n#define ANSWER 43\n*/\nimport \"C\"\n\nfunc Answer() int { return 42 }\n",
 		}, want: with(map[string]string{
-			"migrate_v2": "true", "v1": "true", "v1_packages": "./native", "examples_v1": "true", "conformance": "true",
+			"migrate_v2": "true", "examples_v2": "true", "v1": "true", "v1_packages": "./native", "examples_v1": "true", "conformance": "true",
 		})},
 		{name: "legacy build constraint", edit: map[string]string{
 			"adapter/adapter.go": "// +build linux\n\npackage adapter\n\nfunc Broadcast() int { return 1 }\n",
@@ -211,20 +211,20 @@ func TestClassify(t *testing.T) {
 		{name: "server root", edit: map[string]string{
 			"server.go": "package m\n\nimport \"example.com/m/engineio\"\n\nfunc Serve() int { return engineio.Open() + 1 }\n",
 		}, want: with(map[string]string{
-			"migrate_v2": "true", "v1": "true", "v1_packages": ".", "examples_v1": "true", "conformance": "true", "browser_v1": "true",
+			"migrate_v2": "true", "examples_v2": "true", "v1": "true", "v1_packages": ".", "examples_v1": "true", "conformance": "true", "browser_v1": "true",
 		})},
 		// The browser job runs the js/wasm tests of internal/browsertest and
 		// engineio/transport/browser against a fixture server that imports the root package.
 		{name: "js-only file of the browser transport", edit: map[string]string{
 			"engineio/transport/browser/dial_js.go": "package browser\n\n// dial uses the browser.\nfunc dial() int { return 2 }\n",
 		}, want: with(map[string]string{
-			"migrate_v2": "true", "v1": "true", "v1_packages": "./client ./engineio/transport/browser", "examples_v1": "true",
+			"migrate_v2": "true", "examples_v2": "true", "v1": "true", "v1_packages": "./client ./engineio/transport/browser", "examples_v1": "true",
 			"conformance": "true", "browser_v1": "true",
 		})},
 		{name: "client", edit: map[string]string{
 			"client/client.go": "package client\n\n// Dial dials.\nfunc Dial() int { return 2 }\n",
 		}, want: with(map[string]string{
-			"migrate_v2": "true", "v1": "true", "v1_packages": "./client", "examples_v1": "true", "conformance": "true", "browser_v1": "true",
+			"migrate_v2": "true", "examples_v2": "true", "v1": "true", "v1_packages": "./client", "examples_v1": "true", "conformance": "true", "browser_v1": "true",
 		})},
 		{name: "browser test", edit: map[string]string{
 			"internal/browsertest/client_js_test.go": "package browsertest\n\nimport (\n\t\"testing\"\n\n\t\"example.com/m/client\"\n)\n\nfunc TestClient(t *testing.T) { _ = client.Dial() + 1 }\n",
@@ -334,7 +334,7 @@ func TestClassify(t *testing.T) {
 			})},
 		{name: "renamed file", moves: [][2]string{{"adapter/adapter.go", "adapter/broadcast.go"}},
 			want: with(map[string]string{
-				"migrate_v2": "true", "v1": "true", "v1_packages": "./adapter", "examples_v1": "true", "conformance": "true",
+				"migrate_v2": "true", "examples_v2": "true", "v1": "true", "v1_packages": "./adapter", "examples_v1": "true", "conformance": "true",
 			})},
 		{name: "comment in a shared file", edit: map[string]string{
 			"engineio/errors.go": "package engineio\n\n// ErrX is shared.\nvar ErrX = 1\n",
@@ -363,12 +363,12 @@ func TestClassify(t *testing.T) {
 			want: merge(fullV2)},
 		{name: "assembly source", edit: map[string]string{"parser/parse_amd64.s": "#include \"textflag.h\"\n"},
 			want: with(map[string]string{
-				"migrate_v2": "true", "v1": "true", "v1_packages": ". ./engineio ./parser", "examples_v1": "true",
+				"migrate_v2": "true", "examples_v2": "true", "v1": "true", "v1_packages": ". ./engineio ./parser", "examples_v1": "true",
 				"conformance": "true", "browser_v1": "true", "bench_v1": "./parser", "changed": "true",
 			})},
 		{name: "C source", edit: map[string]string{"adapter/native.c": "int answer(void) { return 42; }\n"},
 			want: with(map[string]string{
-				"migrate_v2": "true", "v1": "true", "v1_packages": "./adapter", "examples_v1": "true", "conformance": "true",
+				"migrate_v2": "true", "examples_v2": "true", "v1": "true", "v1_packages": "./adapter", "examples_v1": "true", "conformance": "true",
 			})},
 		{name: "dependabot", edit: map[string]string{".github/dependabot.yml": "version: 2\nupdates: []\n"}, want: none},
 		// gates_v2 is false when the root package is selected (test-v2 runs the gate tests)
@@ -399,6 +399,8 @@ func TestClassify(t *testing.T) {
 		{name: "v2 example copy", edit: map[string]string{"v2/_examples/x/chat.go": "package main\n\nfunc chat() { println() }\n"},
 			want: with(map[string]string{"v2": "true", "examples_v2": "true"})},
 		{name: "v2 example comment", edit: map[string]string{"v2/_examples/x/main.go": "package main\n\n// main runs.\nfunc main() {}\n"},
+			want: with(map[string]string{"examples_v2": "true"})},
+		{name: "pinned clients of the v2 examples", edit: map[string]string{"v2/_examples/package.json": "{\"private\": true}\n"},
 			want: with(map[string]string{"examples_v2": "true"})},
 		{name: "v2 example page", edit: map[string]string{"v2/_examples/x/index.html": "<title>x</title>\n"},
 			want: with(map[string]string{"examples_v2": "true"})},
@@ -533,8 +535,8 @@ func TestFull(t *testing.T) {
 		t.Fatal(err)
 	}
 	want := "v1=true\nv1_packages=./...\ngates_v1=true\nexamples_v1=true\nconformance=true\nbrowser_v1=true\nbench_v1=./...\n" +
-		"v2=true\nv2_packages=./...\ngates_v2=true\nexamples_v2=true\nexperiments_v2=true\ncontrib_v2=true\nconformance_v2=true\nbrowser_v2=true\nbench_v2=./...\n" +
-		"migrate_v2=true\nsync=true\nchanged=true\n"
+		"v2=true\nv2_packages=./...\ngates_v2=true\nexperiments_v2=true\ncontrib_v2=true\nconformance_v2=true\nbrowser_v2=true\nbench_v2=./...\n" +
+		"examples_v2=true\nmigrate_v2=true\nsync=true\nchanged=true\n"
 	if stdout.String() != want {
 		t.Fatalf("got\n%s\nwant\n%s", stdout.String(), want)
 	}

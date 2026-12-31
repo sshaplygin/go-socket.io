@@ -5,6 +5,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"net/url"
+	"slices"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -242,4 +243,86 @@ func TestClientCloseSessionSilentServer(t *testing.T) {
 	assert.Less(t, took, 2*time.Second)
 	assert.Less(t, <-read, time.Second)
 	assert.Equal(t, []string{"1"}, posts())
+}
+
+// TestPausedClientKeepsSession: a poll response that a paused client cannot use, because it is
+// malformed or over the limit, ends nothing: the client sends no CLOSE, and after Resume the
+// session goes on in both directions.
+func TestPausedClientKeepsSession(t *testing.T) {
+	for name, body := range map[string]string{
+		"malformed":       "9",
+		"over MaxPayload": "4" + strings.Repeat("a", payload.DefaultMaxPayload),
+		"usable":          "4dropped", // Pause drops it too: the server sends it before it can know of the pause
+	} {
+		t.Run(name, func(t *testing.T) {
+			polled, release, released := make(chan struct{}), make(chan struct{}), make(chan struct{})
+			var polls atomic.Int32
+			c, all := dialClosing(t, func(w http.ResponseWriter, r *http.Request) {
+				switch polls.Add(1) {
+				case 1:
+					close(polled)
+					<-release
+					_, _ = io.WriteString(w, body)
+				case 2:
+					_, _ = io.WriteString(w, "4after")
+				default:
+					<-r.Context().Done()
+				}
+			}, nil, func(c *clientConn) {
+				c.httpClient = &http.Client{Transport: &closeNotifier{closed: released}}
+			})
+			posts := func() []string { // a pause ends the POST that waits for packets with a NOOP
+				return slices.DeleteFunc(all(), func(body string) bool { return body == "6" })
+			}
+			<-polled
+			c.Pause()
+			close(release)
+			<-released // the last step of the poll that Resume does not wait for
+			assert.Empty(t, posts())
+			assert.False(t, c.Closed())
+			_, _, _, err := c.NextReader()
+			require.Error(t, err, "paused")
+			require.NotErrorIs(t, err, io.EOF)
+
+			c.Resume()
+			_, _, r, err := c.NextReader()
+			require.NoError(t, err)
+			b, _ := io.ReadAll(r)
+			require.NoError(t, r.Close())
+			assert.Equal(t, "after", string(b))
+			w, err := c.NextWriter(frame.String, packet.MESSAGE)
+			require.NoError(t, err)
+			_, _ = io.WriteString(w, "answer")
+			require.NoError(t, w.Close())
+			require.NoError(t, c.CloseSession())
+			assert.Equal(t, []string{"4answer", "1"}, posts())
+		})
+	}
+}
+
+// closeNotifier closes closed when the client closes the body of its second response, the one
+// after OPEN.
+type closeNotifier struct {
+	responses atomic.Int32
+	closed    chan struct{}
+}
+
+func (n *closeNotifier) RoundTrip(r *http.Request) (*http.Response, error) {
+	resp, err := http.DefaultTransport.RoundTrip(r)
+	if err == nil && n.responses.Add(1) == 2 {
+		resp.Body = &notifiedBody{ReadCloser: resp.Body, closed: n.closed}
+	}
+	return resp, err
+}
+
+type notifiedBody struct {
+	io.ReadCloser
+	once   sync.Once
+	closed chan struct{}
+}
+
+func (b *notifiedBody) Close() error {
+	err := b.ReadCloser.Close()
+	b.once.Do(func() { close(b.closed) })
+	return err
 }

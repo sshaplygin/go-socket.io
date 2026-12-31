@@ -220,7 +220,7 @@ func TestClientExit(t *testing.T) {
 			})
 
 			t.Run("log handler of the reader, "+name, func(t *testing.T) {
-				f := start(t, tr, engineio.Options{})
+				f := start(t, tr, engineio.Options{}, WithReconnection(false))
 				f.log.watch("socketio: packet dropped", act(f))
 				calls := f.watch()
 				p := f.connect("a")
@@ -239,7 +239,7 @@ func TestClientExit(t *testing.T) {
 			})
 
 			t.Run("log handler of a violation, "+name, func(t *testing.T) {
-				f := start(t, tr, engineio.Options{})
+				f := start(t, tr, engineio.Options{}, WithReconnection(false))
 				f.log.watch("socketio: unhandled error", act(f))
 				calls := f.watch()
 				p := f.connect("a")
@@ -256,7 +256,7 @@ func TestClientExit(t *testing.T) {
 	t.Run("log handler of an emit", func(t *testing.T) {
 		g := &gated{Transport: websocket.Default}
 		g.shut()()
-		f := start(t, g, engineio.Options{}, WithWriteBufferSize(1))
+		f := start(t, g, engineio.Options{}, WithWriteBufferSize(1), WithReconnection(false))
 		p := f.connect("a")
 		f.queued(0)
 		t.Cleanup(g.shut())

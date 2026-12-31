@@ -31,6 +31,11 @@ func UseGoClient(ctx context.Context) error {
 		client.WithMaxMessageSize(1 << 20),
 		client.WithLogger(slog.Default()),
 		client.WithTransports(polling.Default, websocket.Default),
+		client.WithReconnection(true),
+		client.WithReconnectionAttempts(10),
+		client.WithReconnectionDelay(time.Second),
+		client.WithReconnectionDelayMax(5 * time.Second),
+		client.WithRandomizationFactor(0.5),
 	}
 	c, err := client.New("http://127.0.0.1:8000/chat", options...)
 	if errors.Is(err, client.ErrEmptyAddr) || err != nil {
@@ -42,6 +47,10 @@ func UseGoClient(ctx context.Context) error {
 	})
 	c.OnDisconnect(func(_ context.Context, cl *client.Client, reason string) { _, _ = cl.ID(), reason })
 	c.OnError(func(context.Context, *client.Client, error) {})
+	c.OnReconnectAttempt(func(attempt int) { _ = attempt })
+	c.OnReconnect(func(attempt int) { _ = attempt })
+	c.OnReconnectError(func(err error) { _ = errors.Is(err, client.ErrConnectTimeout) })
+	c.OnReconnectFailed(func() {})
 	if err := MessageEvent.HandleClient(c, func(context.Context, sio.Endpoint, Message) error { return nil }); err != nil {
 		return err
 	}

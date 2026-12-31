@@ -40,6 +40,9 @@ type session struct {
 	out   sio.Queue
 	state sessionState
 	limit *time.Timer // of the drain
+	// recovers tells that a loss starts a reconnection: the server has acknowledged a CONNECT, or a
+	// reconnection has opened the session.
+	recovers bool
 }
 
 // drain lets the writer close an open session once farewells and what is queued before them are
@@ -213,7 +216,11 @@ func (ses *session) handle(p parser.Packet) error {
 		refusal = rejection(p.Data)
 	}
 	taken, err := ses.receive(p, id, refusal)
-	if err == nil && !taken {
+	switch {
+	case errors.Is(err, errDisconnected): // no call of Connect has to be there
+		ses.unhandled(p.Namespace, err)
+		return nil
+	case err == nil && !taken:
 		ses.c.log.Log(context.Background(), slog.LevelDebug, "socketio: packet dropped",
 			"sid", ses.conn.ID(), "nsp", p.Namespace, "type", p.Type.String())
 	}
@@ -221,8 +228,9 @@ func (ses *session) handle(p parser.Packet) error {
 }
 
 // receive does what the state of the namespace of p demands (docs/ROADMAP.md, 2.3 v1 continuity,
-// Packets by state). It reports whether p had a receiver. A session that the client has left
-// drops everything, without a record.
+// Packets by state). It reports whether p had a receiver, and errDisconnected for a DISCONNECT in
+// place of the ack of a reconnection. A session that the client has left drops everything, without
+// a record.
 func (ses *session) receive(p parser.Packet, id socketio.SocketID, refusal *socketio.ConnectError) (taken bool, err error) {
 	c := ses.c
 	c.mu.Lock()
@@ -250,7 +258,11 @@ func (ses *session) receive(p parser.Packet, id socketio.SocketID, refusal *sock
 		}
 		s.refused(refusal)
 	case parser.Disconnect:
+		if pending && ses.recovers {
+			err = errDisconnected
+		}
 		c.shut(errDisconnected, socketio.DisconnectReasonServerDisconnect, false)
+		return true, err
 	case parser.Event:
 		return true, s.arrived(p)
 	case parser.Ack:

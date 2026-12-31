@@ -12,8 +12,8 @@ namespaces it has created and shuts down. The application can authenticate a cli
 or reject it and learn of its end, handle its events with typed handlers, send events, wait for
 acknowledgements, broadcast to rooms, read the handshake of a socket and store data with it,
 handle the errors, close the connection of a client and observe all of it with hooks. The Go client,
-package `client`, connects to one namespace, sends and handles events and waits for
-acknowledgements; it does not reconnect yet. The working v1 server and client are the module at the
+package `client`, connects to one namespace, sends and handles events, waits for
+acknowledgements and reconnects after the loss of its session. The working v1 server and client are the module at the
 repository root, `github.com/sshaplygin/go-socket.io`: see the [v1 README](../README.md).
 
 This is a maintained fork of the archived `googollee/go-socket.io`. The plan for v2 is in

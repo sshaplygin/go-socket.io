@@ -17,7 +17,7 @@ type socketState int
 
 const (
 	fresh     socketState = iota // no Connect yet: what is emitted waits
-	expected                     // wanted, and no CONNECT sent
+	expected                     // wanted, and no CONNECT sent: Connect dials, or a reconnection runs
 	pending                      // the CONNECT is sent
 	connected                    // the server has acknowledged it
 	ended                        // until the next Connect
@@ -39,6 +39,7 @@ type socket struct {
 	held     []*emission // emitted without a connection; they have their budget in Client.out
 	requests int         // that wait for an answer, held or sent
 	nextID   uint64      // of a request; it goes on across connections, so a late answer completes no other request
+	ends     int         // connections that have ended
 
 	// The worker (work).
 	lives   []*connection // with callbacks or events left, in order; the last one can be conn
@@ -76,7 +77,8 @@ type inbound struct {
 	size   int // of the payload and the attachments
 }
 
-// emission is a message that waits for the CONNECT ack, or a request that waits for its answer.
+// emission is a message on its way to the queue, one that waits for the CONNECT ack, or a request that
+// waits for its answer.
 type emission struct {
 	group sio.Group
 	// Of a request. Who takes it out of socket.held or connection.acks sends the answer on reply or
@@ -96,6 +98,7 @@ func (s *socket) greet(ses *session) {
 // accepted takes the CONNECT ack: what was held goes out behind it. mu is held.
 func (s *socket) accepted(id socketio.SocketID) {
 	s.conn.id, s.state = id, connected
+	s.conn.ses.recovers = true
 	size, groups := 0, make([]sio.Group, 0, len(s.held))
 	for _, e := range s.held {
 		size += e.group.Size()
@@ -135,12 +138,29 @@ func (s *socket) end(err error, reason string, own bool) {
 	}
 	s.c.out.Settle(len(s.held), size)
 	s.held = nil
+	s.sever(reason, own)
+	s.state = ended
+	s.settle(err)
+}
+
+// interrupt ends the connection of a socket that a reconnection connects again: what is held and
+// the calls of Connect wait for that. mu is held.
+func (s *socket) interrupt(reason string) {
+	if s.state == pending || s.state == connected {
+		s.sever(reason, false)
+		s.state = expected
+	}
+}
+
+// sever ends the connection, if there is one. The caller changes the state. mu is held.
+func (s *socket) sever(reason string, own bool) {
 	if own || reason == socketio.DisconnectReasonHandlerQueueFull {
 		for _, conn := range s.lives {
 			s.discard(conn)
 		}
 	}
 	if conn := s.conn; conn != nil {
+		s.ends++
 		conn.ended, conn.reason = true, reason
 		conn.cancel()
 		for _, reply := range conn.acks {
@@ -153,8 +173,6 @@ func (s *socket) end(err error, reason string, own bool) {
 		}
 		s.conn = nil
 	}
-	s.state = ended
-	s.settle(err)
 	s.wake()
 }
 
@@ -217,71 +235,86 @@ func (s *socket) register(name string, h socketio.ClientRawHandler) error {
 
 // send is Client.SendPacket for s.
 func (s *socket) send(ctx context.Context, p parser.Packet) error {
-	g, err := s.encode(ctx, p, nil)
+	return s.post(ctx, p, &emission{})
+}
+
+// post encodes p, with the ID of e when e is a request, and submits it.
+//
+// ctx can be that of a connection, and the next connection must not get what its own OnConnect
+// sends again. So no connection has ended between the look at ctx and the step that queues e.
+func (s *socket) post(ctx context.Context, p parser.Packet, e *emission) error {
+	ends, err := s.admit(ctx)
 	if err != nil {
 		return err
 	}
-	e := &emission{group: g}
-	held, err := s.submit(e)
-	// The connection whose ctx this is can have ended since encode. The next one must not get what
-	// its own OnConnect sends again.
-	if held && ctx.Err() != nil && s.withdraw(e) {
-		return ctx.Err()
-	}
-	return err
-}
-
-// encode checks that p can be sent and encodes it, with the acknowledgement ID id if any.
-func (s *socket) encode(ctx context.Context, p parser.Packet, id *uint64) (sio.Group, error) {
-	if s.hasEnded() {
-		return nil, socketio.ErrSocketClosed
-	}
-	if err := ctx.Err(); err != nil {
-		return nil, err
-	}
 	if p.Type != parser.Event || p.ID != nil {
-		return nil, parser.ErrInvalid
+		return parser.ErrInvalid
 	}
-	p.Namespace, p.ID = s.name, id
-	return sio.Encode(p, s.c.options.limits, s.c.options.limits.MaxEventBytes)
+	p.Namespace = s.name
+	if e.reply != nil {
+		p.ID = &e.id
+	}
+	if e.group, err = sio.Encode(p, s.c.options.limits, s.c.options.limits.MaxEventBytes); err != nil {
+		return err
+	}
+	for {
+		if err = s.submit(e, ends); !errors.Is(err, errOutdated) {
+			return err
+		}
+		if ends, err = s.admit(ctx); err != nil {
+			return err
+		}
+	}
 }
 
-func (s *socket) hasEnded() bool {
+// admit returns the error of an emit with ctx, or the number of connections that had ended before
+// ctx was found alive.
+func (s *socket) admit(ctx context.Context) (ends int, err error) {
 	s.c.mu.Lock()
-	defer s.c.mu.Unlock()
-	return s.state == ended
+	state, ends := s.state, s.ends
+	s.c.mu.Unlock()
+	if state == ended {
+		return 0, socketio.ErrSocketClosed
+	}
+	return ends, ctx.Err()
 }
 
-// submit queues e, or holds it until the CONNECT ack. An overflow of the queue of a connected
-// socket ends the session. A request that is not queued is not registered.
-func (s *socket) submit(e *emission) (held bool, err error) {
+// submit queues e, or holds it until the CONNECT ack, unless more connections than ends have ended.
+// An overflow of the queue of a connected socket ends the session. A request that is not queued is
+// not registered.
+func (s *socket) submit(e *emission, ends int) error {
 	s.c.mu.Lock()
+	if s.ends != ends {
+		s.c.mu.Unlock()
+		return errOutdated
+	}
 	if s.state == connected {
 		conn := s.conn
-		if err = s.push(conn, e.group, e.reply != nil); err == nil && e.reply != nil {
+		err := s.push(conn, e.group, e.reply != nil)
+		if err == nil && e.reply != nil {
 			s.requests++
 			conn.acks[e.id] = e.reply
 			e.group = nil
 		}
 		s.c.mu.Unlock()
 		s.overflowed(conn, err)
-		return false, err
+		return err
 	}
 	defer s.c.mu.Unlock()
 	switch {
 	case s.state == ended:
-		return false, socketio.ErrSocketClosed
+		return socketio.ErrSocketClosed
 	case e.reply != nil && s.requests >= maxPendingAcks:
-		return false, socketio.ErrTooManyPendingAcks
+		return socketio.ErrTooManyPendingAcks
 	}
 	if err := s.c.out.Hold(e.group.Size()); err != nil {
-		return false, err
+		return err
 	}
 	if e.reply != nil {
 		s.requests++
 	}
 	s.held = append(s.held, e)
-	return true, nil
+	return nil
 }
 
 // push queues g on conn, unless it is a request past the bound. A g that does not fit ends the
@@ -307,22 +340,20 @@ func (s *socket) overflowed(conn *connection, err error) {
 	}
 }
 
-// withdraw takes e back, which is held or waits for its answer, and reports false when it is
-// neither.
+// withdraw takes back the request e, which is held or waits for its answer, and reports false when
+// it is neither.
 func (s *socket) withdraw(e *emission) bool {
 	s.c.mu.Lock()
 	defer s.c.mu.Unlock()
 	if i := slices.Index(s.held, e); i >= 0 {
 		s.held = slices.Delete(s.held, i, i+1)
 		s.c.out.Settle(1, e.group.Size())
-	} else if e.reply != nil && s.conn != nil && s.conn.acks[e.id] == e.reply {
+	} else if s.conn != nil && s.conn.acks[e.id] == e.reply {
 		delete(s.conn.acks, e.id)
 	} else {
 		return false
 	}
-	if e.reply != nil {
-		s.requests--
-	}
+	s.requests--
 	return true
 }
 
@@ -345,13 +376,9 @@ func (s *socket) request(ctx context.Context, p parser.Packet) (parser.Arguments
 	if err != nil {
 		return parser.Arguments{}, err
 	}
-	g, err := s.encode(ctx, p, &id)
-	if err != nil {
-		return parser.Arguments{}, err
-	}
 	left := ctx.Done() // before the request counts: a context can be code of the application
-	e := &emission{group: g, id: id, reply: make(chan parser.Packet, 1)}
-	if _, err = s.submit(e); err != nil {
+	e := &emission{id: id, reply: make(chan parser.Packet, 1)}
+	if err = s.post(ctx, p, e); err != nil {
 		return parser.Arguments{}, err
 	}
 	select {

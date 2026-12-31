@@ -61,6 +61,8 @@ func TestNew(t *testing.T) {
 		require.Equal(t, 20*time.Second, c.options.timeout)
 		require.Equal(t, 1<<20, c.options.limits.MaxEventBytes)
 		require.Equal(t, 8<<20, c.options.queueBytes)
+		require.True(t, c.options.reconnection)
+		require.Zero(t, c.options.reconnectionAttempts)
 		require.Len(t, c.dialer.Transports, 2)
 		require.Equal(t, "polling", c.dialer.Transports[0].Name())
 		require.Equal(t, "websocket", c.dialer.Transports[1].Name(), "the dialer starts with the last one")

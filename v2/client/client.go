@@ -30,7 +30,12 @@ type Client struct {
 	sockets map[string]*socket // by namespace
 	out     sio.Queue          // of the open session, or of the next one
 	ses     *session           // the open one, nil without
-	link    *link              // the dial that runs, nil without
+	link    *link              // the dial or the reconnection that runs, nil without
+
+	observers observers
+	// turn has room for one: a reconnection that has begun has its element until its last callback
+	// has returned, so the callbacks of two do not overlap.
+	turn chan struct{}
 }
 
 var _ socketio.ClientRegistration = (*Client)(nil)
@@ -69,6 +74,7 @@ func New(addr string, opts ...Option) (*Client, error) {
 		url:     endpoint,
 		log:     logger.Wrap(o.logger),
 		out:     sio.NewQueue(o.writeBufferSize, o.queueBytes),
+		turn:    make(chan struct{}, 1),
 	}
 	c.base = &socket{c: c, name: namespace, hello: hello, farewell: farewell, handlers: make(map[string]socketio.ClientRawHandler)}
 	c.sockets = map[string]*socket{namespace: c.base}
@@ -79,12 +85,19 @@ func New(addr string, opts ...Option) (*Client, error) {
 // OnConnect runs after that, at the same time as the caller. On a connected client Connect returns
 // nil and does nothing. Calls that wait at the same time share one attempt and its result.
 //
+// During a reconnection Connect does not dial and does not shorten the delay. It waits for the
+// reconnection and returns nil after its CONNECT ack. When ctx ends first, the reconnection goes on
+// without the call, and WithTimeout does not bound the wait. In the callbacks of
+// OnReconnectAttempt, OnReconnect and OnReconnectError, for which the reconnection waits, it
+// therefore returns only when its ctx ends or the client is closed.
+//
 // The error is that of ctx when ctx ends first, ErrConnectTimeout after WithTimeout, a
 // *socketio.ConnectError with the message and the data of a server that rejects the client, that
 // of the dial, whose text can have the address with its query, or one that matches
-// socketio.ErrSocketClosed when Close, a DISCONNECT or the loss of the session came before the
-// ack. An attempt goes on while one call waits for it. With its error the client has ended, what
-// was emitted for it is discarded, and nobody dials again until the next Connect.
+// socketio.ErrSocketClosed when Close, a DISCONNECT, the loss of the session or the last attempt of a
+// reconnection came before the ack. An attempt goes on while one call waits for it. With its error
+// the client has ended, what was emitted for it is discarded, and nobody dials again until the next
+// Connect. The Node client dials again after a first dial that fails.
 //
 // A ctx that ends after Connect has returned has no effect. Connect waits neither for a connection
 // that Close still drains nor for a callback that still runs, so callbacks and handlers can call
@@ -92,7 +105,7 @@ func New(addr string, opts ...Option) (*Client, error) {
 func (c *Client) Connect(ctx context.Context) error { return c.base.connect(ctx) }
 
 // Close ends the client: it sends a DISCONNECT behind what is queued and then closes the
-// connection, and it ends an attempt of Connect. Before it returns, the client is no longer
+// connection, and it ends an attempt of Connect and a reconnection. Before it returns, the client is no longer
 // connected and the ctx of its callbacks and handlers is done. An event that has not started is
 // discarded, and a pending EmitWithAck returns an error that matches socketio.ErrSocketClosed.
 // OnDisconnect gets "client namespace disconnect".
@@ -125,14 +138,14 @@ func (c *Client) ID() socketio.SocketID {
 	return c.base.conn.id
 }
 
-// OnConnect sets the function that runs after each CONNECT ack; nil removes it. A later call
-// replaces the function of an earlier one, here and in the other setters, which can be called at
-// any time: the client reads each function when it is due.
+// OnConnect sets the function that runs after each CONNECT ack, that of a reconnection too; nil
+// removes it. A later call replaces the function of an earlier one, here and in the other setters,
+// which can be called at any time: the client reads each function when it is due.
 //
 // Events of the server that arrive meanwhile wait until f has returned. An error of f goes to
-// OnError and closes the client as Close does, without OnDisconnect. When the connection has ended
-// while f ran, there is nothing left to close, and OnError does not get an error that matches that
-// of ctx or socketio.ErrSocketClosed.
+// OnError and closes the client as Close does, without OnDisconnect and without a reconnection. When
+// the connection has ended while f ran, there is nothing left to close: a reconnection goes on, and
+// OnError does not get an error that matches that of ctx or socketio.ErrSocketClosed.
 func (c *Client) OnConnect(f func(ctx context.Context, cl *Client) error) {
 	c.set(func(calls *callbacks) { calls.onConnect = f })
 }
@@ -142,7 +155,7 @@ func (c *Client) OnConnect(f func(ctx context.Context, cl *Client) error) {
 // socketio.DisconnectReason constants: "server namespace disconnect" for a DISCONNECT of the
 // server, "client namespace disconnect" for Close, "transport close", "transport error" or "ping
 // timeout" for a lost session, and "parse error", "write buffer full" or "handler queue full" for
-// one that the client has given up.
+// one that the client has given up. After the last six a client with reconnection reconnects.
 func (c *Client) OnDisconnect(f func(ctx context.Context, cl *Client, reason string)) {
 	c.set(func(calls *callbacks) { calls.onDisconnect = f })
 }
@@ -151,7 +164,8 @@ func (c *Client) OnDisconnect(f func(ctx context.Context, cl *Client, reason str
 // errors of event handlers and of OnConnect, an event that has no handler or does not decode, and a
 // result that cannot be encoded. It also gets the *socketio.ConnectError of a rejection, which
 // Connect returns too. ctx is that of the connection, so after a rejection and an error of
-// OnConnect it is done. The end of a session is no error (OnDisconnect). An error is logged at
+// OnConnect it is done. The end of a session is no error (OnDisconnect), and a dial of a
+// reconnection that fails goes to OnReconnectError. An error is logged at
 // DEBUG when this function or Connect gets it, and at WARN otherwise.
 func (c *Client) OnError(f func(ctx context.Context, cl *Client, err error)) {
 	c.set(func(calls *callbacks) { calls.onError = f })
@@ -178,12 +192,13 @@ func (c *Client) RegisterEvent(name string, h socketio.ClientRawHandler) error {
 // SendPacket implements socketio.Endpoint. It accepts an EVENT without an acknowledgement ID and
 // sends it to the namespace of the client, whatever p.Namespace is; any other packet is
 // parser.ErrInvalid. A nil error means that the packet is queued, not that the server has
-// received it. Before the CONNECT ack the packet waits behind it.
+// received it. Before the CONNECT ack, that of a reconnection too, the packet waits behind it. What is
+// queued when a session is lost is lost with it.
 //
 // The error matches socketio.ErrSocketClosed once the client has ended, and the error of ctx when
 // ctx has ended. socketio.ErrMessageTooLarge and socketio.ErrTooManyAttachments report a packet
 // past the limits, and the client goes on. socketio.ErrWriteBufferFull reports one that finds the
-// queue full; on a connected client it ends the connection (WithWriteBufferSize).
+// queue full; on a connected client it ends the session (WithWriteBufferSize).
 func (c *Client) SendPacket(ctx context.Context, p parser.Packet) error { return c.base.send(ctx, p) }
 
 // RequestAck implements socketio.Endpoint. It sends p as SendPacket does, with an acknowledgement

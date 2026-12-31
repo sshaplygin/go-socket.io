@@ -10,12 +10,13 @@ import (
 	"github.com/sshaplygin/go-socket.io/v2/internal/sio"
 )
 
-// link is a dial that runs. The one that finds itself in Client.link when it has a result owns the
-// client; for any other the client has ended meanwhile.
+// link is a dial of Connect, or a reconnection, that runs. The one that finds itself in Client.link
+// when it has a result owns the client; for any other the client has ended meanwhile.
 type link struct{ cancel context.CancelFunc }
 
 // attempt is what the calls of Connect for one socket wait for.
 type attempt struct {
+	first bool        // Connect dials for it, and no reconnection
 	calls int         // that wait
 	limit *time.Timer // of WithTimeout, nil without
 	done  chan struct{}
@@ -40,19 +41,22 @@ func (s *socket) connect(ctx context.Context) error {
 	return ctx.Err()
 }
 
-// join returns the attempt that connects s, which it starts when there is none, or nil and the
-// result of Connect. ended is the error of the context of the caller.
-func (s *socket) join(ended error) (*attempt, error) {
+// join returns the attempt that connects s, or nil and the result of Connect. It starts a dial
+// unless one or a reconnection runs. gone is the error of the context of the caller.
+func (s *socket) join(gone error) (*attempt, error) {
 	s.c.mu.Lock()
 	defer s.c.mu.Unlock()
-	if s.state == connected || ended != nil {
-		if s.state == connected {
-			ended = nil
-		}
-		return nil, ended
+	switch {
+	case s.state == connected:
+		return nil, nil
+	case gone != nil:
+		return nil, gone
 	}
 	if s.attempt == nil {
 		s.attempt = &attempt{done: make(chan struct{})}
+	}
+	if s.state == fresh || s.state == ended {
+		s.attempt.first = true
 		s.state = expected
 		s.c.start(s)
 	}
@@ -61,15 +65,20 @@ func (s *socket) join(ended error) (*attempt, error) {
 }
 
 // leave takes a call out of a and reports whether a has a result. The last call that leaves ends
-// the client, as a dial that fails does.
+// the client, as a dial that fails does. A reconnection goes on without it.
 func (s *socket) leave(a *attempt) (settled bool) {
 	s.c.mu.Lock()
 	defer s.c.mu.Unlock()
 	if s.attempt != a {
 		return true
 	}
-	if a.calls--; a.calls == 0 {
+	a.calls--
+	switch {
+	case a.calls > 0:
+	case a.first:
 		s.c.shut(socketio.ErrSocketClosed, "", false) // nobody is left who gets the error
+	default:
+		s.attempt = nil
 	}
 	return false
 }
@@ -125,26 +134,33 @@ func (c *Client) dialed(l *link, conn engineio.Conn, err error) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	switch {
-	case c.link != l: // the client has ended, and maybe connected again
-		if conn != nil {
-			go hangUp(conn)
+	case err == nil:
+		if c.adopt(l, conn) {
+			c.greet()
 		}
-		return
-	case err != nil:
+	case c.link == l:
 		c.shut(err, "", false)
-		return
 	}
-	l.cancel()
-	c.link = nil
-	c.open(conn.(engineConn))
 }
 
-// open starts the session of conn and sends the CONNECT of every socket that waits for it. mu is
-// held.
-func (c *Client) open(conn engineConn) {
-	c.ses = &session{c: c, conn: conn, out: c.out}
+// adopt starts the session of conn, which l has dialed, and reports false when the client has ended
+// meanwhile, and maybe connected again. mu is held.
+func (c *Client) adopt(l *link, conn engineio.Conn) bool {
+	if c.link != l {
+		go hangUp(conn)
+		return false
+	}
+	c.ses = &session{c: c, conn: conn.(engineConn), out: c.out}
 	go c.ses.run(c.ses.read)
 	go c.ses.run(c.ses.write)
+	return true
+}
+
+// greet ends the work of the link: it sends the CONNECT of every socket that waits for the open
+// session. mu is held.
+func (c *Client) greet() {
+	c.link.cancel()
+	c.link = nil
 	for _, s := range c.sockets {
 		if s.state == expected {
 			s.greet(c.ses)
@@ -152,19 +168,30 @@ func (c *Client) open(conn engineConn) {
 	}
 }
 
-// lose ends ses, whose connection cannot go on, for reason, and with it the client, unless the
-// client has left ses already. It reports whether ses was open, so that one caller logs the cause.
-// mu is held.
+// lose ends ses, whose connection cannot go on, for reason, unless the client has left ses
+// already. The sockets wait for the next session when the client reconnects, and end otherwise. It
+// reports whether ses was open, so that one caller logs the cause. mu is held.
 func (c *Client) lose(ses *session, reason string) (open bool) {
 	open = ses.state == sessionOpen
 	ses.close()
-	if open {
-		c.shut(lost(reason), reason, false)
+	if !open {
+		return false
 	}
-	return open
+	if !c.options.reconnection || !ses.recovers {
+		c.shut(lost(reason), reason, false)
+		return true
+	}
+	c.detach()
+	for _, s := range c.sockets {
+		s.interrupt(reason)
+	}
+	if c.link == nil { // else OnReconnect runs, and its loop goes on
+		c.reconnect()
+	}
+	return true
 }
 
-// shut ends the client: the dial that runs and every socket that is or was to be connected. err is
+// shut ends the client: the link that runs and every socket that is or was to be connected. err is
 // the result of Connect, and reason that of OnDisconnect. The session writes what is queued and
 // closes. own tells that this side ends a client that could go on: a connected socket sends
 // DISCONNECT, and the events that wait are discarded. It has no effect on a client that has

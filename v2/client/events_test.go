@@ -304,7 +304,7 @@ func TestClientEvents(t *testing.T) {
 					"lost":           func(p *peer) { require.NoError(t, p.conn.Close()) },
 				} {
 					t.Run(fmt.Sprint(name, blocked), func(t *testing.T) {
-						f := start(t, tr, engineio.Options{})
+						f := start(t, tr, engineio.Options{}, WithReconnection(false))
 						calls := f.watch()
 						leave := make(chan struct{})
 						if !blocked {

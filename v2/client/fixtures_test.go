@@ -277,6 +277,9 @@ func (f *fixture) ended() {
 	_, err := f.cl.RequestAck(bg, event(`["late"]`))
 	require.ErrorIs(f.t, err, socketio.ErrSocketClosed)
 	require.Empty(f.t, f.peers, "nobody dials again")
+	f.cl.mu.Lock()
+	defer f.cl.mu.Unlock()
+	require.Nil(f.t, f.cl.link, "nobody is about to")
 }
 
 // logged waits for the records of the client layer.

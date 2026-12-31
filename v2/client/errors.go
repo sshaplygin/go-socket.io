@@ -12,7 +12,8 @@ var (
 	ErrEmptyAddr = errors.New("client: empty addr")
 
 	// ErrConnectTimeout is returned by Client.Connect when the server has not acknowledged the
-	// CONNECT within WithTimeout.
+	// CONNECT within WithTimeout, and given to the callback of Client.OnReconnectError when a dial
+	// has not opened a session within it.
 	ErrConnectTimeout = errors.New("client: connect timeout")
 )
 
@@ -24,6 +25,8 @@ var (
 	errAlreadyRegistered = errors.New("client: a handler is already registered")
 	errAnswered          = errors.New("client: the event has been acknowledged")
 	errDisconnected      = fmt.Errorf("client: the server sent DISCONNECT in place of the CONNECT ack: %w", socketio.ErrSocketClosed)
+	errReconnectFailed   = fmt.Errorf("client: the last attempt to reconnect has failed: %w", socketio.ErrSocketClosed)
+	errOutdated          = errors.New("client: a connection has ended") // for post only
 
 	// Failures without a caller, for OnError or a record.
 	errCallbackExited   = errors.New("client: a callback ended its goroutine")

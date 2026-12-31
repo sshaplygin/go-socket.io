@@ -27,12 +27,19 @@
 //
 // A new client dials nothing. Connect connects it to the namespace that the path of the address
 // names. The client ends with Close, with a DISCONNECT or a rejection of the server, with an
-// error of OnConnect, with a Connect that fails, and with the loss of the session. Connect
+// error of OnConnect, with a Connect that fails, and with a reconnection that gives up. Connect
 // connects an ended client again, with the same options, callbacks and handlers.
 //
-// What is emitted before the CONNECT ack waits for it, on a new client too, within
-// WithWriteBufferSize. When the client ends, everything that waits is discarded, and until the
-// next Connect an emit returns an error that matches socketio.ErrSocketClosed.
+// When the session is lost, the client reconnects: it dials after a delay that grows from
+// WithReconnectionDelay to WithReconnectionDelayMax, until a dial opens a session, or
+// WithReconnectionAttempts of them have failed. Then it sends the CONNECT with the payload of
+// WithAuth again, and OnConnect runs again. WithReconnection(false) makes the loss the end of the
+// client. OnReconnectAttempt, OnReconnect, OnReconnectError and OnReconnectFailed follow the
+// reconnection, at the same time as the callbacks below.
+//
+// What is emitted before the CONNECT ack waits for it, on a new client and during a reconnection
+// too, within WithWriteBufferSize. When the client ends, everything that waits is discarded, and
+// until the next Connect an emit returns an error that matches socketio.ErrSocketClosed.
 //
 // # Callbacks
 //

@@ -29,6 +29,10 @@ const (
 	defaultWriteBufferSize = 1024
 	defaultMaxMessageSize  = parser.DefaultMaxEventBytes
 
+	defaultReconnectionDelay    = time.Second
+	defaultReconnectionDelayMax = 5 * time.Second
+	defaultRandomizationFactor  = 0.5
+
 	queueBytes       = 8 << 20 // of the outbound and of the handler queue
 	maxHandlerEvents = 1024
 	maxPendingAcks   = 128
@@ -47,6 +51,12 @@ type options struct {
 	logger          *slog.Logger
 	transports      []transport.Transport
 	auth            json.RawMessage
+
+	reconnection         bool
+	reconnectionAttempts int // not positive for no limit
+	reconnectionDelay    time.Duration
+	reconnectionDelayMax time.Duration
+	randomizationFactor  float64 // outside (0, 1] for none
 
 	// Without an option.
 	limits     parser.Limits
@@ -85,7 +95,7 @@ func WithAuth(value json.RawMessage) Option {
 
 // WithTimeout bounds Client.Connect: the dial and the wait for the CONNECT ack together. When it
 // expires, Connect returns ErrConnectTimeout. Zero means 20 s, the default, and a negative value
-// no bound.
+// no bound. At a reconnection it bounds each dial, up to the opening of the session.
 //
 // Within it each transport that the dial tries has 10 s until the server has opened the
 // Engine.IO session (HandshakeTimeout of the Engine.IO Dialer), also with a negative value.
@@ -101,8 +111,8 @@ func WithTimeout(value time.Duration) Option {
 // when it is larger.
 //
 // One message more returns socketio.ErrWriteBufferFull. While the client waits for its
-// connection, that changes nothing else; on a connected client it ends the connection with the
-// reason "write buffer full" and discards what is queued.
+// connection, that changes nothing else; on a connected client it ends the session with the
+// reason "write buffer full", discards what is queued, and the client reconnects.
 func WithWriteBufferSize(value int) Option {
 	return func(o *options) { o.writeBufferSize = value }
 }
@@ -150,11 +160,47 @@ func WithMaxMessageSize(bytes int64) Option {
 	return func(o *options) { o.maxMessageSize = bytes }
 }
 
+// WithReconnection sets whether the client reconnects after the loss of a session that the server
+// had acknowledged; true is the default. With false the loss ends the client. A failed
+// Client.Connect, a DISCONNECT or a rejection of the server, and Client.Close end it in both cases.
+func WithReconnection(value bool) Option {
+	return func(o *options) { o.reconnection = value }
+}
+
+// WithReconnectionAttempts bounds the dials of one reconnection that fail in a row. After the last
+// one the client has ended, and the callback of Client.OnReconnectFailed runs. A value that is not
+// positive, the default, means no bound.
+func WithReconnectionAttempts(value int) Option {
+	return func(o *options) { o.reconnectionAttempts = value }
+}
+
+// WithReconnectionDelay sets the time before the first dial of a reconnection. It doubles with each
+// dial that fails, up to WithReconnectionDelayMax. The default, also for a value that is not
+// positive, is 1 s.
+func WithReconnectionDelay(value time.Duration) Option {
+	return func(o *options) { o.reconnectionDelay = value }
+}
+
+// WithReconnectionDelayMax bounds the time before a dial of a reconnection, its random part
+// included. The default, also for a value that is not positive, is 5 s.
+func WithReconnectionDelayMax(value time.Duration) Option {
+	return func(o *options) { o.reconnectionDelayMax = value }
+}
+
+// WithRandomizationFactor sets the largest part of the delay of a reconnection that chance adds or
+// subtracts, so that the clients of a server that has restarted do not return together. Zero means
+// 0.5, the default. A negative value and one above 1 mean no random part.
+func WithRandomizationFactor(value float64) Option {
+	return func(o *options) { o.randomizationFactor = value }
+}
+
 // resolve applies opts and the defaults and copies what the application can change.
 func resolve(opts []Option) (*options, error) {
 	o := &options{
 		transports: []transport.Transport{polling.Default, websocket.Default},
 		ackTimeout: ackTimeout,
+
+		reconnection: true,
 	}
 	for _, option := range opts {
 		if option != nil {
@@ -172,6 +218,15 @@ func resolve(opts []Option) (*options, error) {
 	}
 	if o.maxMessageSize <= 0 {
 		o.maxMessageSize = defaultMaxMessageSize
+	}
+	if o.reconnectionDelay <= 0 {
+		o.reconnectionDelay = defaultReconnectionDelay
+	}
+	if o.reconnectionDelayMax <= 0 {
+		o.reconnectionDelayMax = defaultReconnectionDelayMax
+	}
+	if o.randomizationFactor == 0 {
+		o.randomizationFactor = defaultRandomizationFactor
 	}
 	size := int(min(o.maxMessageSize, math.MaxInt))
 	o.limits = parser.Limits{MaxEventBytes: size}

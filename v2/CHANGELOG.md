@@ -10,14 +10,20 @@ are recorded in Git commits and PRs; see the [contribution policy](../CONTRIBUTI
 
 ### Added
 
+- The Go client reconnects after the loss of a session (roadmap 2.3C, stage C3), with the options, defaults
+  and callbacks of v1: `WithReconnection` (on), `WithReconnectionAttempts` (no limit), `WithReconnectionDelay`
+  (1 s), `WithReconnectionDelayMax` (5 s), `WithRandomizationFactor` (0.5), `OnReconnectAttempt`,
+  `OnReconnect`, `OnReconnectError` and `OnReconnectFailed`. The next CONNECT has the payload of `WithAuth`,
+  `OnConnect` runs again, and what was emitted meanwhile follows its ack. `Connect` during a reconnection
+  waits for it, where v1 dials at once. An emit with the `ctx` of a connection that has ended is not sent on
+  the next one.
 - Package `client`, the Go client (roadmap 2.3C, stage C2), with the names of v1: `New` and its options,
   `Connect`, `Close`, `Connected`, `ID`, `OnConnect`, `OnDisconnect` and `OnError`. Event descriptors
   register handlers on it and emit to it. `Connect` returns after the CONNECT ack, takes a context and
   returns a rejection as a `*socketio.ConnectError`; `WithAuth` sets the credentials. What is emitted
   before the ack waits for it. Heartbeats and acknowledgements go on while a callback or handler runs.
   Differences from v1: `WithWriteBufferSize` has the default 1024 and not 64, `WithCloseTimeout` the ping
-  timeout and not one minute, and a session opens on the last transport of the list and has no upgrade. The
-  client does not reconnect yet: that is stage C3.
+  timeout and not one minute, and a session opens on the last transport of the list and has no upgrade.
 - `HandleClient` of `Event` and `AckEvent` works (roadmap 2.3C, stage C1): it registers a typed handler
   on a `ClientRegistration` and answers the events of the server with the conventions of `Handle`.
   Before, it returned `ErrNotImplemented`, which no operation returns any more.

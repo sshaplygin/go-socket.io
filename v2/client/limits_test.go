@@ -19,7 +19,7 @@ import (
 func TestClientLimits(t *testing.T) {
 	overTransports(t, func(t *testing.T, tr transport.Transport) {
 		t.Run("handler queue, events", func(t *testing.T) {
-			f := start(t, tr, engineio.Options{})
+			f := start(t, tr, engineio.Options{}, WithReconnection(false))
 			calls := f.watch()
 			started := make(chan struct{})
 			leave := make(chan struct{})
@@ -42,7 +42,7 @@ func TestClientLimits(t *testing.T) {
 		})
 
 		t.Run("handler queue, bytes", func(t *testing.T) {
-			f := start(t, tr, engineio.Options{})
+			f := start(t, tr, engineio.Options{}, WithReconnection(false))
 			f.cl.options.queueBytes = 100
 			calls := f.watch()
 			started := make(chan struct{})
@@ -91,7 +91,7 @@ func TestClientLimits(t *testing.T) {
 			}, parser.ErrTooLarge.Error()},
 		} {
 			t.Run(name, func(t *testing.T) {
-				f := start(t, tr, engineio.Options{}, WithMaxMessageSize(1000))
+				f := start(t, tr, engineio.Options{}, WithMaxMessageSize(1000), WithReconnection(false))
 				if name == "expired attachment" {
 					f.cl.options.limits.AttachmentTimeout = time.Millisecond
 				}
@@ -112,7 +112,7 @@ func TestClientLimits(t *testing.T) {
 		t.Run("outbound queue", func(t *testing.T) {
 			g := &gated{Transport: tr}
 			g.shut()()
-			f := start(t, g, engineio.Options{}, WithWriteBufferSize(3))
+			f := start(t, g, engineio.Options{}, WithWriteBufferSize(3), WithReconnection(false))
 			calls := f.watch()
 			p := f.connect("a")
 			calls.expect(t, "connect")
@@ -213,7 +213,7 @@ func TestClientLimits(t *testing.T) {
 
 	// The server reads less than the client may send.
 	t.Run("message that the transport refuses", func(t *testing.T) {
-		f := start(t, &polling.Transport{}, engineio.Options{MaxPayload: 1000})
+		f := start(t, &polling.Transport{}, engineio.Options{MaxPayload: 1000}, WithReconnection(false))
 		calls := f.watch()
 		f.connect("a")
 		calls.expect(t, "connect")
@@ -225,7 +225,7 @@ func TestClientLimits(t *testing.T) {
 
 	t.Run("message over the limit of the transport", func(t *testing.T) {
 		overTransports(t, func(t *testing.T, tr transport.Transport) {
-			f := start(t, tr, engineio.Options{}, WithMaxMessageSize(1000))
+			f := start(t, tr, engineio.Options{}, WithMaxMessageSize(1000), WithReconnection(false))
 			calls := f.watch()
 			p := f.connect("a")
 			calls.expect(t, "connect")
@@ -236,7 +236,7 @@ func TestClientLimits(t *testing.T) {
 	})
 
 	t.Run("lost sessions", func(t *testing.T) {
-		f := start(t, nil, engineio.Options{})
+		f := start(t, nil, engineio.Options{}, WithReconnection(false))
 		calls := f.watch()
 		p := f.connect("a")
 		request := make(chan error, 1)

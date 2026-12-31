@@ -380,16 +380,17 @@ func TestEmitBeforeConnect(t *testing.T) {
 	// what its own OnConnect sends again.
 	t.Run("ctx that ends in the emit", func(t *testing.T) {
 		f := start(t, nil, engineio.Options{})
-		asked := 0
+		f.connect("a")
+		var p *peer
 		err := f.cl.SendPacket(hooked{bg, func() error {
-			if asked++; asked > 1 {
+			if p != nil {
 				return context.Canceled
 			}
+			require.NoError(t, f.cl.Close()) // right after the look at the context
+			p = f.connect("b")
 			return nil
 		}}, event(`["old"]`))
 		require.ErrorIs(t, err, context.Canceled)
-		f.held(0)
-		p := f.connect("a")
 		f.synced(p)
 
 		err = f.cl.SendPacket(hooked{bg, f.cl.Close}, event(`["old"]`))

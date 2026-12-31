@@ -24,6 +24,10 @@ import (
 	"github.com/sshaplygin/go-socket.io/v2/engineio/transport/websocket"
 )
 
+type roundTripper func(*http.Request) (*http.Response, error)
+
+func (f roundTripper) RoundTrip(r *http.Request) (*http.Response, error) { return f(r) }
+
 // inBubble runs test with a server and a client without a network in a synctest bubble. The
 // server has the namespaces / and /b, whose sockets are returned in this order.
 func inBubble(t *testing.T, name string, opts Options, test func(t *testing.T, srv *Server, w *Wire, sockets [2]*Socket)) {
@@ -231,8 +235,21 @@ func TestSocketClose(t *testing.T) {
 					return conn, err
 				}
 			}
+			answered := make(chan struct{}, 8)
+			if ps, ok := tr.(*polling.Transport); ok {
+				ps.Client = &http.Client{Transport: roundTripper(func(r *http.Request) (*http.Response, error) {
+					resp, err := http.DefaultTransport.RoundTrip(r)
+					if r.Method == http.MethodPost {
+						answered <- struct{}{}
+					}
+					return resp, err
+				})}
+			}
 			p = f.dial(tr)
 			s := f.connect(p, "/")
+			if tr.Name() == "polling" {
+				receive(t, answered) // the gate would hold the answer to the CONNECT, and the client its last POST for it
+			}
 			reopen := f.stallWriter(g, s)
 			require.NoError(t, s.Close())
 			go leave() // over polling its last request waits for an answer

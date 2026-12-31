@@ -30,10 +30,31 @@ var (
 
 // waitingConnect is a CONNECT that waits in session.waiting. It has no socket yet.
 type waitingConnect struct {
-	nsp   *Namespace
+	nsp   *Namespace // nil when name was not registered: the task looks for it (search)
+	name  string     // only when nsp is nil
 	auth  json.RawMessage
 	after *Socket     // whose slot it takes over, nil for the next free one
 	timer *time.Timer // closes the session once the CONNECT waited for ConnectTimeout
+	taken bool        // admit has given it a slot or a place in the queue; only the reader uses it
+}
+
+func (w *waitingConnect) target() string {
+	if w.nsp == nil {
+		return w.name
+	}
+	return w.nsp.name
+}
+
+// size is what w counts towards the credentials of the session. A name that no namespace has is as
+// much a choice of the client as they are.
+func (w *waitingConnect) size() int { return len(w.auth) + len(w.name) }
+
+// child returns the state of the dynamic namespace that lookup has entered for w, or nil.
+func (w *waitingConnect) child() *child {
+	if w.nsp == nil {
+		return nil
+	}
+	return w.nsp.child
 }
 
 // leaving is an end of the socket that the application has asked for while the CONNECT task
@@ -50,7 +71,7 @@ const (
 // waits for no callback and no hook. Without either, the answer is queued when it returns.
 //
 // A session holds at most one CONNECT for each namespace: a socket in sockets, whose task
-// may still run, or an entry of waiting (session.lookup). Only the reader adds a CONNECT, and
+// may still run, a search or an entry of waiting (session.lookup). Only the reader adds a CONNECT, and
 // one that waits becomes a socket in one step under the lock (session.begin). What the reader
 // does with the CONNECT it finds is therefore one step with finding it, or concerns a socket,
 // which decides under its own lock whether it still can be ended (Socket.replace).
@@ -65,11 +86,19 @@ func (ses *session) connect(p parser.Packet) error {
 		ses.drain(reasonShutdown)
 		return nil
 	}
-	if n == nil {
-		ses.refuse(p.Namespace, ErrUnknownNamespace)
-		return nil
-	}
 	w := &waitingConnect{nsp: n, auth: p.Data}
+	if n == nil {
+		if ses.srv.dynamic() == nil {
+			ses.refuse(nil, p.Namespace, ErrUnknownNamespace)
+			return nil
+		}
+		w.name = p.Namespace
+	}
+	defer func() {
+		if !w.taken {
+			ses.srv.leave(w.child())
+		}
+	}()
 	s, current, err := ses.admit(w)
 	if current != nil {
 		if w.after, err = current.replace(); err != nil {
@@ -79,11 +108,11 @@ func (ses *session) connect(p parser.Packet) error {
 	}
 	switch {
 	case errors.Is(err, errTooManyConnects):
-		ses.refuse(n.name, err)
+		ses.refuse(n, w.target(), err)
 	case err != nil:
-		ses.overflow(SocketInfo{SID: ses.conn.ID(), Namespace: n.name})
+		ses.overflow(ses.info(n))
 	case s == nil: // it waits, or the session has ended
-	case s.calls.middleware == nil && s.calls.onConnect == nil && ses.srv.opts.Hooks == nil:
+	case s.search == nil && s.calls.middleware == nil && s.calls.onConnect == nil && ses.srv.opts.Hooks == nil:
 		s.connect()
 	default:
 		go s.connect()
@@ -112,72 +141,102 @@ func (s *Socket) replace() (*Socket, error) {
 	return s, nil
 }
 
-// lookup returns what the session has for the namespace called name: its socket, or the
-// place of its CONNECT in waiting, else nil and -1. It is the only way to ask. mu is held,
-// and a caller that acts on a CONNECT that waits does so before it releases mu.
-func (ses *session) lookup(name string) (s *Socket, place int) {
-	return ses.sockets[name], slices.IndexFunc(ses.waiting, func(w *waitingConnect) bool { return w.nsp.name == name })
+// lookup returns what the session has for the namespace called name: its socket, its search, or
+// the place of its CONNECT in waiting, else nil and -1. It is the only way to ask. mu is held,
+// and a caller that acts on a search or on a CONNECT that waits does so before it releases mu.
+func (ses *session) lookup(name string) (s *Socket, q *search, place int) {
+	return ses.sockets[name], ses.searches[name],
+		slices.IndexFunc(ses.waiting, func(w *waitingConnect) bool { return w.target() == name })
+}
+
+// info identifies a CONNECT to n that has no socket. The name of a namespace that is not registered
+// (nil) is left out: the client has chosen it, and metrics have it.
+func (ses *session) info(n *Namespace) SocketInfo {
+	if n == nil {
+		return SocketInfo{SID: ses.conn.ID()}
+	}
+	i := n.info()
+	i.SID = ses.conn.ID()
+	return i
 }
 
 // admit starts w or puts it into the queue, in the place of a CONNECT that waits for the same
-// namespace. When the namespace has a socket, it does nothing and returns that as current.
-// Otherwise it returns the socket of the started task, whose connect the caller runs, and no
-// socket when w waits or the session has ended. The error is errTooManyConnects, or
-// ErrWriteBufferFull when the answer cannot be reserved: the caller then ends the session.
+// namespace. A search for the same namespace ends first, without an answer (Socket.replace). When the
+// namespace has a socket, it does nothing and returns that as current. Otherwise it returns the
+// socket of the started task, whose connect the caller runs, and no socket when w waits or the
+// session has ended. The error is errTooManyConnects, or ErrWriteBufferFull when the answer cannot be
+// reserved: the caller then ends the session.
 func (ses *session) admit(w *waitingConnect) (started, current *Socket, err error) {
 	ses.mu.Lock()
 	defer ses.mu.Unlock()
 	if ses.state != sessionOpen {
 		return nil, nil, nil
 	}
-	current, place := ses.lookup(w.nsp.name)
+	current, q, place := ses.lookup(w.target())
 	if current != nil {
 		return nil, current, nil
+	}
+	if q != nil {
+		ses.endSearch(q, reasonClientDisconnect, nil)
+		w.after = q.s
 	}
 	if _, running := ses.tasks[w.after]; !running {
 		w.after = nil // its callbacks have returned meanwhile
 	}
 	if place >= 0 {
-		w.after = ses.dequeue(place).after
+		w.after = ses.withdraw(place).after
 	} else {
 		place = len(ses.waiting)
 	}
 	waits := w.after != nil || len(ses.tasks) >= ses.srv.opts.MaxConcurrentConnects
-	if waits && len(ses.waiting) >= maxWaiting || len(w.auth) > ses.srv.opts.HandlerQueueBytes-ses.authBytes {
+	if waits && len(ses.waiting) >= maxWaiting || w.size() > ses.srv.opts.HandlerQueueBytes-ses.authBytes {
 		return nil, nil, errTooManyConnects
 	}
 	if !waits {
 		started, err = ses.begin(w)
+		w.taken = started != nil
 		return started, nil, err
 	}
-	ses.authBytes += len(w.auth)
+	w.taken = true
+	ses.authBytes += w.size()
 	ses.waiting = slices.Insert(ses.waiting, place, w)
 	w.timer = time.AfterFunc(ses.srv.opts.ConnectTimeout, func() { ses.overdue(w) })
 	return nil, nil, nil
 }
 
 // begin gives a slot to w, which is not in the queue, reserves the answer and creates the
-// socket. It is the only place where a socket enters the session. mu is held. It returns no
+// socket, which has no namespace yet when w has none and then waits in a search. It and settleSearch
+// are the only places where a socket enters the session. mu is held. It returns no
 // socket when the session has ended.
 func (ses *session) begin(w *waitingConnect) (*Socket, error) {
 	if ses.state != sessionOpen {
 		return nil, nil
 	}
-	if s, place := ses.lookup(w.nsp.name); s != nil || place >= 0 {
+	name := w.target()
+	if s, q, place := ses.lookup(name); s != nil || q != nil || place >= 0 {
 		// One of them would belong to no session and never end.
 		panic("socketio: two CONNECTs of one namespace in a session")
 	}
-	reserved := controlBytes + len(w.nsp.name)
+	reserved := controlBytes + len(name)
 	if err := ses.out.reserve(reserved); err != nil {
 		if errors.Is(err, ErrSocketClosed) { // whoever closed the queue ends the session
 			err = nil
 		}
 		return nil, err
 	}
-	s := newSocket(w.nsp, ses, w.auth)
-	s.kept, s.keptBytes = 1, reserved
-	ses.authBytes += len(w.auth)
-	ses.sockets[w.nsp.name] = s
+	s := newSocket(ses, w.auth)
+	if w.nsp == nil {
+		s.search = &search{s: s, name: name, reserved: reserved}
+		if ses.searches == nil {
+			ses.searches = make(map[string]*search)
+		}
+		ses.searches[name] = s.search
+	} else {
+		s.attach(w.nsp)
+		s.kept, s.keptBytes = 1, reserved
+		ses.sockets[name] = s
+	}
+	ses.authBytes += w.size()
 	ses.tasks[s] = struct{}{}
 	ses.srv.userCode.enter()
 	return s, nil
@@ -200,19 +259,29 @@ func (ses *session) vacate(s *Socket) {
 	w := ses.dequeue(place)
 	next, err := ses.begin(w)
 	ses.mu.Unlock()
+	if next == nil {
+		ses.srv.leave(w.child())
+	}
 	switch {
 	case err != nil:
-		ses.overflow(SocketInfo{SID: ses.conn.ID(), Namespace: w.nsp.name})
+		ses.overflow(ses.info(w.nsp))
 	case next != nil:
 		go next.connect()
 	}
+}
+
+// withdraw is dequeue for a CONNECT that gets no slot.
+func (ses *session) withdraw(place int) *waitingConnect {
+	w := ses.dequeue(place)
+	ses.srv.leave(w.child())
+	return w
 }
 
 // dequeue takes the CONNECT at place out of the queue. mu is held.
 func (ses *session) dequeue(place int) *waitingConnect {
 	w := ses.waiting[place]
 	ses.waiting = slices.Delete(ses.waiting, place, place+1)
-	ses.authBytes -= len(w.auth)
+	ses.authBytes -= w.size()
 	w.timer.Stop()
 	return w
 }
@@ -222,21 +291,28 @@ func (ses *session) overdue(w *waitingConnect) {
 	ses.mu.Lock()
 	place := slices.Index(ses.waiting, w)
 	if place >= 0 {
-		ses.dequeue(place)
+		ses.withdraw(place)
 	}
 	ses.mu.Unlock()
 	if place >= 0 {
-		ses.fail(reasonHandlerQueueFull, w.nsp.name, errConnectWait)
+		name := w.target()
+		if w.nsp == nil {
+			name = withoutPayload(name)
+		}
+		ses.fail(reasonHandlerQueueFull, name, errConnectWait)
 	}
 }
 
-// refuse answers a CONNECT that gets no task, logs it and reports it to the hooks. Those of the
-// application run on a goroutine of their own, not on the reader.
-func (ses *session) refuse(nsp string, cause error) {
-	srv, info := ses.srv, SocketInfo{SID: ses.conn.ID(), Namespace: nsp}
-	unknown := errors.Is(cause, ErrUnknownNamespace)
-	if unknown {
+// refuse answers a CONNECT to n, or to the name nsp when that is not registered (nil), that gets no
+// task, logs it and reports it to the hooks. Those of the application run on a goroutine of their own,
+// not on the reader. For a name that is not registered they get ErrUnknownNamespace, whatever the cause.
+func (ses *session) refuse(n *Namespace, nsp string, cause error) {
+	srv, info, reported := ses.srv, ses.info(n), cause
+	if n == nil {
 		info.Namespace = withoutPayload(nsp)
+		if cause != ErrUnknownNamespace {
+			reported = unmatched(cause)
+		}
 	}
 	ses.mu.Lock()
 	if ses.state != sessionOpen {
@@ -250,17 +326,14 @@ func (ses *session) refuse(nsp string, cause error) {
 	if err := ses.out.push(answer); err != nil {
 		defer srv.userCode.leave()
 		if !errors.Is(err, ErrSocketClosed) { // else the session drains or has ended
-			if unknown {
-				info.Namespace = "" // the client has chosen it, and metrics have it
-			}
-			ses.overflow(info)
+			ses.overflow(ses.info(n))
 		}
 		return
 	}
 	if srv.opts.Hooks != nil {
-		go ses.reportRefused(info, cause)
+		go ses.reportRefused(info, reported)
 	} else {
-		defer ses.reportRefused(info, cause) // also when the log handler ends the goroutine
+		defer ses.reportRefused(info, reported) // also when the log handler ends the goroutine
 	}
 	srv.log.WarnContext(ses.ctx, "socketio: unhandled error", "sid", info.SID, "nsp", clip(info.Namespace, loggedName), "err", cause)
 }
@@ -340,15 +413,28 @@ func (s *Socket) rejection(cause error) (answer group, omitted error) {
 // the latest; its slot stays in use until its steps are done.
 //
 // The worker of the socket starts behind ConnectEnd, so that hook is the first one of the socket.
+//
+// The task of a CONNECT to a name that is not registered finds its namespace behind ConnectStart
+// (seek), within the same deadline. When there is none, it answers, and ConnectEnd is the last hook.
 func (s *Socket) connect() {
-	t := &connectTask{s: s, hook: s.ctx, ctx: s.ctx, err: errCallbackExited}
-	t.steps = []func(){
-		func() { t.hook = s.nsp.srv.hooks.ConnectStart(s.ctx, s.info()) },
-		t.limit, t.callbacks,
+	t := &connectTask{s: s, q: s.search, hook: s.ctx, ctx: s.ctx, err: errCallbackExited}
+	start := func() { t.hook = s.ses.srv.hooks.ConnectStart(s.ctx, t.info()) }
+	if t.q == nil {
+		t.steps = append([]func(){start, t.limit}, t.socketSteps()...)
+	} else {
+		t.steps = []func(){start, t.limit, t.seek, t.refuse, t.end, t.logRefused, t.free}
+	}
+	t.run()
+}
+
+// socketSteps returns the steps of a task whose namespace is known, behind the start of the deadline.
+func (t *connectTask) socketSteps() []func() {
+	s := t.s
+	return []func(){
+		t.callbacks,
 		func() { s.expire(t.ctx) },
 		t.phrase, t.answer, t.end, s.startWorker, t.logOmitted, t.report, t.leave, t.free,
 	}
-	t.run()
 }
 
 // connectTask is a CONNECT task.
@@ -363,7 +449,35 @@ type connectTask struct {
 	err      error // of the callbacks; errCallbackExited until they have returned
 	reply    group // the CONNECT_ERROR for err
 	omitted  error // why it lacks data
-	rejected bool  // reply has ended the task
+	rejected bool  // reply has ended the task, or refuse has
+
+	q       *search // nil when the namespace was known
+	message string  // of the CONNECT_ERROR for err, when q finds no namespace
+	matched bool    // a rule has matched
+	pattern string  // of that rule
+
+	creation *creation // that the CONNECT has waited for, nil before a match
+}
+
+// info identifies the CONNECT for the hooks.
+func (t *connectTask) info() SocketInfo {
+	if t.q != nil {
+		if state, _ := t.s.ses.searchState(t.q); state != found {
+			return SocketInfo{SID: t.s.ses.conn.ID(), Namespace: withoutPayload(t.q.name), Pattern: t.pattern}
+		}
+	}
+	return t.s.info()
+}
+
+// expire is Socket.expire for a task that can be a search still.
+func (t *connectTask) expire(ctx context.Context) {
+	err := ctx.Err()
+	if !errors.Is(err, context.DeadlineExceeded) {
+		return
+	}
+	if t.q == nil || t.s.ses.rejectSearch(t.q, reasonConnectTimeout, err.Error()) == found {
+		t.s.expire(ctx)
+	}
 }
 
 // run runs the steps. Code of the application can end the goroutine with runtime.Goexit in
@@ -389,32 +503,54 @@ func (t *connectTask) run() {
 	returned = true
 }
 
-// limit starts the deadline of the callbacks, if there are any.
+// limit starts the deadline of the search and the callbacks, if there are any.
 func (t *connectTask) limit() {
 	s := t.s
-	if s.calls.middleware == nil && s.calls.onConnect == nil {
+	if t.q == nil && s.calls.middleware == nil && s.calls.onConnect == nil {
 		return
 	}
-	ctx, cancel := context.WithTimeout(withValues(s.ctx, t.hook), s.nsp.srv.opts.ConnectTimeout)
-	stop := context.AfterFunc(ctx, func() { s.expire(ctx) })
+	ctx, cancel := context.WithTimeout(withValues(s.ctx, t.hook), s.ses.srv.opts.ConnectTimeout)
+	stop := context.AfterFunc(ctx, func() { t.expire(ctx) })
 	t.ctx, t.stop = ctx, func() { stop(); cancel() }
 }
 
-// free ends the deadline and gives the slot back.
+// free ends the deadline and gives the slot back. A dynamic namespace is no longer used by the CONNECT,
+// unless its ack was queued: the worker then ends the use, when it has told the application of the end
+// of the socket (Socket.next).
 func (t *connectTask) free() {
 	if t.stop != nil {
 		t.stop()
 	}
+	var used *child
+	if t.q != nil {
+		used = t.q.child
+	} else {
+		used = t.s.nsp.child
+	}
+	if !t.acked() {
+		t.s.ses.srv.leave(used)
+	}
 	t.s.ses.vacate(t.s)
+}
+
+func (t *connectTask) acked() bool {
+	t.s.mu.Lock()
+	defer t.s.mu.Unlock()
+	return t.s.acked
 }
 
 // end calls the ConnectEnd hook.
 func (t *connectTask) end() {
-	t.s.nsp.srv.hooks.ConnectEnd(t.hook, t.s.info(), t.result(), time.Since(t.s.created))
+	t.s.ses.srv.hooks.ConnectEnd(t.hook, t.info(), t.result(), time.Since(t.s.created))
 }
 
 // result returns why the client got no CONNECT ack, or nil.
 func (t *connectTask) result() error {
+	if t.q != nil {
+		if state, reason := t.s.ses.searchState(t.q); state != found {
+			return t.searchResult(reason)
+		}
+	}
 	t.s.mu.Lock()
 	acked, reason := t.s.acked, t.s.reason
 	t.s.mu.Unlock()
@@ -513,10 +649,7 @@ func (t *connectTask) failure() error {
 // before. The worker does it for an acked one.
 func (t *connectTask) leave() {
 	s := t.s
-	s.mu.Lock()
-	acked := s.acked
-	s.mu.Unlock()
-	if t.called && t.err == nil && !acked && s.calls.onDisconnect != nil {
+	if t.called && t.err == nil && !t.acked() && s.calls.onDisconnect != nil {
 		s.calls.onDisconnect(context.WithoutCancel(s.ctx), s, s.reason)
 	}
 }

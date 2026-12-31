@@ -364,6 +364,38 @@ func TestNodeClientEvents(t *testing.T) {
 			server: map[string][]string{"/": {gone, gone}},
 		},
 		{
+			// The client reads, so after a Flush the connection is ready and nothing is dropped. Node has
+			// no such point: over polling it drops the event when no poll waits.
+			name: "volatile",
+			setup: func(s *goServer) {
+				n, last := s.latest()
+				s.steps["send"] = func(ctx context.Context) error {
+					socket := last.Load()
+					text := socketio.NewEvent[socketio.Args2[string, socketio.Binary]]("text")
+					v := socketio.Args2[string, socketio.Binary]{First: "a", Second: socketio.Binary("b")}
+					if err := errors.Join(socket.Flush(ctx), text.Emit(ctx, socket.Volatile(), v), socket.Flush(ctx)); err != nil {
+						return err
+					}
+					result, err := text.EmitTo(ctx, n.To().Volatile(), v)
+					if err := got(result, err)(socketio.BroadcastResult{LocalRecipients: 1}); err != nil {
+						return err
+					}
+					if err := socket.Flush(ctx); err != nil {
+						return err
+					}
+					return got(socketio.NewAckEvent[string, string]("ask").EmitWithAck(ctx, socket.Volatile(), "c"))("c!")
+				}
+			},
+			script: `
+				const s = socket("/");
+				s.on("ask", (v, cb) => cb(null, v + "!"));
+				await connected(s);
+				await upgraded();
+				await call("send");`,
+			client: map[string]string{"/": `connect; event \["text","a",.*\]; event \["text","a",.*\]; event \["ask","c",null\]`},
+			server: left,
+		},
+		{
 			name: "Disconnect in a handler",
 			setup: func(s *goServer) {
 				n, _ := s.latest()

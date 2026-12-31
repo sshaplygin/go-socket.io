@@ -198,6 +198,9 @@ func (b *bridge) connectStart(ctx context.Context, s socketio.SocketInfo) contex
 func (b *bridge) connectEnd(ctx context.Context, s socketio.SocketInfo, err error, _ time.Duration) {
 	b.metrics.connect(ctx, s, err)
 	if span := b.span(ctx); span != nil {
+		if s.Pattern != "" && s.SocketID != "" { // the socket did not exist at the start, perhaps
+			span.SetAttributes(attribute.String("socket_id", s.SocketID))
+		}
 		end(span, err)
 	}
 }
@@ -214,7 +217,7 @@ func (b *bridge) eventStart(ctx context.Context, e socketio.EventInfo) context.C
 }
 
 func (b *bridge) eventEnd(ctx context.Context, e socketio.EventInfo, r socketio.EventResult) {
-	b.metrics.event(ctx, e.Socket.Namespace, b.receivedEvent(e), r)
+	b.metrics.event(ctx, e.Socket, b.receivedEvent(e), r)
 	if span := b.span(ctx); span != nil {
 		err := r.Err
 		if err == nil && r.Result != socketio.EventResultOK {
@@ -225,7 +228,7 @@ func (b *bridge) eventEnd(ctx context.Context, e socketio.EventInfo, r socketio.
 }
 
 func (b *bridge) emitStart(ctx context.Context, e socketio.EmitInfo) context.Context {
-	b.metrics.pendingAck(ctx, e.Socket.Namespace, 1)
+	b.metrics.pendingAck(ctx, e.Socket, 1)
 	if b.tracer == nil {
 		return ctx
 	}
@@ -238,8 +241,8 @@ func (b *bridge) emitStart(ctx context.Context, e socketio.EmitInfo) context.Con
 
 func (b *bridge) emitEnd(ctx context.Context, e socketio.EmitInfo, err error, rtt time.Duration) {
 	result := ackResult(err)
-	b.metrics.pendingAck(ctx, e.Socket.Namespace, -1)
-	b.metrics.ack(ctx, e.Socket.Namespace, b.sentEvent(e.Event), result, rtt)
+	b.metrics.pendingAck(ctx, e.Socket, -1)
+	b.metrics.ack(ctx, e.Socket, b.sentEvent(e.Event), result, rtt)
 	if span := b.span(ctx); span != nil {
 		end(span, err, attribute.String("result", result))
 	}

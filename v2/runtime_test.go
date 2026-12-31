@@ -127,7 +127,10 @@ func serve(t testing.TB, opts Options, g *gate, wrap ...func(http.Handler) http.
 	ts.Start()
 	f.url = ts.URL + "/socket.io/"
 	t.Cleanup(func() {
-		require.NoError(t, srv.Close())
+		// Close has no time bound: a fault that makes it wait for ever is a failure of this test.
+		closed := make(chan error, 1)
+		go func() { closed <- srv.Close() }()
+		require.NoError(t, receive(t, closed))
 		ts.CloseClientConnections()
 		ts.Close()
 		var left []string

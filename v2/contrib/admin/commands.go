@@ -173,15 +173,19 @@ func (a *Admin) begin(ctx context.Context, s *socketio.Socket) (run context.Cont
 	}
 }
 
-// target returns the namespace that c selects, or why c is ignored. It creates none.
+// target returns the namespace that c selects, or why c is ignored. It creates none, also when a
+// dynamic one is removed meanwhile: Server.Namespace starts no creation for a context that has ended.
+// One that it finds is permanent from then on.
 func (a *Admin) target(ctx context.Context, c command) (nsp *socketio.Namespace, ignored string) {
 	srv := a.server()
 	if !slices.ContainsFunc(srv.Namespaces(), func(n socketio.NamespaceInfo) bool { return n.Name == c.target }) {
 		return nil, ignoredNamespace
 	}
-	nsp, err := srv.Namespace(ctx, c.target) // a registered one, whatever the state of ctx is
+	ended, cancel := context.WithCancel(ctx)
+	cancel()
+	nsp, err := srv.Namespace(ended, c.target)
 	switch {
-	case err != nil: // the server is shutting down
+	case err != nil: // it is no longer registered, or the server is shutting down
 		return nil, ignoredNamespace
 	case c.name == commandEmit && c.target == a.cfg.Namespace:
 		return nil, ignoredAdmin

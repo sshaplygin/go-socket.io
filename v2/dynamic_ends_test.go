@@ -3,7 +3,11 @@ package socketio
 import (
 	"context"
 	"errors"
+	"fmt"
 	"net/http"
+	"os"
+	"os/exec"
+	"runtime"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -307,6 +311,137 @@ func dynamicFailures(t *testing.T) {
 			f.srv.closeErrs = nil // for the cleanup
 		})
 	})
+}
+
+// creationPanicCase selects what the process that TestCreationPanic starts does.
+const creationPanicCase = "SOCKETIO_TEST_CREATION_PANIC"
+
+// TestCreationPanic: a panic of Setup or of the adapter factory ends the process with that panic and
+// calls no other code of the application, whoever waits for the namespace. Each case runs in a process
+// of its own.
+func TestCreationPanic(t *testing.T) {
+	if name := os.Getenv(creationPanicCase); name != "" {
+		panicInCreation(t, name)
+	}
+	for _, code := range []string{"Setup", "factory", "error of the factory"} {
+		for _, waits := range []string{"nobody", "CONNECT", "Server.Namespace"} {
+			name := code + "/" + waits
+			t.Run(name, func(t *testing.T) {
+				ctx, cancel := context.WithTimeout(bg, time.Minute) // only a hang reaches it
+				defer cancel()
+				cmd := exec.CommandContext(ctx, os.Args[0], "-test.run=^TestCreationPanic$")
+				cmd.Env = append(os.Environ(), creationPanicCase+"="+name)
+				out, err := cmd.CombinedOutput()
+				require.NoError(t, ctx.Err(), "the process went on: %s", out)
+				var exit *exec.ExitError
+				require.ErrorAs(t, err, &exit)
+				require.Equal(t, 2, exit.ExitCode(), "%s", out)
+				require.Contains(t, string(out), "panic: "+name)
+				require.NotContains(t, string(out), applicationCalled)
+			})
+		}
+	}
+}
+
+// applicationCalled is printed for a call of the application behind the panic.
+const applicationCalled = "the application was called: "
+
+// panicInCreation creates a namespace whose Setup or factory panics when only the one that the case names
+// waits for it, and does not return. A call of the application behind the panic is printed and blocks.
+func panicInCreation(t *testing.T, name string) {
+	code, waits, _ := strings.Cut(name, "/")
+	called := func(what string) {
+		fmt.Fprintln(os.Stderr, applicationCalled+what)
+		select {}
+	}
+	entered, release := make(chan struct{}), make(chan struct{})
+	fail := func(n *Namespace) {
+		close(entered)
+		<-release
+		if waits != "nobody" {
+			// A creation that is settled behind the panic needs this lock to wake the one that waits.
+			// It hangs then, in place of a race between what that one calls and the end of the process.
+			n.srv.mu.Lock()
+		}
+		panic(name)
+	}
+	var panics atomic.Bool
+	f := start(t, Options{
+		ConnectTimeout: time.Hour,
+		Hooks: &Hooks{ConnectEnd: func(context.Context, SocketInfo, error, time.Duration) {
+			if panics.Load() {
+				called("ConnectEnd")
+			}
+		}},
+		Adapter: func(_ context.Context, n *Namespace) (Adapter, error) {
+			if code == "factory" {
+				fail(n)
+			}
+			return nil, textError(func() string { fail(n); return "" })
+		},
+	})
+	f.rule(DynamicNamespace{Pattern: "p", Match: under("/x"), Setup: func(_ context.Context, n *Namespace) error {
+		if code == "Setup" {
+			fail(n)
+		}
+		return nil
+	}})
+	p := f.dial(nil)
+	p.send("0/x,")
+	receive(t, entered)
+	if waits == "Server.Namespace" {
+		go func() { _, _ = f.srv.Namespace(bg, "/x"); called("the caller of Namespace") }()
+		require.Eventually(t, func() bool { return f.counted("p") == 0 }, waitFor, time.Millisecond)
+	}
+	if waits != "CONNECT" {
+		p.send("1/x,")
+		f.used("/x", 0)
+		f.idle()
+	}
+	f.log.watch("socketio: unhandled error", func() { called("the log handler") })
+	panics.Store(true)
+	close(release)
+	select {} // the parent stops a process that does not end
+}
+
+// TestCreationExit: a Setup or a factory that ends its goroutine has failed, and the process goes on. When
+// nobody waits, the server logs it.
+func TestCreationExit(t *testing.T) {
+	for code, text := range map[string]string{
+		"Setup":                errSetupExited.Error(),
+		"factory":              "the adapter factory ended its goroutine",
+		"error of the factory": "the Error method of the error of the adapter factory ended its goroutine",
+	} {
+		t.Run(code, func(t *testing.T) {
+			entered, release := make(chan struct{}), make(chan struct{})
+			goOn := sync.OnceFunc(func() { close(release) })
+			exit := func() string { close(entered); <-release; runtime.Goexit(); return "" }
+			f := start(t, Options{ConnectTimeout: time.Hour, Adapter: func(context.Context, *Namespace) (Adapter, error) {
+				if code == "factory" {
+					exit()
+				}
+				return nil, textError(exit)
+			}})
+			t.Cleanup(goOn)
+			f.rule(DynamicNamespace{Pattern: "p", Match: under("/x"), Setup: func(context.Context, *Namespace) error {
+				if code == "Setup" {
+					exit()
+				}
+				return nil
+			}})
+			p := f.dial(nil)
+			p.send("0/x,")
+			receive(t, entered)
+			p.send("1/x,")
+			f.used("/x", 0)
+			goOn()
+			require.Eventually(t, func() bool { return len(f.log.all()) > 0 }, waitFor, time.Millisecond)
+			f.idle()
+			require.Equal(t, []string{`WARN socketio: unhandled error nsp=/x err=socketio: namespace "/x": ` + text}, f.log.all())
+			require.Zero(t, f.counted("p"))
+			require.NoError(t, f.shutdown())
+		})
+	}
 }
 
 // dynamicQueue is the part of TestDynamicNamespaces on CONNECTs that wait for a slot, and on a removal

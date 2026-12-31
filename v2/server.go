@@ -359,7 +359,14 @@ func (s *Server) create(c *creation, name string) {
 	var adapter Adapter
 	var err error
 	// Deferred, because a factory that ends its goroutine does not return here.
-	defer func() { s.settle(c, n, adapter, err) }()
+	defer func() {
+		// A panic of Setup or of the factory ends the process. Nothing else is done first: the code
+		// that panics can hold a lock that a log handler or a hook needs.
+		if cause := recover(); cause != nil {
+			panic(cause)
+		}
+		s.settle(c, n, adapter, err)
+	}()
 	if c.after != nil {
 		<-c.after // soon: an observer does not block
 	}

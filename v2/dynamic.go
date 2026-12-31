@@ -50,8 +50,8 @@ type DynamicNamespace struct {
 	// would wait for itself. The clients that connect to one name at the same time share one call. After
 	// an error, which the server logs and Hooks.ConnectEnd gets, they are refused with the message
 	// "internal error", nothing is registered and the next CONNECT calls Setup again. The server adds the
-	// name up to the first brace to the error, because it can hold credentials (Match). Nil registers
-	// nothing.
+	// name up to the first brace to the error, because it can hold credentials (Match). A panic is not
+	// recovered and ends the process, as one of the AdapterFactory. Nil registers nothing.
 	Setup func(ctx context.Context, n *Namespace) error
 
 	// Max bounds the children at a time, those being created included and the permanent ones not. A

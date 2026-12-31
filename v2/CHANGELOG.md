@@ -539,9 +539,9 @@ are recorded in Git commits and PRs; see the [contribution policy](../CONTRIBUTI
   `pingTimeout`; the first other packet that it takes in that time starts `pingTimeout` again, once for
   each `PING`, and so does the switch of an upgrade. It no longer answers a client `PING`, which now
   closes the session with reason `transport error` (`invalid heartbeat direction`). The transport read deadline is
-  `pingInterval + pingTimeout` from the opening, the last `PING`, the last `PONG` or the last new start
-  of `pingTimeout`, also for a POST body that is being received (the read and write deadlines
-  were `pingTimeout` from the last client `PING`); writes are bounded by `WriteTimeout`,
+  `pingInterval + pingTimeout` from the last `PING`, the last `PONG` or the last new start of
+  `pingTimeout`; a polling POST body keeps the one that the session had when the POST began (the read
+  and write deadlines were `pingTimeout` from the last client `PING`); writes are bounded by `WriteTimeout`,
   below. The `engineio/client` dialer answers each server `PING` with `PONG` from
   `NextReader`, sends none, and closes when no `PING` arrives within
   `pingInterval + pingTimeout`; `NextReader` then fails with `ping timeout: ...`. Its ping

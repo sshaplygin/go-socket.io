@@ -68,11 +68,16 @@ described in [PROTOCOL.md](PROTOCOL.md#engineio-protocol-v3).
   application keeps reading; the contract is the godoc of
   `engineio.Conn.NextReader` and [ROADMAP.md](ROADMAP.md#20-generic-api-and-lifecycle-contract)
   (2.0). The transport read deadline is a backstop for reads the ping timeout cannot
-  interrupt, such as a polling POST body read, also one that is in progress: the opening of the
-  session, each `PING`, each new start of the timeout and each `PONG` move it to
-  `pingInterval + pingTimeout` from then, so it expires no earlier than `pingInterval` after
-  the ping timeout of the outstanding `PING`, however late that `PING` was sent. A read that
-  fails after it closes the session with reason `ping timeout`; writes are bounded by the
+  interrupt, such as a polling POST body read: the creation of the session, each `PING`, each new
+  start of the timeout, each `PONG` and the switch of an upgrade set it to
+  `pingInterval + pingTimeout` from then, so while a `PONG` is due it expires no earlier than
+  `pingInterval` after the ping timeout, however late the `PING` was sent. A read that
+  fails after it closes the session with reason `ping timeout`. The body of a polling POST is the
+  exception: it keeps the deadline that the session had when the POST began. For a body that began
+  before a `PING` that is the deadline of the last `PONG` or, before the first `PING`, of the creation
+  of the session, which on polling comes before `ConnInitor` runs. When such a body is not complete by
+  then, it ends the session at the ping timeout itself, or earlier by the time that the `PING` was late
+  or that `ConnInitor` took, with reason `transport error` or `ping timeout`. Writes are bounded by the
   write timeout below. A `PONG` counts only as the answer to a `PING` that has been written, and
   once; any other one is ignored. A polling client that sends `PONG`s and never polls gets no
   `PING`, so its session ends with `ping timeout`, where the Node server lets each `PONG`

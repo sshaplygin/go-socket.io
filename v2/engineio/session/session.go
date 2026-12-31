@@ -819,9 +819,10 @@ func (s *Session) nextWriter(ft frame.Type, pt packet.Type) (io.WriteCloser, err
 // the ping timeout starts again, after each PONG and after an upgrade, so the deadline
 // expires no earlier than PingInterval after the ping timeout of the outstanding PING,
 // however late pingTimer fired. The lock is that of a writer: of two calls at the same
-// time the later deadline stays. The deadline is a backstop for reads the ping timeout cannot interrupt, such
-// as the body read of a polling POST. Writes are bounded by the transport's
-// WriteTimeout; the session sets no write deadline.
+// time the later deadline stays. The deadline is a backstop for reads the ping timeout
+// cannot interrupt, such as the body read of a polling POST. The polling transport takes
+// it once for each body, when the POST begins, so a body in progress does not follow it.
+// Writes are bounded by the transport's WriteTimeout; the session sets no write deadline.
 func (s *Session) setDeadline() error {
 	s.upgradeLocker.Lock()
 	defer s.upgradeLocker.Unlock()

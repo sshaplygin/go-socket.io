@@ -242,8 +242,15 @@ func (s *Socket) sever(reason string, own bool) {
 }
 
 // arrived takes an EVENT. Before the CONNECT ack it waits too, and is discarded when there is
-// none. An overflow discards what waits, and the caller ends the session. mu is held.
+// none. One for a connection that the worker has retired is dropped: no handler is left to start
+// for it. An overflow discards what waits, and the caller ends the session. mu is held.
+//
+// The events of a connection are counted from here until the worker takes them or discard forgets
+// them, and a connection has events only while it is Socket.conn or in Socket.lives.
 func (s *Socket) arrived(p parser.Packet) error {
+	if s.conn.phase == over {
+		return nil
+	}
 	e := inbound{packet: p, size: len(p.Data)}
 	for _, b := range p.Attachments {
 		e.size += len(b)
@@ -270,7 +277,8 @@ func (s *Socket) discard(conn *connection) {
 	conn.events = nil
 }
 
-// discardAll forgets the events of every connection that wait. mu is held.
+// discardAll forgets the events that wait of every connection that the server has answered. Those
+// of a pending one are for sever. mu is held.
 func (s *Socket) discardAll() {
 	for _, conn := range s.lives {
 		s.discard(conn)

@@ -30,11 +30,20 @@ func (s *Socket) enlist(conn *connection) {
 		if old.phase != unstarted || conn.refusal != nil && old.refusal == nil {
 			return false
 		}
-		s.discard(old)
+		s.retire(old)
 		return true
 	})
 	s.lives = append(s.lives, conn)
 	s.wake()
+}
+
+// retire takes conn from the worker: no callback of it starts any more, the events of it that wait
+// are forgotten, and arrived drops those that still come, which a connection on a silent session can
+// get until its end. Nothing else sets the phase over, so a connection that has left Socket.lives
+// has no events. mu is held.
+func (s *Socket) retire(conn *connection) {
+	conn.phase = over
+	s.discard(conn)
 }
 
 // wake starts the worker unless it runs or nothing is left to do. mu is held.
@@ -120,7 +129,7 @@ func (s *Socket) next() *job {
 		case conn.phase == over:
 			s.lives = slices.Delete(s.lives, 0, 1)
 		case conn.refusal != nil:
-			conn.phase = over
+			s.retire(conn)
 			j.kind = refusing
 			return j
 		case conn.phase == unstarted && s.calls.onConnect == nil:
@@ -138,7 +147,7 @@ func (s *Socket) next() *job {
 			j.kind, j.event, j.err = handling, &e.packet, errCallbackExited
 			return j
 		case conn.ended:
-			conn.phase = over
+			s.retire(conn)
 			if s.calls.onDisconnect != nil {
 				j.kind = disconnecting
 				return j
@@ -230,15 +239,15 @@ func (s *Socket) settled(j *job, err error) *sio.Failure {
 // the socket as Disconnect does, without OnDisconnect. It reports whether err is left to report.
 //
 // When conn had ended meanwhile, or its session sends nothing any more, the socket goes on as it was.
-// An emit that failed because of that is then no error of the application.
+// An emit that failed because of that is then no error of the application. On such a session conn
+// stays the connection of the socket until the reader has the end, and its events are dropped.
 func (s *Socket) settledConnect(conn *connection, err error) (failed bool) {
 	s.c.mu.Lock()
 	gone := conn.ended || conn.ses.silent
 	if err == nil {
 		conn.phase = opened
 	} else {
-		conn.phase = over
-		s.discard(conn)
+		s.retire(conn)
 		if !gone {
 			s.quit(socketio.ErrSocketClosed, socketio.DisconnectReasonClientDisconnect, true)
 		}

@@ -2,6 +2,7 @@ package client
 
 import (
 	"context"
+	"fmt"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -416,4 +417,126 @@ func TestFailedPost(t *testing.T) {
 		f.rested(c)
 		require.Empty(t, s.got)
 	})
+}
+
+// gated registers callbacks and a handler for "e" that report, and an OnConnect that waits for one
+// value of gate, emits with its ctx and returns the error of that, or own in its place.
+func (f *fixture) gated(own error) (c calls, gate chan struct{}) {
+	c, gate = make(calls, 4096), make(chan struct{}, 1)
+	f.cl.OnConnect(func(ctx context.Context, cl *Client) error {
+		<-gate
+		err := cl.SendPacket(ctx, event(`["hello"]`))
+		if err != nil && own != nil {
+			err = own
+		}
+		c <- fmt.Sprint("connect: ", err)
+		return err
+	})
+	f.cl.OnDisconnect(func(_ context.Context, _ *Client, reason string) { c <- "disconnect: " + reason })
+	f.cl.OnError(func(_ context.Context, _ *Client, err error) { c <- "error: " + err.Error() })
+	f.handle("e", func(_ context.Context, _ socketio.Endpoint, e socketio.RawEvent) error {
+		c <- "event " + string(e.Args.Values[0])
+		return nil
+	})
+	return c, gate
+}
+
+// counted returns the events of the client that wait for a handler and the bytes of their payloads,
+// as the bound of the namespace counts them.
+func (f *fixture) counted() [2]int {
+	f.cl.mu.Lock()
+	defer f.cl.mu.Unlock()
+	return [2]int{f.cl.base.events, f.cl.base.bytes}
+}
+
+// An OnConnect that returns an error on a session that can send nothing any more ends nothing, and
+// the client is connected until the reader has the end. The events of that time are dropped: they
+// start no handler and leave nothing in the bound of the events that wait, however many they are, so
+// the next connection handles its own.
+func TestSilentConnectError(t *testing.T) {
+	for name, own := range map[string]error{"error of ctx": nil, "error of the application": errPrivate} {
+		t.Run(name, func(t *testing.T) {
+			b := &broken{Transport: websocket.Default, failed: make(chan struct{})}
+			f := start(t, b, engineio.Options{}, at(time.Millisecond))
+			c, gate := f.gated(own)
+			news := f.cl.Socket("/b")
+			p := f.join("a")
+			joined := connects(bg, news)
+			require.Equal(t, "0/b,", p.next())
+			p.send(`2["e",1]`) // it waits for OnConnect
+			f.synced(p)
+			require.Equal(t, [2]int{1, len(`["e",1]`)}, f.counted())
+
+			b.down.Store(true)
+			require.NoError(t, f.cl.SendPacket(bg, event(`["lost"]`)))
+			f.silenced()
+			gate <- struct{}{}
+			if own == nil {
+				c.expect(t, "connect: "+context.Canceled.Error())
+			} else {
+				c.expect(t, "connect: "+own.Error(), "error: "+own.Error())
+			}
+			f.rested(c)
+			require.True(t, f.cl.Connected())
+			require.Zero(t, f.counted())
+
+			// The reader has all of them once it has the CONNECT ack behind them.
+			for range maxHandlerEvents {
+				p.send(`2["e",2]`)
+			}
+			p.ack(news, "b")
+			require.NoError(t, receive(t, joined))
+			require.Zero(t, f.counted())
+			f.rested(c)
+
+			b.down.Store(false)
+			require.NoError(t, p.conn.Close())
+			next := f.redialed()
+			require.Equal(t, "0/b,", next.next())
+			require.Zero(t, f.counted())
+			next.ack(f.cl.base, "a2")
+			gate <- struct{}{}
+			c.expect(t, "connect: <nil>")
+			require.Equal(t, `2["hello"]`, next.next())
+			next.send(`2["e",3]`)
+			c.expect(t, "event 3")
+			f.rested(c)
+			if own == nil {
+				require.Empty(t, f.log.all())
+			} else {
+				require.Equal(t, []string{"DEBUG socketio: unhandled error nsp=/ err=" + own.Error()}, f.log.all())
+			}
+		})
+	}
+}
+
+// The same over polling, where the answer to the poll in flight brings the events after the POST of
+// OnConnect has failed.
+func TestFailedPostConnectError(t *testing.T) {
+	noLeak(t)
+	s := &proxied{answers: make(map[string]chan string), got: make(chan string, 64)}
+	ts := httptest.NewServer(s)
+	t.Cleanup(ts.Close)
+	f := &fixture{t: t, cl: dialer(t, ts.URL, &polling.Transport{Client: &http.Client{}}, at(time.Millisecond))}
+	c, gate := f.gated(nil)
+	require.NoError(t, f.cl.Connect(bg))
+	require.Equal(t, "s1", receive(t, s.got))
+	require.NoError(t, f.cl.SendPacket(bg, event(`["fail"]`)))
+	f.silenced()
+	gate <- struct{}{}
+	c.expect(t, "connect: "+context.Canceled.Error())
+	f.rested(c)
+	require.True(t, f.cl.Connected())
+
+	s.answer("s1", strings.Repeat("42[\"e\",1]\x1e", maxHandlerEvents-1)+`42["e",1]`)
+	require.Equal(t, "s2", receive(t, s.got)) // after the loss
+	require.Zero(t, f.counted())
+	gate <- struct{}{}
+	c.expect(t, "connect: <nil>")
+	require.Equal(t, `s2 42["hello"]`, receive(t, s.got))
+	s.answer("s2", `42["e",2]`)
+	c.expect(t, "event 2")
+	f.rested(c)
+	require.Zero(t, f.counted())
+	require.Empty(t, s.got)
 }

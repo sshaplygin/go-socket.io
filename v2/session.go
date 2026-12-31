@@ -406,7 +406,7 @@ func (ses *session) read() {
 		}
 		if err != nil {
 			// The next read then fails, unless the session drains: it drops this packet.
-			ses.fail(reasonParseError, p.Namespace, limitError(err))
+			ses.fail(reasonParseError, ses.srv.recordedName(p.Namespace), limitError(err))
 		}
 	}
 }
@@ -492,7 +492,7 @@ func (ses *session) endReason() string {
 // dropped logs a packet that has no receiver.
 func (ses *session) dropped(p parser.Packet) {
 	ses.srv.log.DebugContext(ses.conn.LifetimeContext(), "socketio: packet dropped",
-		"sid", ses.conn.ID(), "nsp", clip(p.Namespace, loggedName), "type", p.Type.String())
+		"sid", ses.conn.ID(), "nsp", clip(ses.srv.recordedName(p.Namespace), loggedName), "type", p.Type.String())
 }
 
 // write is the only writer of messages on the connection. It ends a draining session once

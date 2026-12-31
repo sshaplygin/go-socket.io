@@ -10,6 +10,16 @@ are recorded in Git commits and PRs; see the [contribution policy](../CONTRIBUTI
 
 ### Added
 
+- `cmd/socketio-migrate`, a module of its own (roadmap 2.5M): with `-fix` it rewrites a server and a Go
+  client on the v1 module into v2 code: the imports, the server and engine options, `Conn` and the IDs of the
+  sockets, the callbacks and the middleware, untyped events and emits with their acknowledgements, rooms,
+  namespaces and volatile emits, the accessors, `Serve`, `Connect` and `Close`, and an adapter for an
+  interface of the project that takes a `Conn`. Every other v1 declaration gets a diagnostic that says what to
+  use and links to [docs/MIGRATION.md](../docs/MIGRATION.md), and does not build with v2. Two diagnostics name
+  what no build shows, the JavaScript clients and strings with `EIO=3`. `make migrate` lints and tests the
+  tool: it builds the rewritten test subjects with the v2 module, compares the packets of a rewritten server
+  with those of v1, and rewrites, builds and runs `_examples/gin-gonic` of v1 and a part of
+  [socketio-live-lab](https://github.com/sshaplygin/socketio-live-lab).
 - Several namespaces on one connection of the Go client (roadmap 2.3F, stage F4): `Client.Socket` returns a
   `*client.Socket` with `Connect`, `Disconnect`, `SetAuth`, `ID`, `Connected`, callbacks and handlers of its
   own. All sockets share the session, one reconnection loop and the outbound budget; the session closes with
@@ -87,13 +97,6 @@ are recorded in Git commits and PRs; see the [contribution policy](../CONTRIBUTI
   `Namespace.OnDisconnect` to tell their members who left, as the `disconnecting` event of v1 and Node
   does. The result is empty for a socket that had left every room, and `Namespace.To` without rooms
   selects the whole namespace, so check its length.
-- `cmd/socketio-migrate`, a module of its own (roadmap 2.5M, stage T1 and the server part of T2): `go run` of
-  it with `-fix` rewrites a server on the v1 module into v2 code: the imports, the server and engine options,
-  `Conn` and the IDs of the sockets, the callbacks, untyped events and emits with their acknowledgements,
-  rooms, namespaces and volatile emits, the accessors, `Serve` and `Close`, and the adapter for an interface
-  of the project that takes a `Conn`. The Go client and each other v1 declaration get a diagnostic and do not
-  build with v2. `make migrate` lints and tests the tool, builds its rewritten test subjects with the v2 module
-  and compares the packets of a rewritten server with those of v1.
 - `_examples/admin`, the tests of `contrib/admin` with the official Admin UI 0.5.1 in a headless Chrome
   (`make admin-browser`) and `BenchmarkAdmin` (roadmap stage 5, B5). The example has a server, a page with
   rooms and the unchanged UI in Docker Compose.

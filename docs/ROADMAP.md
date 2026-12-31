@@ -2531,7 +2531,10 @@ a `docs/MIGRATION.md` anchor. Categories:
   there is none); `Context` and `SetContext` to `Data` and `SetData`, with category B for a
   `Context().(T)` of one result, which becomes the zero value where v1 panicked; `Rooms` to a
   `[]string` of the names; the client
-  constructor, options and callbacks, and `Socket(nsp)`; `Serve()` used as a statement (`_ = server.Serve()`
+  constructor, options and callbacks, with `WithPerMessageDeflate(false)` removed; `client.Conn` as a
+  parameter of a callback to `*client.Client` or `*client.Socket`, and of an event handler to
+  `socketio.Endpoint`, whose value the tool asserts to that type where the handler needs more than its emits;
+  `Close` and `Namespace` of a client socket to `Disconnect` and `Name`; `Serve()` used as a statement (`_ = server.Serve()`
   is one) or in a `go` statement, removed, since v2 has no `Serve` loop, together with a
   `go func() { ... }()` that does nothing else.
 - B, fix with a diagnostic for review: untyped `OnEvent` to
@@ -2548,7 +2551,14 @@ a `docs/MIGRATION.md` anchor. Categories:
   whose handler ignores the value, and an emit without arguments to an emit of
   `struct{}{}`; a payload parameter of type `interface{}` to `json.RawMessage`, except in a
   function that is not a literal, whose payload type stays `interface{}`; the
-  client's `OnEvent` to `HandleClient` under the same rules; `Emit` to
+  client's `OnEvent` to `HandleClient` under the same rules; `Server.Use` and `ServerNamespace.Use` to
+  `Namespace.Use`, whose function gets the credentials as a parameter `_ json.RawMessage`: it runs at the
+  same place as in v1, but a client of v2 sends the credentials in `auth` and not in the query, and
+  `OnError` does not get a rejection; `Socket(nsp)` of the client, because each socket needs its own
+  `Connect` in v2, where `Connect` of a v1 client joined all of them; `WithTransports` of the client with more than one
+  transport, whose order has another meaning (2.3C); `client.Conn` elsewhere than in a callback or handler to
+  `*client.Client`, which goes on with the next connection, and category C in a package that uses `Socket`;
+  the reasons of the client's `OnDisconnect`; `Emit` to
   descriptor emits, where `T` is the static type of the single argument (`Args2` for
   two) and the descriptor is written inline at the call site, as
   `NewEvent[T](name).Emit(...)`; an argument of interface type gets
@@ -2592,17 +2602,18 @@ a `docs/MIGRATION.md` anchor. Categories:
   `OfFunc`, a `disconnecting` handler, per-socket
   `Use`, `Compress`, `WithCookie` and `WithCookieEnabled(true)`, HTTP compression and
   permessage-deflate options; the client's `OnPing` and `OnPong` and the v1
-  typed `RegisterEvent`, `SendEvent` and `RequestAck`; `EIO=3` literals; the JavaScript
+  typed `RegisterEvent`, `SendEvent` and `RequestAck`; `EIO=3` literals, also in a package that does not
+  use v1; the JavaScript
   client upgrade, reported once per package that imports a v1 package, at the first v1
-  import of its first file in file-name order. Every v1 declaration the categories above do not
-  list is category C, with a diagnostic linking the MIGRATION.md mapping table and the
-  code left as it is, apart from the names that v2 also has (above), for example `Conn.Request`,
+  import of its first file in file-name order, test files last. Every v1 declaration the categories above do not
+  list is category C, with a diagnostic that says what to use in v2 where that is known, links the section
+  of MIGRATION.md about it, or else its mapping table, and leaves the code as it is, apart from the names that v2 also has (above), for example `Conn.Request`,
   `Conn.EngineConn`, an `AckFunc` handler
   parameter, `Server.ForEach`, `Rooms`, `ClearRoom`, `Remove` and `Engine`, and the options
   `WithAdapter`, `WithHooks`, `WithUpgrades`, `WithSessionIDGenerator`, `WithRequestChecker`
   and `WithConnInitor`. An option of category C in a literal list stays in the `Options` literal
   as the value of the field `TODO_socketio_migrate_option`. A package without a rewritten
-  counterpart in v2 (`adapter`, `adapter/redis`, `client`, `engineio/client`,
+  counterpart in v2 (`adapter`, `adapter/redis`, `engineio/client`,
   `engineio/parser`, `engineio/transport/browser`, `parser`) keeps its v1 import with one
   diagnostic per file.
 
@@ -2625,7 +2636,10 @@ the `ctx` parameter of the v2 handler or callback the tool wrote around the call
 innermost `context.Context` parameter of an enclosing function; `s.Context()` for an
 operation on one socket `s`; `context.Background()`. The context of `OnConnect` ends with the
 callback, so a call in it that can run later, in a nested function literal or in the goroutine of an
-emit with an ack callback, takes `s.Context()` of the socket. The parameter that the tool adds is
+emit with an ack callback, takes `s.Context()` of the socket. The context of a callback or handler of the
+client ends with its connection: an emit on its `Conn` takes it, because v1 dropped what a `Conn` sent
+later, while `Connect` and an emit on the client itself, which can be for the next connection, take the next
+one of the list. The parameter that the tool adds is
 named `ctx`, or `ctx2`, `ctx3`, ... where the function uses another `ctx`.
 
 *Generated adapter.* Where a v1 `Conn` value flows into an interface that the project
@@ -2669,8 +2683,7 @@ no wrong edit; a later stage takes a declaration out of that rule by a rule that
 has a server part (events, acks, the callbacks, volatile emits, the 2.3S accessors `RoomLen`,
 `Rooms`, `LeaveAll`, `Socket.To`, `Count` and `Data`, `Serve` and `Close`, the generated adapter)
 and a client part (the constructor, options, callbacks, `HandleClient`, `Socket(nsp)`, emits,
-`Volatile` and `Connect`); each needs the 2.3S, 2.3C and 2.3F declarations it targets, and until the
-client part is written, the client is category C and keeps its import. *Errors and
+`Volatile` and `Connect`); each needs the 2.3S, 2.3C and 2.3F declarations it targets. *Errors and
 contexts* applies from the stage that rewrites each call; T3 (category C and the corpus) runs in 2F with 2.5D. DoD: `analysistest` golden
 pairs for each analyzer, including the four CORS cases (no option without and with
 `CheckOrigin` on both transports, `WithCORS(false)` with and without a transport
@@ -2680,7 +2693,7 @@ a `go` statement and with a used result with and without an enclosing context, `
 `Conn.Namespace()` with and without a namespace, a registration call in a function with an
 error result and in one without, each `ctx` position, a namespace string used inside a
 handler closure, an emit with an ack callback on a socket and on the client, a client
-`OnEvent`, a client `Socket(nsp)`, a volatile emit on a socket, a broadcast and the client, a
+`OnEvent`, a client `Socket(nsp)`, a middleware as a literal, a function and a value, a volatile emit on a socket, a broadcast and the client, a
 broadcast `Emit` whose error is discarded, assigned and returned, the
 generated adapter, as the golden of the file it is appended to, with and without a name
 collision, and a `googollee` import; a harness
@@ -2699,9 +2712,8 @@ same run builds and starts the golden of `testdata/program` and compares its pac
 polling with those of v1: the acknowledgement of each handler form, the answer to an emit
 with an ack callback in `OnConnect`, an emit of the generated adapter, the broadcasts and
 the CONNECT_ERROR of a rejecting `OnConnect`;
-from T3, when 2.5D has created
-`docs/MIGRATION.md`, a test that every diagnostic anchor exists there (T1 and T2 name their
-anchors in their golden files, and T3 adds the sections); a corpus test that runs the tool
+a test that every diagnostic anchor exists in
+`docs/MIGRATION.md`; a corpus test that runs the tool
 on a copy of the v1 `root:_examples/gin-gonic` and on a trimmed snapshot of
 `github.com/sshaplygin/socketio-live-lab` in `testdata` (its source commit recorded there),
 both type-checked against the v1 module of the same checkout, applies `-fix` and builds the
@@ -2722,7 +2734,10 @@ bot's emits with ack callbacks on plain descriptors, and the lab's
 conversion site. The expected diagnostics are in a golden file, and the only category C
 diagnostics are the JavaScript client upgrade, one per package, and `EIO=3` literals. The corpus test also runs the ported gin-gonic server: 1 s after
 startup a polling handshake and a CONNECT to `/` succeed and the process is still running,
-and after its context is cancelled it exits with status 0 within 15 s. A CI job of its own
+and after an interrupt, which cancels its context, it exits with status 0 within 15 s. It runs the ported
+bot of the lab against the ported server of the lab: the bot is accepted by its token and becomes ready with
+an emit and its acknowledgement in `OnConnect`. The change classifier selects the job for a change of
+`docs/MIGRATION.md` and of `root:_examples/gin-gonic` too. A CI job of its own
 runs the `analysistest` goldens on Go 1.22, with `GOTOOLCHAIN=local`
 so that no newer toolchain is selected, and the goldens with the build harness on the stable Go. The
 corpus test runs on the

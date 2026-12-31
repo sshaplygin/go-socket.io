@@ -215,6 +215,21 @@ func (s *Server) lookup(name string) (n *Namespace, open bool) {
 	return n, true
 }
 
+// recordedName returns name, which a client has sent, as the records have it: whole when a namespace of
+// that name is registered, else without a payload.
+func (s *Server) recordedName(name string) string {
+	cut := withoutPayload(name)
+	if cut == name {
+		return name
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if c := s.namespaces[name]; c != nil && c.nsp != nil && c.nsp.registered.Load() {
+		return name
+	}
+	return cut
+}
+
 // Namespace is the creating call. It returns the namespace called name, creating it with
 // Options.Adapter on first use. "" is "/", and a name without the leading slash gets one.
 //
@@ -348,7 +363,14 @@ func (s *Server) create(c *creation, name string) {
 	var adapter Adapter
 	var err error
 	// Deferred, because a factory that ends its goroutine does not return here.
-	defer func() { s.settle(c, n, adapter, err) }()
+	defer func() {
+		// A panic of Setup or of the factory ends the process. Nothing else is done first: the code
+		// that panics can hold a lock that a log handler or a hook needs.
+		if cause := recover(); cause != nil {
+			panic(cause)
+		}
+		s.settle(c, n, adapter, err)
+	}()
 	if c.after != nil {
 		<-c.after // soon: an observer does not block
 	}

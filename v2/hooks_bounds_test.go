@@ -2,6 +2,7 @@ package socketio
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"log/slog"
 	"net/http"
@@ -110,6 +111,74 @@ func TestForgottenComma(t *testing.T) {
 			require.NotContains(t, fmt.Sprintf("%s", c.args), "SECRET", "%s of %s", c.hook, payload)
 		}
 	}
+}
+
+// TestForgottenCommaLater: the packets that follow such a CONNECT have the same name. Their records cut it,
+// unless a namespace has it.
+func TestForgottenCommaLater(t *testing.T) {
+	const name, shown = `/room/1{"token":"SECRET"}`, `/room/1{...`
+	const dropped, failed = "DEBUG socketio: packet dropped nsp=", "WARN socketio: unhandled error nsp="
+	unknown := failed + shown + " err=Invalid namespace"
+	down := failed + shown + ` err=socketio: namespace "` + shown + `": down`
+	for _, tt := range []struct {
+		name       string
+		registered bool  // by the application
+		setup      error // of a rule for the name; nil: there is no rule
+		connect    bool  // the client sends the CONNECT first
+		send       string
+		want       []string
+	}{
+		{"EVENT", false, nil, true, `2` + name + `,["e"]`, []string{unknown, dropped + shown + " type=EVENT"}},
+		{"ACK", false, nil, true, `3` + name + `,1[]`, []string{unknown, dropped + shown + " type=ACK"}},
+		{"EVENT after a failed Setup", false, errors.New("down"), true, `2` + name + `,["e"]`, []string{down, dropped + shown + " type=EVENT"}},
+		{"DISCONNECT", false, nil, true, `1` + name + `,`, []string{unknown, failed + shown + " err=" + errNotConnected.Error()}},
+		{"CONNECT_ERROR", false, nil, true, `4` + name + `,{}`, []string{unknown, failed + shown + " err=" + errConnectError.Error()}},
+		{"EVENT first", false, nil, false, `2` + name + `,["e"]`, []string{failed + shown + " err=" + errBeforeConnect.Error()}},
+		{"EVENT for a registered name", true, nil, false, `2` + name + `,["e"]`, []string{dropped + name + " type=EVENT"}},
+		{"DISCONNECT for a registered name", true, nil, false, `1` + name + `,`, []string{failed + name + " err=" + errNotConnected.Error()}},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			f := start(t, Options{})
+			if tt.setup != nil {
+				f.rule(DynamicNamespace{Pattern: "p", Match: under("/room/"), Setup: func(context.Context, *Namespace) error { return tt.setup }})
+			}
+			p := f.dial(nil)
+			if tt.registered {
+				f.namespace(name)
+				f.namespace("/")
+				f.connect(p, "/")
+			}
+			if tt.connect {
+				p.send("0" + name)
+				require.Contains(t, p.next(), "4"+name+",")
+			}
+			p.send(tt.send)
+			require.Eventually(t, func() bool { return len(f.log.all()) >= len(tt.want) }, waitFor, time.Millisecond)
+			require.ElementsMatch(t, tt.want, f.log.all()) // a task writes its record behind the answer
+		})
+	}
+
+	// The name is whole only once the namespace is registered, not while a rule creates it.
+	t.Run("EVENT during the creation", func(t *testing.T) {
+		f := start(t, Options{ConnectTimeout: time.Hour})
+		entered, release := make(chan struct{}), make(chan struct{})
+		f.rule(DynamicNamespace{Pattern: "p", Match: under("/room/"), Setup: func(ctx context.Context, _ *Namespace) error {
+			close(entered)
+			select {
+			case <-release:
+			case <-ctx.Done(): // the test has failed
+			}
+			return nil
+		}})
+		p := f.dial(nil)
+		p.send("0" + name)
+		receive(t, entered)
+		p.send(`2` + name + `,["e"]`)
+		require.Eventually(t, func() bool { return len(f.log.all()) > 0 }, waitFor, time.Millisecond)
+		require.Equal(t, []string{dropped + shown + " type=EVENT"}, f.log.all())
+		close(release)
+		ackedID(t, "0"+name+",", p.next())
+	})
 }
 
 // TestLeaveBurst: a client can leave more namespaces at once than may have a handler that runs on,

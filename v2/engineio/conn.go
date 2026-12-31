@@ -31,6 +31,8 @@ type Conn interface {
 	LocalAddr() net.Addr
 	RemoteAddr() net.Addr
 	RemoteHeader() http.Header
+	// SetContext sets the value that Context returns, nil until then. The two must not be called
+	// at the same time.
 	SetContext(v interface{})
 	Context() interface{}
 }
@@ -77,22 +79,29 @@ type HandshakeRequest = session.HandshakeRequest
 // from ConnInitorFunc on.
 type Lifecycle interface {
 	// LifetimeContext returns a context with the values of the context of the handshake
-	// request, such as those of a middleware, and without its deadline and cancellation. Once
+	// request, such as those of a middleware, and those that the HandshakeStart and
+	// SessionOpen hooks added, and without its deadline and cancellation. Once
 	// Accept has returned the Conn, every call returns the same context, after an upgrade
 	// too. It is never cancelled, also not by the end of the session: the owner derives a
 	// cancellable context from it.
 	LifetimeContext() context.Context
 
 	// CloseReason returns the first cause of the end of the session, or "" while there is
-	// none: one of the CloseReason constants or the reason of CloseWithReason. It is set
-	// once Close has been called or NextReader has failed, never changes, and is the reason
-	// in the "engineio: session close" record. A failed write sets it too, before the
-	// session has closed.
+	// none: one of the CloseReason constants or the reason of CloseWithReason or
+	// SetCloseReason. It is set once one of them or Close has been called or NextReader has
+	// failed, never changes, and is the reason in the "engineio: session close" record. A
+	// failed write sets it too, before the session has closed.
 	CloseReason() string
 
 	// CloseWithReason closes the session as Close does, for reason. A cause that came first
 	// stays the reason. An empty reason is that of Close, "forced close".
 	CloseWithReason(reason string) error
+
+	// SetCloseReason sets the reason of an end that the owner has decided and carries out
+	// later with Close, for example once its last messages are written. It closes nothing. A
+	// cause that came first stays the reason, and so does this one against what the peer or
+	// the heartbeat does until Close. An empty reason is ignored.
+	SetCloseReason(reason string)
 
 	// HandshakeRequest returns a copy of the request that opened the session, taken before
 	// Accept returns the session. An upgrade does not change it, while URL and RemoteHeader

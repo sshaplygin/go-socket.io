@@ -18,15 +18,15 @@ import (
 // The reasons for which this layer ends a socket (docs/ROADMAP.md, 2.3 Disconnect
 // reasons). The sockets of a session that Engine.IO ended get its engineio.CloseReason.
 const (
-	reasonTransportClose   = string(engineio.CloseTransportClose)
-	reasonTransportError   = string(engineio.CloseTransportError)
-	reasonParseError       = string(engineio.CloseParseError)
-	reasonShutdown         = string(engineio.CloseServerShuttingDown)
-	reasonWriteBufferFull  = "write buffer full"
-	reasonHandlerQueueFull = "handler queue full"
-	reasonConnectTimeout   = "connect timeout"
-	reasonServerDisconnect = "server namespace disconnect"
-	reasonClientDisconnect = "client namespace disconnect"
+	reasonTransportClose   = DisconnectReasonTransportClose
+	reasonTransportError   = DisconnectReasonTransportError
+	reasonParseError       = DisconnectReasonParseError
+	reasonShutdown         = DisconnectReasonShutdown
+	reasonWriteBufferFull  = DisconnectReasonWriteBufferFull
+	reasonHandlerQueueFull = DisconnectReasonHandlerQueueFull
+	reasonConnectTimeout   = DisconnectReasonConnectTimeout
+	reasonServerDisconnect = DisconnectReasonServerDisconnect
+	reasonClientDisconnect = DisconnectReasonClientDisconnect
 )
 
 // Violations of the state of a namespace (docs/ROADMAP.md, 2.3 Packets by state).
@@ -36,9 +36,6 @@ var (
 	errNotConnected  = errors.New("socketio: DISCONNECT for a namespace that is not connected")
 	errConnectError  = errors.New("socketio: CONNECT_ERROR from a client")
 )
-
-// errInvalidNamespace answers a CONNECT to an unknown namespace with the text of Node.
-var errInvalidNamespace = errors.New("Invalid namespace") //nolint:staticcheck // the wire text of Node
 
 // loggedName bounds the bytes of a namespace name that the peer chose in a log record.
 const loggedName = 256
@@ -67,13 +64,15 @@ const (
 // namespace sockets. The state moves forward only, from open to closed directly or through
 // draining.
 //
-// Lock order: Socket.mu, the locks of an adapter, session.mu, then one of outbound.mu,
-// Namespace.mu and userCode.mu. Server.mu is taken alone. Nothing of the application runs
-// under these locks, except the four adapter methods that the Adapter documentation names,
-// which run under Socket.mu.
+// Lock order: Socket.mu, then either session.mu and under it, one at a time, outbound.mu,
+// userCode.mu and Namespace.mu, or Server.changes.boundary and under it, one at a time, the locks of an adapter, of an Observer,
+// Namespace.mu and Server.mu. The last two are also taken without the boundary, and nothing is
+// locked under them. Nothing of the application runs under these locks, except the four adapter
+// methods that the Adapter documentation names and Observer.Notify.
 //
-// A log handler is the only code of the application that runs on the reader. One that blocks
-// delays the heartbeat of its session (Options.Logger).
+// A log handler, also in LoggingHooks, and the WriteBufferFull hook of a session that has ended are
+// the only code of the application that runs on the reader. A log handler that blocks delays the
+// heartbeat of its session (Options.Logger).
 type session struct {
 	srv    *Server
 	conn   engineConn // its HandshakeRequest is the request that opened the session
@@ -84,16 +83,33 @@ type session struct {
 
 	greeted bool // a CONNECT arrived; only the reader uses it
 
-	mu      sync.Mutex
-	state   sessionState
-	reason  string             // of the end, "" while open; the first cause
-	sockets map[string]*Socket // by namespace, from the start of the CONNECT task; a socket leaves once it has ended
+	mu        sync.Mutex
+	state     sessionState
+	reason    string             // of the end, "" while open; the first cause
+	farewells bool               // Socket.Close ends the session: each connected socket gets a DISCONNECT
+	limit     *time.Timer        // of the drain of Socket.Close, nil for any other end
+	sockets   map[string]*Socket // by namespace, from the start of the CONNECT task; a socket leaves once it has ended
 
 	// The CONNECT tasks (session.connect).
 	waiting   []*waitingConnect    // in the order of arrival, at most maxWaiting
 	tasks     map[*Socket]struct{} // at most Options.MaxConcurrentConnects
 	authBytes int                  // of waiting and of the pending sockets, at most Options.HandlerQueueBytes
+
+	// Goroutines that run code of the application and that nothing else bounds. One counts from its
+	// start on, not from the go statement: what a client sends at once can come to more of them than
+	// the bound before the first one runs, and most return at once.
+	outlived int // sockets that have ended and whose worker has not, at most maxOutlived
+	refused  int // CONNECT_ERRORs without a task whose hooks run, at most maxWaiting
 }
+
+// maxOutlived bounds session.outlived while the session is open. Without it a client could
+// add one running handler with each CONNECT, event and DISCONNECT.
+const maxOutlived = 64
+
+var (
+	errEndedSockets  = errors.New("socketio: the handlers of too many ended sockets still run")
+	errSessionExited = errors.New("socketio: a hook or log handler ended the goroutine of the session")
+)
 
 func newSession(srv *Server, conn engineConn) *session {
 	ses := &session{
@@ -107,59 +123,104 @@ func newSession(srv *Server, conn engineConn) *session {
 	return ses
 }
 
-// end closes the session for reason and discards its queue. It is the only function that
-// closes a session. The first cause wins: the reason of a drain, then the one Engine.IO has
-// recorded, then reason. When end returns, every socket of the session has ended, those
-// that another goroutine was ending included.
+// end closes the session for reason and discards its queue. The first cause wins: the reason of
+// a drain, then the one Engine.IO has recorded, then reason. When end returns, every socket of
+// the session has ended, those that another goroutine was ending included.
 //
 // It reports whether this call ended the session for reason, so that one caller logs it. A
 // parse error does not end a draining session. The caller holds no lock.
 func (ses *session) end(reason string) bool {
+	first, own := ses.stop(reason)
+	if first {
+		ses.hangUp(reason)
+	}
+	return own
+}
+
+// stop is the part of end that runs no code of the application: Server.Shutdown and Server.Close
+// end the sockets of every session with it, whatever a hook or a log handler does. The caller
+// that gets first then calls hangUp. own is the result of end.
+func (ses *session) stop(reason string) (first, own bool) {
 	ses.mu.Lock()
 	if ses.state == sessionDraining && reason == reasonParseError {
 		ses.mu.Unlock()
-		return false
+		return false, false
 	}
-	first, own := ses.state != sessionClosed, ses.settle(reason)
+	first, own = ses.state != sessionClosed, ses.settle(reason)
 	ses.state = sessionClosed
+	if ses.limit != nil {
+		ses.limit.Stop()
+	}
 	ses.mu.Unlock()
 
 	ses.out.close()
 	ses.endSockets()
 	if !first {
-		return false
+		return false, false
 	}
 	ses.cancel()
-	switch reason {
-	case reasonWriteBufferFull, reasonHandlerQueueFull, reasonServerDisconnect:
-		reason = string(engineio.CloseForced)
-	}
-	if err := ses.conn.CloseWithReason(reason); err != nil {
-		ses.srv.log.Debug("socketio: session close failed", "sid", ses.conn.ID(), "err", err)
-	}
-	ses.srv.forget(ses)
-	close(ses.done)
-	return own
+	return true, own
 }
 
-// drain ends the sockets of an open session for reason, without a DISCONNECT, and lets the
-// writer close the session once the queue is written, or closes it at once when nothing is
-// queued. It returns when the sockets have ended. The caller holds no lock.
+// hangUp closes the connection of the session that stop has closed for reason, once. It calls the
+// SessionClose hook of Engine.IO and log handlers, which can block.
+func (ses *session) hangUp(reason string) {
+	// Shutdown waits for these two. A log handler that ends its goroutine with runtime.Goexit
+	// in the record of the close does not hinder them.
+	defer close(ses.done)
+	defer ses.srv.forget(ses)
+	if err := ses.conn.CloseWithReason(engineReason(reason)); err != nil {
+		ses.srv.log.DebugContext(ses.conn.LifetimeContext(), "socketio: session close failed", "sid", ses.conn.ID(), "err", err)
+	}
+}
+
+// engineReason returns the reason that Engine.IO gets for a session that ends for reason.
+func engineReason(reason string) string {
+	switch reason {
+	case reasonWriteBufferFull, reasonHandlerQueueFull, reasonServerDisconnect:
+		return string(engineio.CloseForced)
+	}
+	return reason
+}
+
+// drain ends the sockets of an open session for reason and lets the writer close the session
+// once the queue is written, or closes it at once when nothing is queued. For Socket.Close,
+// whose reason is reasonServerDisconnect, each connected socket queues a DISCONNECT, and the
+// session closes after the ping timeout at the latest; for Server.Shutdown the client gets no
+// DISCONNECT, and Shutdown bounds the time. Engine.IO keeps the reason too: a client that
+// reads its last DISCONNECT closes the connection itself.
+//
+// Between the start of the drain and its last DISCONNECT the queue is sealed, so no sender
+// overflows it, and not finished, so the writer does not end the session.
+//
+// It returns when the sockets have ended. On a session that no longer is open it does only
+// that. The caller holds no lock.
 func (ses *session) drain(reason string) {
+	if ses.startDrain(reason) {
+		ses.end(reason)
+	}
+}
+
+// startDrain is drain without the close of a session that has nothing queued: it reports that the
+// caller has to end the session. It runs no code of the application.
+func (ses *session) startDrain(reason string) (empty bool) {
 	ses.mu.Lock()
-	drained := false
-	if ses.state == sessionOpen {
-		ses.settle(reason)
+	began := ses.state == sessionOpen
+	if began {
+		if ses.settle(reason) {
+			ses.conn.SetCloseReason(engineReason(reason))
+		}
 		ses.state = sessionDraining
-		drained = ses.out.seal()
+		ses.out.seal()
+		if reason == reasonServerDisconnect {
+			ses.farewells = true
+			ses.limit = time.AfterFunc(ses.srv.pingTimeout(), func() { ses.end(reason) })
+		}
 	}
 	ses.mu.Unlock()
 
-	if drained {
-		ses.end(reason)
-		return
-	}
 	ses.endSockets()
+	return began && ses.out.finish()
 }
 
 // settle records the reason of the end unless there is one, and reports whether it is
@@ -181,7 +242,7 @@ func (ses *session) settle(reason string) bool {
 // goroutine is ending is found here and waited for.
 func (ses *session) endSockets() {
 	ses.mu.Lock()
-	reason := ses.reason
+	reason, farewells := ses.reason, ses.farewells
 	for len(ses.waiting) > 0 {
 		ses.dequeue(len(ses.waiting) - 1)
 	}
@@ -191,12 +252,17 @@ func (ses *session) endSockets() {
 	}
 	ses.mu.Unlock()
 	for _, s := range open {
-		s.end(reason)
+		if farewells {
+			s.leave(reason)
+		} else {
+			s.end(reason)
+		}
 	}
 }
 
 // fail ends the session because of err, which concerns the namespace nsp ("" when it is not
-// known), and logs err unless the session had already ended.
+// known), and logs err unless the session had already ended. An overflow of the outbound queue
+// has a hook instead (overflow).
 func (ses *session) fail(reason, nsp string, err error) {
 	if !ses.end(reason) {
 		return
@@ -205,27 +271,92 @@ func (ses *session) fail(reason, nsp string, err error) {
 	if nsp != "" {
 		args = append(args, "nsp", clip(nsp, loggedName))
 	}
-	ses.srv.log.Warn("socketio: unhandled error", append(args, "err", err)...)
+	ses.srv.log.WarnContext(ses.conn.LifetimeContext(), "socketio: unhandled error", append(args, "err", err)...)
+}
+
+// overflow ends the session because its outbound queue is full, and calls the WriteBufferFull
+// hook, whose record is that of the error, unless the session had already ended. s has the
+// socket or the namespace whose packet did not fit. Shutdown can find the session ended before the
+// hook starts, so the hook is counted before.
+func (ses *session) overflow(s SocketInfo) {
+	ses.srv.userCode.enter()
+	defer ses.srv.userCode.leave()
+	if ses.end(reasonWriteBufferFull) {
+		ses.srv.hooks.WriteBufferFull(ses.conn.LifetimeContext(), s)
+	}
 }
 
 // release frees the namespace of s, which ends, returns what a pending s has reserved and
 // queues farewell, if any, in one step: a CONNECT that the client sends on reading the
 // farewell finds the namespace free, and no packet of the next socket precedes the farewell
 // of s.
-func (ses *session) release(s *Socket, farewell *group) {
+//
+// The end of the session comes before the farewell: a pending CONNECT then gets no answer, and
+// a connected socket a DISCONNECT only when Socket.Close ends the session.
+//
+// It counts s in outlived when its worker has started, and reports whether that is one too many
+// (counts), for which the caller ends the session. A worker that starts later counts s itself
+// (Socket.started).
+func (ses *session) release(s *Socket, farewell *group) (crowded bool) {
 	ses.mu.Lock()
 	defer ses.mu.Unlock()
 	delete(ses.sockets, s.nsp.name)
+	crowded = ses.counts(s)
 	var groups []group
-	if farewell != nil {
+	if farewell != nil && (ses.state == sessionOpen || ses.farewells && s.acked) {
 		groups = append(groups, *farewell)
 	}
 	if s.acked {
 		ses.out.settle(0, 0, groups...)
-		return
+		return crowded
 	}
 	ses.authBytes -= len(s.auth)
 	ses.out.settle(s.kept, s.keptBytes, groups...)
+	return crowded
+}
+
+// counts counts s, which ends or has ended, in outlived when its worker runs code of the
+// application, and reports whether that is one too many for an open session. The bound does not
+// cut a drain short. The locks of s and ses are held.
+func (ses *session) counts(s *Socket) (crowded bool) {
+	if !s.running || s.logsOnly {
+		return false
+	}
+	s.outlived = true
+	ses.outlived++
+	return ses.state == sessionOpen && ses.outlived > maxOutlived
+}
+
+// outlives is counts for a socket whose worker starts after its end. The lock of s is held.
+func (ses *session) outlives(s *Socket) (crowded bool) {
+	ses.mu.Lock()
+	defer ses.mu.Unlock()
+	return ses.counts(s)
+}
+
+// workerReturned takes a socket that counts has counted out of outlived.
+func (ses *session) workerReturned() {
+	ses.mu.Lock()
+	defer ses.mu.Unlock()
+	ses.outlived--
+}
+
+// run runs loop, which is read or write. A log handler or a hook of Engine.IO can end the goroutine
+// with runtime.Goexit there. Nobody else reads or writes, so the session then ends.
+func (ses *session) run(loop func()) {
+	returned := false
+	defer func() {
+		if returned {
+			return
+		}
+		// A panic of the application ends the process. Nothing else is done first.
+		if cause := recover(); cause != nil {
+			panic(cause)
+		}
+		ses.fail(reasonTransportError, "", errSessionExited)
+	}()
+	loop()
+	returned = true
 }
 
 // read is the only reader of the connection. It runs until the connection ends, also while
@@ -351,7 +482,7 @@ func (ses *session) endReason() string {
 
 // dropped logs a packet that has no receiver.
 func (ses *session) dropped(p parser.Packet) {
-	ses.srv.log.Debug("socketio: packet dropped",
+	ses.srv.log.DebugContext(ses.conn.LifetimeContext(), "socketio: packet dropped",
 		"sid", ses.conn.ID(), "nsp", clip(p.Namespace, loggedName), "type", p.Type.String())
 }
 
@@ -377,10 +508,10 @@ func (ses *session) write() {
 // writeQueued writes queued groups and returns their budget. On polling it writes the
 // groups that are queued when the client polls, up to pollingBody, in the response to that
 // poll. On websocket it writes one group.
-func (ses *session) writeQueued() error {
+func (ses *session) writeQueued() (err error) {
 	var groups []group
-	defer func() { ses.out.done(groups) }()
-	_, err := ses.conn.WriteBatch(func() []payload.Packet {
+	defer func() { ses.out.done(groups, err == nil) }()
+	_, err = ses.conn.WriteBatch(func() []payload.Packet {
 		groups = ses.out.take(pollingBody)
 		return messages(groups)
 	})

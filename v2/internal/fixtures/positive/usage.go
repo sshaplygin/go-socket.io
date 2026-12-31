@@ -4,7 +4,11 @@ package positive
 import (
 	"context"
 	"encoding/json"
+	"errors"
+	"net"
 	"net/http"
+	"net/url"
+	"sync"
 
 	sio "github.com/sshaplygin/go-socket.io/v2"
 	"github.com/sshaplygin/go-socket.io/v2/internal/fixtures/clientstub"
@@ -40,6 +44,23 @@ func Server(ctx context.Context, n *sio.Namespace, s *sio.Socket) error {
 	if err := n.OnDisconnect(func(_ context.Context, _ *sio.Socket, reason string) { assertType[string](reason) }); err != nil {
 		return err
 	}
+	if err := n.OnError(func(_ context.Context, s *sio.Socket, err error) {
+		var failure *sio.AckError
+		assertType[bool](errors.As(err, &failure))
+	}); err != nil {
+		return err
+	}
+	if err := MessageEvent.PlainAck().Handle(n, func(context.Context, *sio.Socket, Message) error {
+		return &sio.AckError{Code: "denied", Message: "not you"}
+	}); err != nil {
+		return err
+	}
+	if err := n.Use(func(context.Context, *sio.Socket, json.RawMessage) error {
+		return &sio.ConnectError{Message: "full", Data: json.RawMessage(`{"retry":7}`)}
+	}); err != nil {
+		return err
+	}
+	assertType[sio.AckEvent[Message, Receipt]](Send.PlainAck())
 	if err := n.OnRaw(func(ctx context.Context, _ *sio.Socket, event sio.RawEvent) error {
 		if event.Ack != nil {
 			return event.Ack.Respond(ctx, parser.Arguments{Values: []json.RawMessage{json.RawMessage(`"ok"`)}})
@@ -112,6 +133,7 @@ func Construction(ctx context.Context, factory sio.AdapterFactory) error {
 	if _, err := factory(ctx, n); err != nil {
 		return err
 	}
+	assertType[int](s.Count())
 	if err := s.Shutdown(ctx); err != nil {
 		return err
 	}
@@ -122,7 +144,114 @@ func Construction(ctx context.Context, factory sio.AdapterFactory) error {
 func SocketLifecycle(s *sio.Socket) error {
 	assertType[context.Context](s.Context())
 	assertType[bool](s.Connected())
-	return s.Disconnect()
+	if err := s.Disconnect(); err != nil {
+		return err
+	}
+	return s.Close()
+}
+
+// SocketState covers the handshake, the data and the rooms of a socket.
+func SocketState(ctx context.Context, n *sio.Namespace, s *sio.Socket) error {
+	h := s.Handshake()
+	assertType[sio.Handshake](sio.Handshake{
+		Headers: h.Headers, Time: h.Time, Address: h.Address, XDomain: h.XDomain, Secure: h.Secure,
+		URL: h.URL, Query: h.Query, Auth: h.Auth,
+	})
+	assertType[http.Header](s.RemoteHeader())
+	assertType[url.URL](s.URL())
+	assertType[[2]net.Addr]([2]net.Addr{s.RemoteAddr(), s.LocalAddr()})
+	sio.SetData(s, Credentials{Token: "token"})
+	stored, ok := sio.Data[Credentials](s)
+	assertType[Credentials](stored)
+	assertType[bool](ok)
+	assertType[[]sio.Room](s.Rooms())
+	if _, err := MessageEvent.EmitTo(ctx, s.To("room").Except("muted"), Message{}); err != nil {
+		return err
+	}
+	count, err := n.RoomLen(ctx, "room")
+	if err != nil {
+		return err
+	}
+	assertType[int](count)
+	ids, err := n.Sockets(ctx, "room", s.ID())
+	if err != nil {
+		return err
+	}
+	assertType[[]sio.SocketID](ids)
+	return s.LeaveAll()
+}
+
+// Commands covers the commands of an adapter, the flow control of a sender and the broadcast of
+// a packet.
+func Commands(ctx context.Context, n *sio.Namespace, s *sio.Socket) error {
+	if c := n.Commands(); c != nil {
+		assertType[sio.SocketCommander](c)
+		all := sio.BroadcastOptions{}
+		joined, err := c.SocketsJoin(ctx, all, []sio.Room{"room"})
+		if err != nil {
+			return err
+		}
+		assertType[sio.CommandResult](sio.CommandResult{LocalSockets: joined.LocalSockets, Published: joined.Published})
+		if _, err := c.SocketsLeave(ctx, all, []sio.Room{"room"}); err != nil {
+			return err
+		}
+		if _, err := c.DisconnectSockets(ctx, all, true); err != nil {
+			return err
+		}
+	}
+	if local, ok := n.LocalSockets().(sio.LocalCommander); ok {
+		if err := local.Join(s.ID(), []sio.Room{"room"}); err != nil {
+			return err
+		}
+		if err := local.Leave(s.ID(), []sio.Room{"room"}); err != nil {
+			return err
+		}
+		if err := local.Disconnect(s.ID(), false); err != nil {
+			return err
+		}
+	}
+	result, err := n.To("room").SendPacket(ctx, parser.Packet{Type: parser.Event, Data: json.RawMessage(`["message",1,2,3]`)})
+	if err != nil {
+		return err
+	}
+	assertType[sio.BroadcastResult](result)
+	return s.Flush(ctx)
+}
+
+// Observation covers an observer of the server and its snapshot.
+func Observation(s *sio.Server) error {
+	kinds := map[sio.ObservationKind]int{
+		sio.ObserveNamespaceCreated: 0, sio.ObserveSocketConnected: 0, sio.ObserveSocketDisconnected: 0,
+		sio.ObserveRoomJoined: 0, sio.ObserveRoomLeft: 0, sio.ObserveDataUpdated: 0,
+		sio.ObserveEventReceived: 0, sio.ObserveEventSent: 0,
+	}
+	var mu sync.Mutex
+	stop, err := s.Observe(sio.Observer{Events: true, Notify: func(o sio.Observation) {
+		mu.Lock()
+		defer mu.Unlock()
+		kinds[o.Kind]++
+		assertType[sio.Observation](sio.Observation{
+			Kind: o.Kind, Watermark: o.Watermark, Time: o.Time, Info: o.Info, Socket: o.Socket,
+			Rooms: o.Rooms, Room: o.Room, Reason: o.Reason, Packet: o.Packet,
+		})
+	}})
+	if err != nil {
+		return err
+	}
+	assertType[func()](stop)
+	defer stop()
+	assertType[[]sio.NamespaceInfo](s.Namespaces())
+	snapshot := s.Snapshot(1000)
+	assertType[sio.Watermark](snapshot.Watermark)
+	for _, n := range snapshot.Namespaces {
+		assertType[sio.NamespaceInfo](sio.NamespaceInfo{Name: n.Name, Sockets: n.Sockets})
+	}
+	for _, x := range snapshot.Sockets {
+		assertType[sio.SocketSnapshot](sio.SocketSnapshot{Info: x.Info, Socket: x.Socket, Rooms: x.Rooms})
+		assertType[sio.RemoteSocket](x.Socket.Snapshot())
+		assertType[sio.Snapshot](s.Snapshot(1, x.Socket))
+	}
+	return nil
 }
 
 // assertType proves assignability to the explicitly supplied result type. Like

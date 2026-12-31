@@ -28,6 +28,11 @@ type group struct {
 	text        []byte
 	attachments [][]byte
 	size        int // bytes that count towards Options.OutboundQueueBytes
+
+	// Of an EVENT of the application, for the observers: the length of the arguments, which end
+	// text, and the acknowledgement ID. Both are zero for any other packet.
+	args int
+	id   *uint64
 }
 
 // encodeGroup encodes p. The result shares no memory with p.
@@ -111,10 +116,11 @@ func messages(groups []group) []payload.Packet {
 // its answer and for the packets that wait behind it, and settle turns that into groups, so
 // neither can exceed a budget.
 //
-// The queue is open, then sealed or closed, and a sealed one closes in the end. Sealed, it
-// takes no group and the queued ones are still written; closed, it has discarded them. A
-// push that exceeds a budget closes the queue itself, so one sender alone sees
-// ErrWriteBufferFull, however many meet the full queue.
+// The queue is open, then sealed, finished and closed, or closed directly. Sealed, it takes no
+// group of a sender, and settle still queues a DISCONNECT; finished, it takes nothing more, and
+// the queued groups are still written; closed, it has discarded them. A push that exceeds a
+// budget closes the queue itself, so one sender alone sees ErrWriteBufferFull, however many
+// meet the full queue.
 //
 // The senders push. One goroutine, the writer of the session, calls wait, take and done.
 // mu is the innermost lock (session).
@@ -122,13 +128,25 @@ type outbound struct {
 	maxGroups, maxBytes int
 	wake                chan struct{} // holds a token when the writer has to look again
 
-	mu     sync.Mutex
-	groups []group // queued and not taken
-	count  int     // groups queued or being written
-	kept   int     // groups reserved
-	bytes  int     // of all these groups
-	sealed bool
-	closed bool
+	mu       sync.Mutex
+	groups   []group // queued and not taken
+	count    int     // groups queued or being written
+	kept     int     // groups reserved
+	bytes    int     // of all these groups
+	sealed   bool
+	finished bool
+	closed   bool
+
+	added   uint64 // groups queued since the start
+	written uint64 // of these, in the same order
+	flushes []flush
+}
+
+// flush is a call of Socket.Flush that waits until the first position groups of the queue are
+// written.
+type flush struct {
+	position uint64
+	written  chan struct{} // closed then
 }
 
 func newOutbound(maxGroups, maxBytes int) *outbound {
@@ -182,14 +200,14 @@ func (q *outbound) admit(size int) error {
 
 // settle returns the budget of kept reserved groups of size bytes and queues groups behind
 // everything accepted before them: those the budget was reserved for, or a DISCONNECT, which
-// passes a full queue: it is small, and there is at most one for each CONNECT ack. A sealed
+// passes a full queue: it is small, and there is at most one for each CONNECT ack. A finished
 // or closed queue drops them.
 func (q *outbound) settle(kept, size int, groups ...group) {
 	q.mu.Lock()
 	defer q.mu.Unlock()
 	q.kept -= kept
 	q.bytes -= size
-	if q.sealed || q.closed {
+	if q.finished || q.closed {
 		return
 	}
 	for _, g := range groups {
@@ -200,17 +218,18 @@ func (q *outbound) settle(kept, size int, groups ...group) {
 // add queues g; mu is held.
 func (q *outbound) add(g group) {
 	q.count++
+	q.added++
 	q.bytes += g.size
 	q.groups = append(q.groups, g)
 	q.signal()
 }
 
-// wait waits until a group is queued. It returns false once the queue is closed, or sealed
+// wait waits until a group is queued. It returns false once the queue is closed, or finished
 // with every group written.
 func (q *outbound) wait() bool {
 	for {
 		q.mu.Lock()
-		queued, ended := len(q.groups) > 0, q.sealed || q.closed
+		queued, ended := len(q.groups) > 0, q.finished || q.closed
 		q.mu.Unlock()
 		if queued || ended {
 			return queued
@@ -241,22 +260,60 @@ func (q *outbound) take(limit int) []group {
 	return groups
 }
 
-// done returns the budget of groups, which take returned.
-func (q *outbound) done(groups []group) {
+// done returns the budget of groups, which take returned, and tells the calls of flush when
+// they are written. After a failed write the session ends, and with it these calls.
+func (q *outbound) done(groups []group, written bool) {
 	q.mu.Lock()
 	defer q.mu.Unlock()
 	for i := range groups {
 		q.count--
 		q.bytes -= groups[i].size
 	}
+	if !written {
+		return
+	}
+	q.written += uint64(len(groups))
+	n := 0
+	for ; n < len(q.flushes) && q.flushes[n].position <= q.written; n++ {
+		close(q.flushes[n].written)
+	}
+	q.flushes = slices.Delete(q.flushes, 0, n)
 }
 
-// seal stops the queue for new groups and reports whether nothing is queued or being
-// written.
-func (q *outbound) seal() (drained bool) {
+// flush closes written once every group queued so far is written. A closed queue never does:
+// whoever closed it ends the socket that waits.
+func (q *outbound) flush(written chan struct{}) {
+	q.mu.Lock()
+	defer q.mu.Unlock()
+	switch {
+	case q.closed:
+	case q.written == q.added:
+		close(written)
+	default:
+		q.flushes = append(q.flushes, flush{q.added, written})
+	}
+}
+
+// unflush forgets a call of flush that no longer waits.
+func (q *outbound) unflush(written chan struct{}) {
+	q.mu.Lock()
+	defer q.mu.Unlock()
+	q.flushes = slices.DeleteFunc(q.flushes, func(f flush) bool { return f.written == written })
+}
+
+// seal stops the queue for the groups of the senders.
+func (q *outbound) seal() {
 	q.mu.Lock()
 	defer q.mu.Unlock()
 	q.sealed = true
+}
+
+// finish stops the sealed queue for every group and reports whether nothing is queued or
+// being written.
+func (q *outbound) finish() (drained bool) {
+	q.mu.Lock()
+	defer q.mu.Unlock()
+	q.finished = true
 	q.signal()
 	return q.count == 0
 }
@@ -283,7 +340,7 @@ func (q *outbound) discard() {
 		q.count--
 		q.bytes -= q.groups[i].size
 	}
-	q.groups = nil
+	q.groups, q.flushes = nil, nil
 	q.closed = true
 	q.signal()
 }

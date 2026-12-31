@@ -4,19 +4,38 @@ import (
 	"context"
 	"fmt"
 	"log/slog"
+	"slices"
+	"strings"
 	"time"
 
 	"github.com/sshaplygin/go-socket.io/v2/engineio"
+	"github.com/sshaplygin/go-socket.io/v2/parser"
 )
 
 // Options configures a Server. The field names are the contract; the defaults and
 // units on the fields are the starting values of roadmap 2.3 (Resource limits). In every budget field zero selects the bounded
 // default noted on the field, never "unlimited"; a negative value is rejected by
-// Normalize. Logger, Hooks and Adapter keep their zero value (nil) as "not set": a
-// nil Logger is resolved by the instance logger policy of roadmap 2.4, nil Hooks
-// means no observer.
+// Normalize. Logger, Hooks and Adapter keep their zero value (nil) as "not set"; nil Hooks
+// means no observer. The server chains LoggingHooks of its logger behind Hooks, so adding it
+// there with the same logger writes each record twice.
 //
-// A nil Adapter selects the in-memory adapter, which reaches the sockets of this server
+// Engine.PayloadPreviewBytes above 0 lets the hooks and records of package engineio show the
+// first bytes of the packets, at most 256 of each. The server needs no Engine.PayloadRedactor
+// for that. It leaves out the CONNECT of a client that has credentials, an envelope whose
+// namespace cannot be told, and in both directions every packet of the namespaces in
+// PreviewExclude, attachments included. The payloads of all other events are shown. An
+// Engine.PayloadRedactor gets every packet and can show less of these, not more.
+//
+// PreviewExclude has namespace names in the form that Server.Namespace takes. It does not hide
+// the names of events in the records and hooks of this package.
+//
+// Logger receives the records of the server and of its Engine.IO server, sessions and
+// connections, and Namespace.Logger returns it. When it is nil, Engine.Logger does; when both
+// are nil, logger.Log, which writes to the slog.Default() of the time of the record.
+// Engine.Logger is not used beside Logger. A logger chooses the sink only: package logger owns the
+// level and says what a record can hold.
+//
+// A nil Adapter selects MemoryAdapter, whose adapter reaches the sockets of this server
 // only. Server.Namespace calls the factory for each namespace it creates, and the server
 // closes the adapter that the factory returned without an error (AdapterFactory).
 //
@@ -36,12 +55,58 @@ import (
 // fit the namespaces that a client opens at once and the time of their middleware: a client
 // for which that takes longer reconnects without end.
 //
+// HandlerQueueEvents and HandlerQueueBytes bound the events of one socket that have arrived and
+// not started, because the handler of an earlier event runs. The queue takes memory only while
+// events wait. One event more closes the connection of the client, with all its sockets and the
+// reason "handler queue full"; a Node client connects again. The events have to fit that a
+// client sends while its slowest handler runs, and those that it sends in one go, for example
+// when it connects again, because they can arrive faster than handlers run.
+//
+// HandlerQueueBytes is the memory bound. It counts the payloads and attachments and not what
+// the server keeps for each event: about 130 bytes, and up to 3 KB for one with 64
+// attachments, thus at most about 3 MB more for a socket with the default limits.
+//
+// The event whose handler runs is not in the queue and counts in neither. While it runs, a
+// typed handler holds its payload as T, which can take many times the bytes of its JSON: for an
+// event of 1 MiB, 4 MB as a []int and 23 MB as an any that is a list of empty objects.
+// Namespace.OnRaw holds the arguments as they arrived, up to 17 MB. MaxEventBytes bounds the
+// JSON.
+//
+// A handler, OnError or OnDisconnect that runs on after its socket has ended is bounded too:
+// when a 65th such socket of one client connection ends, the connection closes with the same
+// reason. Each of these handlers holds its event, so handlers that ignore the end of their
+// context let one client connection hold up to 65 of the events above, with the default limits
+// more than 1 GB.
+//
+// AckTimeout bounds the wait of Socket.RequestAck and AckEvent.EmitWithAck, from their call. A
+// socket has at most MaxPendingAcks of them at a time, and one more returns
+// ErrTooManyPendingAcks.
+//
 // ConnectTimeout bounds the middleware and OnConnect of one CONNECT together. When it expires,
 // the client gets a CONNECT_ERROR; a Node client then does not try again by itself.
 //
+// MaxAttachments bounds an event or acknowledgement in both directions. The default admits more
+// than a Node peer does: socket.io-parser 4.2.7 and 4.2.8 take at most 10 attachments, and 4.2.8
+// at most 100 elements of the array of an event, its name included, or of an acknowledgement. A
+// Node client that gets more closes the connection with "parse error" and connects again, and
+// this server sees only "transport close". When every connection gets such an event, for example
+// in OnConnect, the client reconnects without end. Send at most 10 values of type Binary in one
+// message to a Node client, or one Binary that holds them all.
+//
+// The JSON of a message nests at most 64 levels of arrays and objects in both directions. The
+// array of the event or acknowledgement is one of them, and so is the object that stands for a
+// Binary. This limit has no option. A client that sends more levels ends its session with "parse
+// error"; an event to send that has more is refused with parser.ErrDepth, and the session goes on.
+// Node has no limit for a message without attachments; socket.io-parser 4.2.8, and not 4.2.7,
+// refuses a message with attachments whose arrays and objects nest deeper than 100 levels, the
+// array of the event included.
+//
 // Engine.MaxPayload limits a message besides MaxEventBytes, and a larger MaxEventBytes alone
 // admits no larger envelope or attachment: a raised maxHttpBufferSize of a Node server
-// becomes both of them. When it is zero, the MaxPayload of the websocket.Transport that the
+// becomes both of them. Above 8 MiB raise HandlerQueueBytes and OutboundQueueBytes too: a
+// message that is larger than the queue closes the connection, also when the queue is empty. Each
+// of them has to be MaxEventBytes at least, and more for a client whose messages wait. When
+// Engine.MaxPayload is zero, the MaxPayload of the websocket.Transport that the
 // server uses applies, 1 MiB by default: the last one in Engine.Transports, or
 // websocket.Default when that is empty.
 //
@@ -57,18 +122,20 @@ import (
 //
 // The server calls the handler of Logger while it holds none of its locks, but also on the
 // goroutine that reads the connection of a client. A handler that blocks delays the
-// heartbeat of that client, whose session can end with "ping timeout".
+// heartbeat of that client, whose session can end with "ping timeout". One that ends that
+// goroutine with runtime.Goexit ends the session with "transport error".
 // A handler can call the server and its sockets, but a Shutdown called from it can wait for
 // the session whose record it handles, until its ctx ends.
 type Options struct {
 	Logger                *slog.Logger
 	Engine                engineio.Options
 	Hooks                 *Hooks
-	Adapter               AdapterFactory // default the in-memory adapter.
+	PreviewExclude        []string       // namespaces without payload previews; default none.
+	Adapter               AdapterFactory // default MemoryAdapter.
 	AckTimeout            time.Duration  // default 30 s; an earlier caller deadline wins.
 	OutboundQueueGroups   int            // default 1024 complete message groups, across all namespaces of a session.
 	OutboundQueueBytes    int            // default 8 MiB including attachments, across a session.
-	HandlerQueueEvents    int            // default 64 events per namespace socket.
+	HandlerQueueEvents    int            // default 1024 events per namespace socket.
 	HandlerQueueBytes     int            // default 8 MiB per namespace socket including attachments; also for the credentials of the pending CONNECTs of a session.
 	MaxPendingAcks        int            // default 128 per namespace socket.
 	MaxAttachments        int            // default 64 per reconstructed event.
@@ -78,8 +145,9 @@ type Options struct {
 	ConnectTimeout        time.Duration  // default 10 s for the callbacks of a CONNECT, and for its wait before them.
 }
 
-// Normalize returns a copy of o with the defaults applied. It validates Engine and
-// rejects negative budgets. It copies values only: it does not call user callbacks,
+// Normalize returns a copy of o with the defaults applied. It validates Engine, rejects negative
+// budgets and names in PreviewExclude that no namespace can have, and writes the other names as
+// Namespace.Name returns them. It copies values only: it does not call user callbacks,
 // resolve loggers, change the application's default logger or enforce limits.
 func (o Options) Normalize() (Options, error) {
 	engine, err := o.Engine.Normalize()
@@ -94,7 +162,7 @@ func (o Options) Normalize() (Options, error) {
 	}{
 		{"OutboundQueueGroups", &o.OutboundQueueGroups, 1024},
 		{"OutboundQueueBytes", &o.OutboundQueueBytes, 8 << 20},
-		{"HandlerQueueEvents", &o.HandlerQueueEvents, 64},
+		{"HandlerQueueEvents", &o.HandlerQueueEvents, 1024},
 		{"HandlerQueueBytes", &o.HandlerQueueBytes, 8 << 20},
 		{"MaxPendingAcks", &o.MaxPendingAcks, 128},
 		{"MaxAttachments", &o.MaxAttachments, 64},
@@ -126,13 +194,35 @@ func (o Options) Normalize() (Options, error) {
 			*d.value = d.fallback
 		}
 	}
+	o.PreviewExclude = slices.Clone(o.PreviewExclude)
+	for i, name := range o.PreviewExclude {
+		name = namespaceName(name)
+		// Of a CONNECT without data the parser checks only the name.
+		if _, _, err := parser.Encode(parser.Packet{Type: parser.Connect, Namespace: name}, parser.Limits{MaxEventBytes: len(name) + 2}); err != nil {
+			return Options{}, fmt.Errorf("socketio: PreviewExclude: %q cannot be the name of a namespace", name)
+		}
+		o.PreviewExclude[i] = name
+	}
 	return o, nil
 }
 
-// SocketInfo identifies a namespace socket in hook calls.
+// namespaceName returns the full form of the name of a namespace: "" is "/", and a name without
+// the leading slash gets one.
+func namespaceName(name string) string {
+	if !strings.HasPrefix(name, "/") {
+		return "/" + name
+	}
+	return name
+}
+
+// SocketInfo identifies a namespace socket in hook calls. SID is that of the Engine.IO session,
+// as in engineio.SessionInfo. SocketID is empty for a CONNECT that got no socket.
 type SocketInfo struct{ SID, SocketID, Namespace string }
 
-// EventInfo describes an inbound event.
+// EventInfo describes an inbound event. AckID is valid when NeedAck is set: the client asked for
+// an acknowledgement. HandlerFound says that Event.Handle or AckEvent.Handle
+// has registered a handler for its name; it is false for an event that Namespace.OnRaw gets,
+// whose name the client has chosen.
 type EventInfo struct {
 	Socket                SocketInfo
 	Event                 string
@@ -141,7 +231,8 @@ type EventInfo struct {
 }
 
 // EventResult is the terminal notification of an inbound event. Result is one of the
-// EventResult constants.
+// EventResult constants. AckQueued says that an acknowledgement was queued, not that the client
+// has received it.
 type EventResult struct {
 	Result    string
 	Err       error
@@ -149,14 +240,15 @@ type EventResult struct {
 	Duration  time.Duration
 }
 
-// EmitInfo describes an outbound emit.
+// EmitInfo describes an outbound emit. AckID is that of a request for an acknowledgement, so it is
+// valid in EmitStart and EmitEnd only.
 type EmitInfo struct {
 	Socket SocketInfo
 	Event  string
 	AckID  uint64
 }
 
-// BroadcastInfo describes a broadcast.
+// BroadcastInfo describes a broadcast: the selection of a BroadcastOperator.
 type BroadcastInfo struct {
 	Namespace, Event string
 	Rooms, Except    []Room
@@ -170,12 +262,21 @@ type AdapterMessage struct {
 	Bytes           int
 }
 
-// Hooks are the Socket.IO observer callbacks. The 16 fields and their signatures are
-// the contract; nothing fires a hook yet (roadmap 2.4S owns the fire points). Nil
-// fields mean no observer and callers must test the pointer and the field. Metadata
-// is borrowed for the call; an observer that retains it must copy it. Start contexts
-// flow left to right, terminal hooks unwind right to left, and the runtime pairs
-// every start with exactly one terminal call. Hooks never signal an error handler.
+// Hooks are the observer callbacks of a Server. A nil *Hooks and a nil field mean no observer.
+// docs/OBSERVABILITY.md states the contract; in short:
+//
+//   - Each of the six Start hooks has exactly one End hook, whose context derives from the one
+//     that the Start hook returned, which must not be nil.
+//   - The hooks run under no lock of the server, on the goroutine that has the event. They must
+//     not panic, must return soon and must not wait for another event of the client. They can
+//     call the server and its sockets: Event.Emit only queues.
+//   - What they get is borrowed for the call; a hook that keeps it must copy it. A client chooses
+//     the names of the events that it sends, whose length only Options.MaxEventBytes bounds.
+//   - A hook is no error handler: an error that EventEnd gets still goes to Namespace.OnError or
+//     to the log.
+//
+// The server calls all but the four Adapter hooks, which an adapter of another module calls
+// through Namespace.Hooks.
 type Hooks struct {
 	ConnectStart        func(ctx context.Context, s SocketInfo) context.Context
 	ConnectEnd          func(ctx context.Context, s SocketInfo, err error, d time.Duration)
@@ -195,23 +296,10 @@ type Hooks struct {
 	AdapterReceiveEnd   func(ctx context.Context, m AdapterMessage, err error, d time.Duration)
 }
 
-// ChainHooks combines observers: start hooks thread the context left to right,
-// terminal hooks run right to left, and nil hooks and nil fields are skipped. The
-// skeleton returns nil, which is "no observer": nothing fires a hook until 2.4S, and
-// the combining behaviour is specified and tested by roadmap 2.4 (TestChainHooksOrder).
-func ChainHooks(hs ...*Hooks) *Hooks { return nil }
-
-// LoggingHooks returns the hooks that write the log records of roadmap 2.4 to l. The
-// skeleton returns nil, which is "no observer": the records and their levels are
-// defined and tested by roadmap 2.4.
-func LoggingHooks(l *slog.Logger) *Hooks { return nil }
-
-// Result values of roadmap 2.4 for EventResult.Result, connect results and
-// acknowledgement results. The hook fields stay strings so the signatures match the
-// roadmap, and Go does not enforce the closed sets. The upgrade results, request
-// rejection reasons, disconnect reasons and adapter results are not enumerated by the
-// roadmap and have no constants: stage 2.4 (docs/OBSERVABILITY.md) adds them as further
-// constants, so an observer must not assume the declared sets are exhaustive.
+// The values of EventResult.Result, the results of a CONNECT and of an acknowledgement, the
+// values of AdapterMessage.Kind and the results of a message between an adapter and its broker.
+// docs/OBSERVABILITY.md says when an operation has which. The fields and parameters of the hooks
+// are plain strings.
 const (
 	EventResultOK          = "ok"
 	EventResultError       = "error"
@@ -232,4 +320,24 @@ const (
 	AdapterMessageBroadcast = "broadcast"
 	AdapterMessageRequest   = "request"
 	AdapterMessageResponse  = "response"
+
+	AdapterResultOK    = "ok"
+	AdapterResultError = "error"
+)
+
+// The reasons for which a socket ends, as Namespace.OnDisconnect and Hooks.Disconnect get them.
+// docs/ROADMAP.md, 2.3 Disconnect reasons, has the causes of each. When code of the application
+// closes the engineio connection itself, the reason is engineio.CloseForced or the one that it
+// gave.
+const (
+	DisconnectReasonTransportClose   = string(engineio.CloseTransportClose)
+	DisconnectReasonTransportError   = string(engineio.CloseTransportError)
+	DisconnectReasonPingTimeout      = string(engineio.ClosePingTimeout)
+	DisconnectReasonParseError       = string(engineio.CloseParseError)
+	DisconnectReasonShutdown         = string(engineio.CloseServerShuttingDown)
+	DisconnectReasonClientDisconnect = "client namespace disconnect"
+	DisconnectReasonServerDisconnect = "server namespace disconnect"
+	DisconnectReasonConnectTimeout   = "connect timeout"
+	DisconnectReasonWriteBufferFull  = "write buffer full"
+	DisconnectReasonHandlerQueueFull = "handler queue full"
 )

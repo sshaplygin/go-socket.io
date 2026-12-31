@@ -1,7 +1,6 @@
 package polling
 
 import (
-	"context"
 	"errors"
 	"io"
 	"log/slog"
@@ -25,6 +24,11 @@ import (
 // text is that of the Node server.
 var errPollOverlap = errors.New("overlap from client")
 
+// errPostOverlap ends the session of a client that sends a POST while the server still has
+// another one, as on the Node server, whose text it is: the packets of the refused POST are lost,
+// and among them can be the PONG that the session waits for.
+var errPostOverlap = errors.New("data request overlap from client")
+
 type serverConn struct {
 	*payload.Payload
 	transport    *Transport
@@ -41,6 +45,16 @@ type serverConn struct {
 	localAddr    Addr
 	remoteAddr   Addr
 	url          url.URL
+
+	opens      atomic.Pointer[http.Request]                    // the request that opens the session, until it is served
+	onRejected func(r *http.Request, reason string, err error) // of the server
+	sink       internal.PacketSink                             // gets the packets written; nil without an observer
+}
+
+// SetPacketSink implements internal.PacketSource.
+func (c *serverConn) SetPacketSink(sink internal.PacketSink) {
+	c.sink = sink
+	internal.SetPayloadSink(c.Payload, sink)
 }
 
 func newServerConn(t *Transport, r *http.Request) *serverConn {
@@ -61,6 +75,7 @@ func newServerConn(t *Transport, r *http.Request) *serverConn {
 		localAddr:    Addr{r.Host},
 		remoteAddr:   Addr{r.RemoteAddr},
 		url:          *r.URL,
+		onRejected:   func(*http.Request, string, error) {},
 	}
 }
 
@@ -201,11 +216,17 @@ func (p *progressWriter) Write(b []byte) (int, error) {
 }
 
 func (c *serverConn) ServeHTTP(w http.ResponseWriter, r *http.Request) {
+	if c.opens.CompareAndSwap(r, nil) {
+		c.SetHeaders(w, r)
+		c.servePoll(w, r, true)
+		return
+	}
+
 	// The session has ended but is still registered: the answer is that of an unknown sid,
 	// as on the Node server, which deletes a closed client.
 	if (r.Method == http.MethodGet || r.Method == http.MethodPost) && c.Payload.Closed() {
 		c.SetHeaders(w, r)
-		c.rejected(r, "unknown sid", slog.LevelDebug, nil)
+		c.onRejected(r, internal.RejectUnknownSID, nil)
 		internal.WriteError(w, http.StatusBadRequest, internal.CodeUnknownSID)
 		return
 	}
@@ -220,13 +241,14 @@ func (c *serverConn) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 
 	case http.MethodGet:
 		c.SetHeaders(w, r)
-		c.servePoll(w, r)
+		c.servePoll(w, r, false)
 
 	case http.MethodPost:
 		c.SetHeaders(w, r)
 
-		if err := checkContentType(r.Header.Get("Content-Type")); err != nil {
-			c.log.Debug("engineio: unsupported content type", "err", err)
+		if err := checkPostType(r.Header.Get("Content-Type")); err != nil {
+			c.log.DebugContext(r.Context(), "engineio: unsupported content type", "err", err)
+			c.onRejected(r, internal.RejectContentType, err)
 			http.Error(w, err.Error(), http.StatusBadRequest)
 			return
 		}
@@ -234,6 +256,7 @@ func (c *serverConn) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		// An announced length over the limit is refused before a byte is read; an
 		// unannounced or understated one is cut by the reader at the limit.
 		if r.ContentLength > int64(c.maxPayload) {
+			c.onRejected(r, internal.RejectTooLarge, payload.ErrTooLarge)
 			http.Error(w, payload.ErrTooLarge.Error(), http.StatusRequestEntityTooLarge)
 			return
 		}
@@ -241,23 +264,36 @@ func (c *serverConn) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		// The session's read deadline also bounds the body read.
 		if d := c.Payload.ReadDeadline(); !d.IsZero() {
 			if err := http.NewResponseController(w).SetReadDeadline(d); err != nil && !errors.Is(err, http.ErrNotSupported) {
-				c.log.Debug("engineio: set body read deadline failed", "err", err)
+				c.log.DebugContext(r.Context(), "engineio: set body read deadline failed", "err", err)
 			}
 		}
 
 		if err := c.Payload.FeedIn(r.Body); err != nil {
-			c.log.Debug("engineio: post payload failed", "err", err)
+			c.log.DebugContext(r.Context(), "engineio: post payload failed", "err", err)
+			reason := internal.RejectPost
+			if errors.Is(err, payload.ErrTooLarge) {
+				reason = internal.RejectTooLarge
+			}
+			overlap := errors.Is(err, payload.ErrOverlap)
+			if overlap {
+				_ = c.Payload.Fail("read", errPostOverlap)
+			}
+			c.onRejected(r, reason, err)
+			if overlap {
+				internal.WriteError(w, http.StatusBadRequest, internal.CodeBadRequest)
+				return
+			}
 			http.Error(w, err.Error(), postStatus(err))
 			return
 		}
 
 		_, err := (&progressWriter{w: w, c: c}).Write([]byte("ok"))
 		if err != nil {
-			c.log.Debug("engineio: post answer failed", "err", err)
+			c.log.DebugContext(r.Context(), "engineio: post answer failed", "err", err)
 		}
 
 	default:
-		c.rejected(r, "bad method", slog.LevelWarn, nil)
+		c.onRejected(r, internal.RejectBadMethod, nil)
 		internal.WriteError(w, http.StatusBadRequest, internal.CodeBadRequest)
 	}
 }
@@ -265,23 +301,32 @@ func (c *serverConn) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 // servePoll answers a poll with the packets of the session. A poll that waits when the
 // session ends is answered with a last packet: NOOP when the client sent CLOSE, CLOSE
 // otherwise; a client that has gone does not receive it. An overlapping poll and a cancelled
-// poll end the session.
-func (c *serverConn) servePoll(w http.ResponseWriter, r *http.Request) {
+// poll end the session. opens is true for the request that opens the session: without the OPEN
+// packet its answer is an error, whatever has ended the session.
+func (c *serverConn) servePoll(w http.ResponseWriter, r *http.Request, opens bool) {
 	w.Header().Set("Content-Type", contentType)
 
 	// FlushOutContext has returned, so the session writer no longer uses w. If it had
 	// already started the response, a second one would corrupt it.
 	pw := &progressWriter{w: w, c: c}
-	err := c.Payload.FlushOutContext(r.Context(), pw)
+	var err error
+	if opens {
+		err = internal.FlushOpen(r.Context(), c.Payload, pw)
+	} else {
+		err = c.Payload.FlushOutContext(r.Context(), pw)
+	}
 	switch {
 	case err == nil:
 
 	case pw.wrote:
-		c.log.Debug("engineio: poll response failed after it was started", "err", err)
+		c.log.DebugContext(r.Context(), "engineio: poll response failed after it was started", "err", err)
+
+	case opens:
+		internal.WriteError(w, http.StatusBadRequest, internal.CodeBadRequest)
 
 	case errors.Is(err, payload.ErrOverlap):
 		_ = c.Payload.Fail("write", errPollOverlap)
-		c.rejected(r, "flush", slog.LevelWarn, err)
+		c.onRejected(r, internal.RejectFlush, err)
 		internal.WriteError(w, http.StatusBadRequest, internal.CodeBadRequest)
 
 	case c.Payload.Closed() && !c.writeExpired():
@@ -289,12 +334,16 @@ func (c *serverConn) servePoll(w http.ResponseWriter, r *http.Request) {
 		if c.peerClosed.Load() {
 			last = packet.NOOP
 		}
+		if c.sink != nil {
+			c.sink.Wrote(frame.String, last, nil, false)
+			c.sink.Later()
+		}
 		if _, err := pw.Write([]byte{last.StringByte()}); err != nil {
-			c.log.Debug("engineio: last poll response failed", "err", err)
+			c.log.DebugContext(r.Context(), "engineio: last poll response failed", "err", err)
 		}
 
 	default:
-		c.rejected(r, "flush", c.flushLevel(), err)
+		c.onRejected(r, c.flushReason(), err)
 		http.Error(w, err.Error(), http.StatusInternalServerError)
 	}
 }
@@ -305,28 +354,13 @@ func (c *serverConn) writeExpired() bool {
 	return n != 0 && n <= time.Now().UnixNano()
 }
 
-// flushLevel is the level at which a poll whose write deadline has passed is logged: WARN
-// for the first one, DEBUG when an earlier poll has reported it or the connection was closed.
-func (c *serverConn) flushLevel() slog.Level {
+// flushReason is the reason of a poll whose write deadline has passed: another one when an
+// earlier poll has reported it or the connection was closed.
+func (c *serverConn) flushReason() string {
 	if !c.closed.Load() && c.reported.CompareAndSwap(false, true) {
-		return slog.LevelWarn
+		return internal.RejectFlush
 	}
-	return slog.LevelDebug
-}
-
-// rejected logs r, answered with an error status.
-func (c *serverConn) rejected(r *http.Request, reason string, level slog.Level, err error) {
-	if !c.log.Enabled(context.Background(), level) {
-		return
-	}
-	args := []any{"transport", "polling", "remote_addr", r.RemoteAddr, "reason", reason}
-	if sid := r.URL.Query().Get("sid"); sid != "" {
-		args = append(args, "sid", sid)
-	}
-	if err != nil {
-		args = append(args, "err", err)
-	}
-	c.log.Log(context.Background(), level, "engineio: request rejected", args...)
+	return internal.RejectFlushAgain
 }
 
 // postStatus maps an error of FeedIn to the status of the POST it answers.

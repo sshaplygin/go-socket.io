@@ -27,8 +27,9 @@ type flush struct {
 
 // queued is a finished packet that waits for a FlushOut to write it.
 type queued struct {
-	pkt  Packet
-	done chan error // capacity 1; receives the result of the write
+	pkt      Packet
+	done     chan error // capacity 1; receives the result of the write
+	borrowed bool       // the caller can change pkt.Data once it has the result
 }
 
 type queue struct {
@@ -183,7 +184,7 @@ func (p *Payload) WriteBatch(take func() []Packet) (n int, err error) {
 	packets, unfit := p.encodable(p.call(f, take))
 	items := make([]*queued, len(packets))
 	for i, pkt := range packets {
-		items[i] = &queued{pkt: pkt, done: make(chan error, 1)}
+		items[i] = &queued{pkt: pkt, done: make(chan error, 1), borrowed: true}
 	}
 	if err := p.enqueue(f, items...); err != nil {
 		return 0, err
@@ -294,6 +295,22 @@ func (p *Payload) FlushOut(w io.Writer) error {
 // If write error while FlushOut, it returns write error and closes the payload, unless the
 // body held only NOOPs, whose loss does not matter.
 func (p *Payload) FlushOutContext(ctx context.Context, w io.Writer) error {
+	return p.flushOut(ctx, w, false)
+}
+
+// flushOut is FlushOutContext, or internal.FlushOpen when opens is true.
+func (p *Payload) flushOut(ctx context.Context, w io.Writer, opens bool) error {
+	noop := false
+	defer func() {
+		if noop && p.sink != nil { // the pauser does not wait for the hook
+			p.sink.Wait()
+		}
+	}()
+	return p.answer(ctx, w, opens, &noop)
+}
+
+// answer does the work of flushOut and sets noop when it writes a NOOP of its own.
+func (p *Payload) answer(ctx context.Context, w io.Writer, opens bool, noop *bool) error {
 	select {
 	case <-p.close:
 		return p.load()
@@ -314,8 +331,7 @@ func (p *Payload) FlushOutContext(ctx context.Context, w io.Writer) error {
 
 	if ok := p.pauser.Working(); !ok {
 		admitNext()
-		_, err := w.Write(noopBody)
-		return err
+		return p.writeNoop(w, noop)
 	}
 	defer p.pauser.Done()
 
@@ -336,10 +352,12 @@ func (p *Payload) FlushOutContext(ctx context.Context, w io.Writer) error {
 		if err != nil {
 			return err
 		}
+		if paused && opens {
+			return newOpError("write", errNotOpened)
+		}
 		if paused {
 			admitNext()
-			_, err := w.Write(noopBody)
-			return err
+			return p.writeNoop(w, noop)
 		}
 
 		items, body := p.take()
@@ -347,25 +365,44 @@ func (p *Payload) FlushOutContext(ctx context.Context, w io.Writer) error {
 			continue
 		}
 		admitNext()
-		_, err = w.Write(body)
-		if err != nil && noopsOnly(items) {
-			for _, item := range items {
-				item.done <- nil
-			}
-			return newOpError("write", err)
-		}
-		if err != nil {
-			// Not retried: a net.Error, such as an expired deadline, reports Temporary.
-			err = p.Store("write", fmt.Errorf("%w", err)) // stored before the writers see it
-		}
-		for _, item := range items {
-			item.done <- err
-		}
-		if err != nil {
-			_ = p.Fail("write", err) // the batch is lost: wake the writers and the reader with err
+		err = p.writeBody(w, items, body)
+		if p.sink != nil && p.Closed() { // the writers have not waited for the write
+			p.sink.Later()
 		}
 		return err
 	}
+}
+
+// writeBody writes body, which holds items, and gives their writers the result.
+func (p *Payload) writeBody(w io.Writer, items []*queued, body []byte) error {
+	_, err := w.Write(body)
+	if err != nil && noopsOnly(items) {
+		for _, item := range items {
+			item.done <- nil
+		}
+		return newOpError("write", err)
+	}
+	if err != nil {
+		// Not retried: a net.Error, such as an expired deadline, reports Temporary.
+		err = p.Store("write", fmt.Errorf("%w", err)) // stored before the writers see it
+	}
+	for _, item := range items {
+		item.done <- err
+	}
+	if err != nil {
+		_ = p.Fail("write", err) // the batch is lost: wake the writers and the reader with err
+	}
+	return err
+}
+
+// writeNoop writes the body that answers a poll without packets, and sets noop.
+func (p *Payload) writeNoop(w io.Writer, noop *bool) error {
+	*noop = true
+	if p.sink != nil {
+		p.sink.WroteNoop()
+	}
+	_, err := w.Write(noopBody)
+	return err
 }
 
 // collect waits until packets are queued and every ticket it handed out came back.
@@ -494,5 +531,10 @@ func (p *Payload) take() ([]*queued, []byte) {
 	}
 	items := p.queue.items[:n:n]
 	p.queue.items = append([]*queued(nil), p.queue.items[n:]...)
+	if p.sink != nil {
+		for _, item := range items {
+			p.sink.Wrote(item.pkt.Frame, item.pkt.Type, item.pkt.Data, item.borrowed)
+		}
+	}
 	return items, body
 }

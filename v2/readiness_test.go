@@ -24,13 +24,25 @@ const (
 	stuck    = 10 * time.Second       // real time after which a test reports a deadlock
 )
 
-// fakeAdapter counts its Close calls once closing has returned. The other methods of the
-// embedded nil Adapter panic: a server without sockets calls none.
+// fakeAdapter counts its Close calls once closing has returned, and keeps the broadcasts, each
+// of which reaches one socket. It has no memory of rooms. The queries of the embedded nil
+// Adapter panic: the server calls none by itself.
 type fakeAdapter struct {
 	sio.Adapter
-	closes   atomic.Int32
-	closing  func() // nil does nothing
-	closeErr error
+	closes     atomic.Int32
+	closing    func() // nil does nothing
+	closeErr   error
+	broadcasts []string
+}
+
+func (*fakeAdapter) AddAll(sio.SocketID, []sio.Room)     {}
+func (*fakeAdapter) Del(sio.SocketID, sio.Room)          {}
+func (*fakeAdapter) DelAll(sio.SocketID)                 {}
+func (*fakeAdapter) SocketRooms(sio.SocketID) []sio.Room { return nil }
+
+func (a *fakeAdapter) Broadcast(_ context.Context, p parser.Packet, o sio.BroadcastOptions) (sio.BroadcastResult, error) {
+	a.broadcasts = append(a.broadcasts, fmt.Sprintf("%s to %v", p.Data, o.Rooms))
+	return sio.BroadcastResult{LocalRecipients: 1}, nil
 }
 
 func (a *fakeAdapter) Close() error {
@@ -40,6 +52,11 @@ func (a *fakeAdapter) Close() error {
 	a.closes.Add(1)
 	return a.closeErr
 }
+
+// exitError has no text: its Error method ends the goroutine, as t.FailNow does.
+type exitError struct{}
+
+func (exitError) Error() string { runtime.Goexit(); return "" }
 
 // fakeFactory is an AdapterFactory that runs hold in each call and returns its error or a
 // new fakeAdapter.
@@ -84,6 +101,12 @@ func (f *fakeFactory) closes() []int32 {
 		counts[i] = a.closes.Load()
 	}
 	return counts
+}
+
+func (f *fakeFactory) adapter(i int) *fakeAdapter {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return f.made[i]
 }
 
 func (f *fakeFactory) lastReturn() time.Time {
@@ -147,8 +170,7 @@ func quickly(t *testing.T, do func()) {
 }
 
 // TestNamespaceReadiness checks the rules of ROADMAP 2.2, Readiness, with the subtests of
-// ROADMAP 2.3. R3, R7 and R9 are not here: they need a connected client, and stage S4 adds
-// them. Each subtest runs in a synctest bubble, so its times are exact and it fails when a
+// ROADMAP 2.3. Each subtest runs in a synctest bubble, so its times are exact and it fails when a
 // goroutine of the server remains.
 func TestNamespaceReadiness(t *testing.T) {
 	bg := context.Background()
@@ -259,6 +281,60 @@ func TestNamespaceReadiness(t *testing.T) {
 		}
 	})
 
+	run(t, "R3", func(t *testing.T) {
+		release, entered, proceed := make(chan struct{}), make(chan struct{}), make(chan struct{})
+		f := newFakeFactory(func(_ context.Context, call int) error {
+			if call == 2 {
+				<-release
+			}
+			return nil
+		})
+		srv := newServer(t, f)
+		n, err := srv.Namespace(bg, "/")
+		require.NoError(t, err)
+		require.NoError(t, n.OnRaw(func(context.Context, *sio.Socket, sio.RawEvent) error {
+			close(entered)
+			<-proceed
+			return nil
+		}))
+		w := sio.OpenWire(t, srv)
+		w.Join("")
+		w.Send(`42["blocks"]`)
+		<-entered
+		held := call(bg, srv, "/held")
+		synctest.Wait()
+		ended := make(chan error, 1)
+		go func() { ended <- srv.Shutdown(bg) }()
+		synctest.Wait()
+
+		done, cancel := context.WithCancel(bg)
+		cancel()
+		check := func() {
+			for _, name := range []string{"/", "/new", "/held"} {
+				quickly(t, func() {
+					_, err := srv.Namespace(bg, name)
+					require.ErrorIs(t, err, sio.ErrNamespaceClosed, name)
+					_, err = srv.Namespace(done, name)
+					require.ErrorIs(t, err, sio.ErrNamespaceClosed, name)
+					require.ErrorIs(t, err, context.Canceled, name)
+				})
+			}
+			require.EqualValues(t, 2, f.calls.Load())
+		}
+		check()
+		require.Equal(t, []int32{0}, f.closes(), "an adapter was closed while Shutdown waits")
+		quickly(t, func() { require.NoError(t, srv.Close()) })
+		require.Equal(t, []int32{1}, f.closes())
+		check()
+		close(proceed)
+		synctest.Wait()
+		require.Empty(t, ended, "Shutdown does not wait for the creation")
+		close(release)
+		require.ErrorIs(t, (<-held).err, sio.ErrNamespaceClosed)
+		require.NoError(t, <-ended)
+		f.settled(t, time.Now(), 2)
+	})
+
 	run(t, "R4", func(t *testing.T) {
 		boom := errors.New("boom")
 		f := newFakeFactory(func(_ context.Context, call int) error {
@@ -306,6 +382,45 @@ func TestNamespaceReadiness(t *testing.T) {
 		require.NoError(t, err)
 		require.Same(t, other, same, "the failure of a creation reached another namespace")
 		require.EqualValues(t, 2, f.calls.Load())
+	})
+
+	// The Error method of an error of the factory or of Adapter.Close ends the goroutine: nobody
+	// waits for the creation or for the adapter for ever.
+	run(t, "ErrorEndsItsGoroutine", func(t *testing.T) {
+		f := newFakeFactory(func(ctx context.Context, call int) error {
+			switch call {
+			case 1:
+				return exitError{}
+			case 3: // it is late, and so is the adapter of call 4
+				<-ctx.Done()
+				return exitError{}
+			case 4:
+				<-ctx.Done()
+			}
+			return nil
+		})
+		f.closeErr = exitError{}
+		srv := newServer(t, f)
+		quickly(t, func() {
+			_, err := srv.Namespace(bg, "/a")
+			require.ErrorContains(t, err, `"/a"`)
+			require.NotErrorIs(t, err, sio.ErrNamespaceClosed)
+			_, err = srv.Namespace(bg, "/a")
+			require.NoError(t, err, "a later call tries again")
+		})
+		late := []<-chan outcome{call(bg, srv, "/late")}
+		synctest.Wait()
+		late = append(late, call(bg, srv, "/adapter"))
+		synctest.Wait()
+		quickly(t, func() {
+			err := srv.Shutdown(bg)
+			require.ErrorContains(t, err, `"/a": close adapter`)
+			require.ErrorContains(t, err, `"/adapter": close adapter`)
+		})
+		for _, c := range late {
+			require.ErrorIs(t, (<-c).err, sio.ErrNamespaceClosed)
+		}
+		f.settled(t, time.Now(), 2)
 	})
 
 	// A factory that calls runtime.Goexit, as t.FailNow does, does not return.
@@ -408,6 +523,37 @@ func TestNamespaceReadiness(t *testing.T) {
 		f.settled(t, time.Now(), 1)
 	})
 
+	run(t, "R7", func(t *testing.T) {
+		release := make(chan struct{})
+		f := newFakeFactory(func(context.Context, int) error { <-release; return nil })
+		srv := newServer(t, f)
+		synctest.Wait()
+		require.Zero(t, f.calls.Load())
+		w := sio.OpenWire(t, srv)
+		refused := func(packet, answer string) {
+			t.Helper()
+			quickly(t, func() {
+				w.Send(packet)
+				require.Equal(t, answer+`{"message":"Invalid namespace"}`, w.Poll())
+			})
+			synctest.Wait()
+		}
+		refused("40", "44")
+		refused("40/never,", "44/never,")
+		require.Zero(t, f.calls.Load())
+
+		created := call(bg, srv, "/a")
+		<-f.contexts
+		refused("40/a,", "44/a,")
+		require.EqualValues(t, 1, f.calls.Load())
+		close(release)
+		require.NoError(t, (<-created).err)
+		w.Join("/a")
+		require.EqualValues(t, 1, f.calls.Load())
+		require.NoError(t, srv.Close())
+		f.settled(t, time.Now(), 1)
+	})
+
 	run(t, "R8", func(t *testing.T) {
 		release := make(chan struct{})
 		f := newFakeFactory(func(context.Context, int) error { <-release; return nil })
@@ -440,6 +586,36 @@ func TestNamespaceReadiness(t *testing.T) {
 		f.settled(t, time.Now(), 1)
 	})
 
+	run(t, "R9", func(t *testing.T) {
+		f := newFakeFactory(immediate)
+		srv := newServer(t, f)
+		n, err := srv.Namespace(bg, "/")
+		require.NoError(t, err)
+		created := <-f.contexts
+		entered := make(chan struct{})
+		var result sio.BroadcastResult
+		var sent error
+		var closes []int32 // right after the broadcast
+		require.NoError(t, n.OnRaw(func(context.Context, *sio.Socket, sio.RawEvent) error {
+			close(entered)
+			<-created.Done()
+			synctest.Wait() // Shutdown has gone on as far as it can
+			result, sent = sio.NewEvent[string]("late").EmitTo(bg, n.To("room"), "x")
+			closes = f.closes()
+			return nil
+		}))
+		w := sio.OpenWire(t, srv)
+		w.Join("")
+		w.Send(`42["blocks"]`)
+		<-entered
+		require.NoError(t, srv.Shutdown(bg))
+		require.NoError(t, sent)
+		require.Equal(t, 1, result.LocalRecipients)
+		require.Equal(t, []string{`["late","x"] to [room]`}, f.adapter(0).broadcasts)
+		require.Equal(t, []int32{0}, closes)
+		f.settled(t, time.Now(), 1)
+	})
+
 	run(t, "Names", func(t *testing.T) {
 		f := newFakeFactory(immediate)
 		srv := newServer(t, f)
@@ -466,7 +642,7 @@ func TestNamespaceReadiness(t *testing.T) {
 	})
 
 	// Shutdown gives up waiting for the factory of one namespace, and still ends the server
-	// and closes the adapter of the other one.
+	// and starts to close the adapter of the other one.
 	for _, timeout := range []time.Duration{20 * time.Millisecond, 0} {
 		run(t, fmt.Sprintf("ShutdownGivesUp/%v", timeout), func(t *testing.T) {
 			boom := errors.New("boom")
@@ -487,9 +663,10 @@ func TestNamespaceReadiness(t *testing.T) {
 			defer stop()
 			began := time.Now()
 			err = srv.Shutdown(ctx)
-			require.Less(t, time.Since(began), timeout+atOnce)
-			require.Equal(t, []int32{1}, f.closes())
+			require.Equal(t, timeout, time.Since(began), "it waited for the adapter")
 			require.ErrorIs(t, err, context.DeadlineExceeded)
+			err = srv.Close()
+			require.Equal(t, []int32{1}, f.closes())
 			require.ErrorIs(t, err, boom)
 			require.ErrorContains(t, err, `"/registered"`)
 			for _, name := range []string{"/registered", "/held", "/new"} {
@@ -506,8 +683,9 @@ func TestNamespaceReadiness(t *testing.T) {
 		})
 	}
 
-	// Without a factory in progress there is nothing that an ended ctx could cut short. The
-	// repetitions catch a result that depends on the order of two goroutines.
+	// Without a factory in progress and an adapter to close there is nothing that an ended ctx
+	// could cut short. The repetitions can catch a result that depends on the order of two
+	// goroutines, not each one.
 	run(t, "ShutdownWithEndedContext", func(t *testing.T) {
 		ended, cancel := context.WithCancel(bg)
 		cancel()
@@ -520,13 +698,15 @@ func TestNamespaceReadiness(t *testing.T) {
 			srv := newServer(t, f)
 			_, err := srv.Namespace(bg, "/a")
 			require.NoError(t, err)
+			require.ErrorIs(t, srv.Close(), boom)
 			for range 3 {
 				err := srv.Shutdown(ended)
 				require.ErrorIs(t, err, boom)
 				require.NotErrorIs(t, err, context.Canceled)
 			}
 
-			// The last creation has ended when its caller returns.
+			// The last creation has ended when its caller returns. The test sees a wide gap
+			// between the two steps, not a narrow one.
 			f = newFakeFactory(func(ctx context.Context, _ int) error { <-ctx.Done(); return nil })
 			srv = newServer(t, f)
 			late := call(bg, srv, "/late")
@@ -534,6 +714,26 @@ func TestNamespaceReadiness(t *testing.T) {
 			require.NoError(t, srv.Close())
 			require.ErrorIs(t, (<-late).err, sio.ErrNamespaceClosed)
 			require.NoError(t, srv.Shutdown(ended))
+		}
+	})
+
+	// The last creation and then the ctx end while Shutdown already waits: it may see either
+	// first, and the ended ctx cuts nothing short.
+	run(t, "ContextEndsWithCreation", func(t *testing.T) {
+		for range 64 {
+			release := make(chan struct{})
+			f := newFakeFactory(func(context.Context, int) error { <-release; return nil })
+			srv := newServer(t, f)
+			c := call(bg, srv, "/a")
+			synctest.Wait()
+			inner, cancel := context.WithCancel(bg)
+			ctx := &lateContext{Context: inner, end: func() {
+				close(release)
+				require.ErrorIs(t, (<-c).err, sio.ErrNamespaceClosed)
+				synctest.Wait()
+				cancel()
+			}}
+			require.NoError(t, srv.Shutdown(ctx))
 		}
 	})
 
@@ -561,48 +761,6 @@ func TestNamespaceReadiness(t *testing.T) {
 				cancel()
 			}
 		}
-	})
-
-	// Step (1) of the order, without the sockets that R3 needs.
-	run(t, "Closed", func(t *testing.T) {
-		release := make(chan struct{})
-		f := newFakeFactory(func(_ context.Context, call int) error {
-			if call == 2 {
-				<-release
-			}
-			return nil
-		})
-		srv := newServer(t, f)
-		_, err := srv.Namespace(bg, "/")
-		require.NoError(t, err)
-		held := call(bg, srv, "/held")
-		synctest.Wait()
-		ended := make(chan error, 1)
-		go func() { ended <- srv.Shutdown(bg) }()
-		synctest.Wait()
-
-		done, cancel := context.WithCancel(bg)
-		cancel()
-		check := func() {
-			for _, name := range []string{"/", "/new", "/held"} {
-				quickly(t, func() {
-					_, err := srv.Namespace(bg, name)
-					require.ErrorIs(t, err, sio.ErrNamespaceClosed, name)
-					_, err = srv.Namespace(done, name)
-					require.ErrorIs(t, err, sio.ErrNamespaceClosed, name)
-					require.ErrorIs(t, err, context.Canceled, name)
-				})
-			}
-			require.EqualValues(t, 2, f.calls.Load())
-		}
-		check()
-		require.Equal(t, []int32{0}, f.closes(), "an adapter was closed while Shutdown waits")
-		require.NoError(t, srv.Close())
-		check()
-		close(release)
-		require.ErrorIs(t, (<-held).err, sio.ErrNamespaceClosed)
-		require.NoError(t, <-ended)
-		f.settled(t, time.Now(), 2)
 	})
 
 	// The caller's ctx ends after the shutdown began, while the factory is still held.

@@ -25,9 +25,3 @@ func TestOptionsNormalizeObserverFields(t *testing.T) {
 		t.Fatalf("zero options enabled an observer field: %+v %v", zero, err)
 	}
 }
-
-func TestChainAndLoggingHooksAreSkeletons(t *testing.T) {
-	if ChainHooks(&Hooks{}, nil) != nil || LoggingHooks(slog.Default()) != nil {
-		t.Fatal("the skeleton constructors returned an observer")
-	}
-}

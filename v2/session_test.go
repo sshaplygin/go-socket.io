@@ -13,6 +13,7 @@ import (
 	"sync"
 	"sync/atomic"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/stretchr/testify/require"
@@ -56,9 +57,7 @@ func TestSession(t *testing.T) {
 		require.Equal(t, `52-/chat,["file",{"_placeholder":true,"num":0},{"_placeholder":true,"num":1}]+one+two`, p.next())
 		require.Equal(t, `2["plain"]`, p.next())
 
-		// Events and acks have no handler yet.
-		p.send(`2["ignored"]`)
-		p.send(`37[]`)
+		p.send(`37[]`) // nothing waits for it
 		p.send("1")
 		f.endedFor(s, "client namespace disconnect")
 		require.True(t, c.Connected(), "a DISCONNECT ends its own namespace only")
@@ -68,7 +67,6 @@ func TestSession(t *testing.T) {
 		f.endedFor(c, "transport close")
 		require.Equal(t, []string{
 			"WARN socketio: unhandled error nsp=/missing err=Invalid namespace",
-			"DEBUG socketio: packet dropped nsp=/ type=EVENT",
 			"DEBUG socketio: packet dropped nsp=/ type=ACK",
 		}, f.log.all())
 	})
@@ -265,7 +263,7 @@ func TestDisconnect(t *testing.T) {
 		f := start(t, Options{})
 		f.namespace("/")
 		s := f.connect(f.dial(nil), "/")
-		s.ses.out.mu.Lock()
+		unlock := f.lock(&s.ses.out.mu)
 		done := make(chan struct{})
 		go func() { defer close(done); _ = s.Disconnect() }()
 		f.waitStack("(*outbound).settle(")
@@ -273,7 +271,7 @@ func TestDisconnect(t *testing.T) {
 		if free {
 			s.ses.mu.Unlock()
 		}
-		s.ses.out.mu.Unlock()
+		unlock()
 		receive(t, done)
 		require.False(t, free, "the session was free between the release and the DISCONNECT")
 	})
@@ -284,7 +282,7 @@ func TestDisconnect(t *testing.T) {
 		f.namespace("/")
 		p := f.dial(nil)
 		s := f.connect(p, "/")
-		s.ses.out.mu.Lock()
+		unlock := f.lock(&s.ses.out.mu)
 		sent := make(chan error, 1)
 		go func() { sent <- s.SendPacket(bg, event(`["accepted"]`)) }()
 		f.waitStack("(*outbound).push(")
@@ -292,7 +290,7 @@ func TestDisconnect(t *testing.T) {
 		if free {
 			s.mu.Unlock()
 		}
-		s.ses.out.mu.Unlock()
+		unlock()
 		require.False(t, free, "Disconnect could queue the DISCONNECT before the packet")
 		require.NoError(t, s.Disconnect())
 		require.NoError(t, receive(t, sent))
@@ -490,7 +488,7 @@ func TestOutboundLimits(t *testing.T) {
 		taken := q.take(pollingBody)
 		require.Len(t, taken, 2)
 		require.Equal(t, [2]int{2, 10}, [2]int{q.count, q.bytes})
-		q.done(taken)
+		q.done(taken, true)
 		require.Equal(t, [2]int{0, 0}, [2]int{q.count, q.bytes})
 		require.NoError(t, q.push(group{size: 10}))
 		require.True(t, q.unsent())
@@ -502,8 +500,9 @@ func TestOutboundLimits(t *testing.T) {
 		q = newOutbound(2, 10)
 		require.NoError(t, q.push(group{size: 1}))
 		q.seal()
+		q.finish()
 		require.True(t, q.unsent())
-		q.done(q.take(0))
+		q.done(q.take(0), true)
 		require.False(t, q.unsent(), "written")
 	})
 
@@ -524,12 +523,12 @@ func TestOutboundLimits(t *testing.T) {
 		require.False(t, q.wait(), "nothing is left to write")
 		require.Empty(t, q.take(0))
 		require.Nil(t, q.groups)
-		q.done(taken)
+		q.done(taken, true)
 		require.Equal(t, [2]int{0, 0}, [2]int{q.count, q.bytes})
 	})
 
 	t.Run("answers of the server", func(t *testing.T) {
-		for _, nsp := range []string{"/b", "/missing"} {
+		for nsp, named := range map[string]string{"/b": " nsp=/b", "/missing": ""} { // no namespace of that name
 			f := start(t, Options{OutboundQueueGroups: 1})
 			f.namespace("/")
 			f.namespace("/b")
@@ -538,7 +537,7 @@ func TestOutboundLimits(t *testing.T) {
 			p.post("40" + nsp + ",")
 			f.endedFor(s, "write buffer full")
 			require.Eventually(t, func() bool { return len(f.log.all()) == 1 }, waitFor, time.Millisecond)
-			require.Equal(t, "WARN socketio: unhandled error nsp="+nsp+" err=socketio: write buffer full", f.log.all()[0])
+			require.Equal(t, "WARN socketio: unhandled error"+named+" err=socketio: write buffer full", f.log.all()[0])
 		}
 	})
 
@@ -783,7 +782,7 @@ func TestInboundLimits(t *testing.T) {
 		{"attachments", `52-["a",{"_placeholder":true,"num":0}]`, []string{x(20), x(20)}, ErrMessageTooLarge},
 		{"number of attachments", `53-["a",{"_placeholder":true,"num":0}]`, nil, ErrTooManyAttachments},
 		{"attachment timeout", `51-["a",{"_placeholder":true,"num":0}]`, nil, parser.ErrAttachmentTimeout},
-		{"text inside a binary message", `51-["a",{"_placeholder":true,"num":0}]2["b"]`, nil, parser.ErrInvalid},
+		{"text inside a binary message", `51-["a",{"_placeholder":true,"num":0}]`, nil, parser.ErrUnexpectedFrame},
 		{"malformed", `2{"a"`, nil, parser.ErrInvalid},
 		{"placeholder", `51-["a",{"_placeholder":true,"num":1}]`, nil, parser.ErrAttachments},
 	}
@@ -799,6 +798,9 @@ func TestInboundLimits(t *testing.T) {
 				p := f.dial(tr)
 				s := f.connect(p, "/")
 				p.send(tt.text, tt.attachments...)
+				if errors.Is(tt.err, parser.ErrUnexpectedFrame) {
+					p.send(`2["b"]`) // before the attachment
+				}
 				require.Equal(t, "closed", p.next())
 				f.endedFor(s, "parse error")
 				require.Eventually(t, func() bool { return len(f.log.all()) == 1 }, waitFor, time.Millisecond)
@@ -809,16 +811,74 @@ func TestInboundLimits(t *testing.T) {
 
 	t.Run("within the limits", func(t *testing.T) {
 		overTransports(t, func(t *testing.T, tr transport.Transport) {
-			opts := Options{MaxEventBytes: 64, MaxAttachments: 2, AttachmentTimeout: time.Second}
-			f := start(t, opts)
+			f := start(t, Options{MaxEventBytes: 64, MaxAttachments: 2, AttachmentTimeout: time.Hour})
 			f.namespace("/")
 			p := f.dial(tr)
 			s := f.connect(p, "/")
-			for range 3 { // each stops the timer of the one before
+			for range 3 {
 				p.send(`52-["a",{"_placeholder":true,"num":0}]`, x(20), x(5))
 			}
 			require.Eventually(t, func() bool { return len(f.log.all()) == 3 }, waitFor, time.Millisecond)
-			time.Sleep(opts.AttachmentTimeout + 200*time.Millisecond) // a timer that still runs has fired
+			require.True(t, s.Connected())
+		})
+	})
+
+	// Each message stops its timer. The time is that of a bubble.
+	inBubble(t, "timer of a complete message", Options{AttachmentTimeout: time.Second}, func(t *testing.T, _ *Server, w *Wire, sockets [2]*Socket) {
+		for range 3 {
+			w.Send(`452-["a",{"_placeholder":true,"num":0}]`)
+			time.Sleep(time.Second - time.Millisecond)
+			w.Send("bMQ==\x1ebMg==")
+		}
+		time.Sleep(3 * time.Second)
+		require.True(t, sockets[0].Connected())
+		w.Send(`451-["a",{"_placeholder":true,"num":0}]`)
+		time.Sleep(time.Second)
+		synctest.Wait()
+		require.False(t, sockets[0].Connected(), "the timer of an incomplete message")
+	})
+
+	// 64 levels with the array of the event. The limit has no option.
+	t.Run("depth", func(t *testing.T) {
+		nested := func(name string, levels int) string {
+			return `["` + name + `",` + strings.Repeat("[", levels-1) + strings.Repeat("]", levels)
+		}
+		overTransports(t, func(t *testing.T, tr transport.Transport) {
+			f := start(t, Options{})
+			n := f.namespace("/")
+			names := make(chan string, 1)
+			f.raw(n, func(_ context.Context, _ *Socket, e RawEvent) error { names <- e.Name; return nil })
+			p := f.dial(tr)
+			s := f.connect(p, "/")
+			p.send("2" + nested("within", 64))
+			require.Equal(t, "within", receive(t, names))
+			require.ErrorIs(t, s.SendPacket(bg, event(nested("over", 65))), parser.ErrDepth)
+			require.NoError(t, s.SendPacket(bg, event(nested("within", 64))), "the session goes on")
+			require.Equal(t, "2"+nested("within", 64), p.next())
+			p.send("2" + nested("over", 65))
+			require.Equal(t, "closed", p.next())
+			f.endedFor(s, "parse error")
+			require.Equal(t, []string{"WARN socketio: unhandled error err=" + parser.ErrDepth.Error()}, f.logged(1))
+		})
+	})
+
+	// The queues have the size of the largest event, which an idle session takes and sends.
+	t.Run("largest event of the queues", func(t *testing.T) {
+		overTransports(t, func(t *testing.T, tr transport.Transport) {
+			const size = 16 << 10 // the CONNECT reserves 8 KiB for its answer
+			f := start(t, Options{MaxEventBytes: size, HandlerQueueBytes: size, OutboundQueueBytes: size})
+			n := f.namespace("/")
+			names := make(chan string, 1)
+			f.raw(n, func(_ context.Context, _ *Socket, e RawEvent) error { names <- e.Name; return nil })
+			p := f.dial(tr)
+			s := f.connect(p, "/")
+			f.queued(s.ses, 0)
+			largest := `["` + x(size-len(`2[""]`)) + `"]`
+			p.send("2" + largest)
+			require.Len(t, receive(t, names), size-len(`2[""]`))
+			require.NoError(t, s.SendPacket(bg, event(largest)))
+			require.Equal(t, "2"+largest, p.next())
+			require.ErrorIs(t, s.SendPacket(bg, event(largest[:2]+"x"+largest[2:])), ErrMessageTooLarge)
 			require.True(t, s.Connected())
 		})
 	})
@@ -834,7 +894,7 @@ func TestInboundLimits(t *testing.T) {
 			require.NoError(t, s.SendPacket(bg, event(`["b",{"_placeholder":true,"num":0}]`, []byte("one"))))
 			require.Equal(t, `51-["b",{"_placeholder":true,"num":0}]+one`, p.next())
 			require.Eventually(t, func() bool { return len(f.log.all()) == 1 }, waitFor, time.Millisecond)
-			require.Equal(t, []string{"DEBUG socketio: packet dropped nsp=/ type=EVENT"}, f.log.all())
+			require.Equal(t, []string{`WARN socketio: unhandled error nsp=/ err=socketio: no handler for the event "a"`}, f.log.all())
 		})
 	})
 
@@ -1012,7 +1072,7 @@ func TestServerEnd(t *testing.T) {
 		p.send("0/b,")
 		p.send("1")
 		// Two frames with 6 bytes of header and mask: the close must find no unread data, or
-		// it resets the connection (Shutdown).
+		// it resets the connection.
 		sent := int64(len("40/b,") + len("41") + 2*6)
 		require.Eventually(t, func() bool { return g.read.Load() == read+sent }, waitFor, time.Millisecond)
 		reopen()
@@ -1099,8 +1159,21 @@ func TestServerEnd(t *testing.T) {
 		cancel()
 		require.ErrorIs(t, receive(t, done), context.Canceled)
 		f.endedFor(s, "server shutting down")
+		require.NoError(t, f.srv.Close(), "it waits for the adapter")
 		require.True(t, closedAfter.Load(), "the adapter was closed after its last DelAll")
 		require.NoError(t, f.srv.Shutdown(ctx), "nothing is left")
+	})
+
+	// It has given the queue up, and says so.
+	t.Run("an ended ctx with a queue", func(t *testing.T) {
+		f := start(t, Options{})
+		f.namespace("/")
+		_, s := f.connectPoller()
+		require.NoError(t, s.SendPacket(bg, event(`["never read"]`)))
+		ctx, cancel := context.WithCancel(bg)
+		cancel()
+		require.ErrorIs(t, f.srv.Shutdown(ctx), context.Canceled)
+		require.False(t, s.Connected())
 	})
 
 	t.Run("an ended ctx without a queue", func(t *testing.T) {
@@ -1239,7 +1312,7 @@ func TestServerEnd(t *testing.T) {
 			func(srv *Server) error { return srv.Shutdown(bg) },
 		} {
 			f := start(t, Options{})
-			f.namespace("/")
+			require.NoError(t, f.namespace("/").OnRaw(func(context.Context, *Socket, RawEvent) error { return nil }))
 			var peers []*peer
 			for range 4 {
 				peers = append(peers, f.dial(nil), f.dial(&polling.Transport{}))

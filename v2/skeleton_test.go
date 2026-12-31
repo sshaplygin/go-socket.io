@@ -1,50 +1,25 @@
 package socketio_test
 
 import (
-	"context"
 	"errors"
 	"fmt"
-	"log/slog"
 	"reflect"
 	"testing"
 	"time"
 
 	sio "github.com/sshaplygin/go-socket.io/v2"
 	"github.com/sshaplygin/go-socket.io/v2/engineio"
-	"github.com/sshaplygin/go-socket.io/v2/parser"
 )
 
 // TestSkeletonRuntimeIsExplicitlyUnavailable pins that nothing in the skeleton
-// pretends to work: every operation that needs the runtime reports ErrNotImplemented,
-// also on a namespace that a server created.
+// pretends to work: every operation that needs a client reports ErrNotImplemented.
 func TestSkeletonRuntimeIsExplicitlyUnavailable(t *testing.T) {
-	ctx := context.Background()
-	srv, err := sio.NewServer(sio.Options{})
-	if err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(func() { _ = srv.Close() })
-	n, err := srv.Namespace(ctx, "/")
-	if err != nil {
-		t.Fatal(err)
-	}
-	s := &sio.Socket{}
 	e, a := sio.NewEvent[string]("event"), sio.NewAckEvent[string, int]("ack")
 	if e.Name() != "event" || a.Name() != "ack" {
 		t.Fatal("descriptor name lost")
 	}
-
-	_, ackErr := a.EmitWithAck(ctx, s, "")
-	_, broadcastErr := e.EmitTo(ctx, n.To("room").Except(s.ID()), "")
-	_, socketAckErr := s.RequestAck(ctx, parser.Packet{})
-
 	checks := map[string]error{
-		"EmitWithAck": ackErr, "EmitTo": broadcastErr,
-		"RequestAck": socketAckErr, "Emit": e.Emit(ctx, s, ""),
-		"Event.Handle": e.Handle(n, nil), "Event.HandleClient": e.HandleClient(nil, nil),
-		"AckEvent.Handle": a.Handle(n, nil), "AckEvent.HandleClient": a.HandleClient(nil, nil),
-		"OnRaw": n.OnRaw(nil),
-		"Join":  s.Join("room"), "Leave": s.Leave("room"),
+		"Event.HandleClient": e.HandleClient(nil, nil), "AckEvent.HandleClient": a.HandleClient(nil, nil),
 	}
 	for name, err := range checks {
 		if !errors.Is(err, sio.ErrNotImplemented) {
@@ -58,7 +33,7 @@ func TestSkeletonRuntimeIsExplicitlyUnavailable(t *testing.T) {
 func TestSkeletonNilReceivers(t *testing.T) {
 	var n *sio.Namespace
 	var s *sio.Socket
-	if n.Name() != "" || n.Hooks() != nil || n.Logger() != nil || n.LocalSockets() != nil || s.ID() != "" {
+	if n.Name() != "" || n.Logger() != nil || n.LocalSockets() != nil || s.ID() != "" {
 		t.Fatal("nil Namespace or Socket returned data")
 	}
 }
@@ -69,7 +44,7 @@ func TestErrorIdentities(t *testing.T) {
 	all := []error{
 		sio.ErrNotImplemented, sio.ErrNamespaceClosed, sio.ErrAckTimeout, sio.ErrWriteBufferFull,
 		sio.ErrSocketClosed, sio.ErrTooManyPendingAcks, sio.ErrMessageTooLarge,
-		sio.ErrTooManyAttachments, sio.ErrAckIDExhausted,
+		sio.ErrTooManyAttachments, sio.ErrAckIDExhausted, sio.ErrUnknownNamespace,
 	}
 	for i, err := range all {
 		if err == nil {
@@ -96,7 +71,7 @@ func TestBoundedDefaults(t *testing.T) {
 	}
 	want := sio.Options{
 		AckTimeout: 30 * time.Second, OutboundQueueGroups: 1024, OutboundQueueBytes: 8 << 20,
-		HandlerQueueEvents: 64, HandlerQueueBytes: 8 << 20, MaxPendingAcks: 128, MaxAttachments: 64,
+		HandlerQueueEvents: 1024, HandlerQueueBytes: 8 << 20, MaxPendingAcks: 128, MaxAttachments: 64,
 		MaxEventBytes: 1 << 20, AttachmentTimeout: 10 * time.Second, MaxConcurrentConnects: 4,
 		ConnectTimeout: 10 * time.Second,
 	}
@@ -153,13 +128,5 @@ func TestBroadcastOperatorIsImmutable(t *testing.T) {
 	rooms[0] = "changed"
 	if !reflect.DeepEqual(op, n.To("x")) {
 		t.Fatal("To kept the caller's slice")
-	}
-}
-
-// TestSkeletonHookConstructors pins that the hook constructors claim no behaviour: they
-// return nil, which is "no observer".
-func TestSkeletonHookConstructors(t *testing.T) {
-	if sio.ChainHooks(&sio.Hooks{}, nil) != nil || sio.LoggingHooks(slog.Default()) != nil {
-		t.Fatal("the skeleton hook constructors returned an observer")
 	}
 }

@@ -41,15 +41,18 @@ type messageConn struct {
 	readMu  sync.Mutex
 	writeMu sync.Mutex
 
+	cut bool // a write has failed, perhaps inside a frame; guarded by writeMu
+
 	closeOnce sync.Once
 	closeErr  error
 	closed    atomic.Bool
 	closing   atomic.Bool
 	// draining is set while a close frame is being sent and, after a successful
 	// half-close, until drainAndClose has closed the socket. Close only marks the
-	// connection closed in that window; the socket close is left to closeWith and
-	// drainAndClose.
+	// connection closed in that window; the socket close is left to closeWith, leave
+	// and drainAndClose.
 	draining atomic.Bool
+	left     atomic.Bool // Close has ended the reads and writes with a deadline in the past
 	// peerClosed is set when the peer has ended the connection: the reader got a valid close
 	// frame, or found the connection lost, before this side closed it. It is set before the
 	// reader closes the connection, so that a writer that fails because of that close finds
@@ -61,7 +64,8 @@ type messageConn struct {
 	// writeTimeout bounds each data message write and each control frame answer; zero
 	// means no bound. Under deadlineMu, userDeadline is the deadline set through
 	// setWriteDeadline, armed the deadline of the write in progress and closeBy the
-	// deadline of closeWith; the zero time means none. The socket has the earliest.
+	// deadline of closeWith and leave; the zero time means none. The socket has the
+	// earliest. deadlineMu also orders the read deadlines of the caller and of Close.
 	writeTimeout time.Duration
 	deadlineMu   sync.Mutex
 	userDeadline time.Time
@@ -143,6 +147,12 @@ func (c *messageConn) readMessage() (ws.OpCode, []byte, error) {
 // writing anything; wsutil.Writer applies the endpoint's masking. The caller must
 // not mutate data until writeMessage returns.
 func (c *messageConn) writeMessage(op ws.OpCode, data []byte) error {
+	return c.write(op, data, nil)
+}
+
+// write is writeMessage for the message of the packet of from, which it tells to the sink of
+// the connection in the order of the writes; nil means that there is no packet.
+func (c *messageConn) write(op ws.OpCode, data []byte, from *packetWriter) error {
 	if op != ws.OpText && op != ws.OpBinary {
 		return ErrMessageType
 	}
@@ -157,6 +167,9 @@ func (c *messageConn) writeMessage(op ws.OpCode, data []byte) error {
 	if c.closed.Load() || c.closing.Load() {
 		return net.ErrClosed
 	}
+	if from != nil && from.c.sink != nil {
+		from.c.sink.Wrote(from.ft, from.pt, from.buf.Bytes(), false)
+	}
 	if c.writeTimeout > 0 {
 		c.arm(time.Now().Add(c.writeTimeout))
 		defer c.arm(time.Time{})
@@ -167,10 +180,12 @@ func (c *messageConn) writeMessage(op ws.OpCode, data []byte) error {
 	}
 	w := wsutil.GetWriter(c.raw, c.state, op, size)
 	defer wsutil.PutWriter(w)
-	if _, err := w.Write(data); err != nil {
-		return c.fail(err)
+	_, err := w.Write(data)
+	if err == nil {
+		err = w.Flush()
 	}
-	if err := w.Flush(); err != nil {
+	if err != nil {
+		c.cut = true
 		return c.fail(err)
 	}
 	return nil
@@ -224,7 +239,8 @@ func (c *messageConn) control(h ws.Header, body io.Reader) error {
 		defer c.arm(time.Time{})
 	}
 	if err := wsutil.ControlFrameHandler(c.raw, c.state)(h, bytes.NewReader(payload)); err != nil {
-		_ = c.Close()
+		c.cut = true
+		_ = c.shut()
 		return err
 	}
 	return nil
@@ -248,6 +264,9 @@ func (c *messageConn) failRead(err error) error {
 // peer is reported to it with a close status first.
 func (c *messageConn) fail(err error) error {
 	c.closeWith(closeStatus(err))
+	if c.left.Load() && errors.Is(err, os.ErrDeadlineExceeded) {
+		return net.ErrClosed // the deadline of Close
+	}
 	return err
 }
 
@@ -278,7 +297,8 @@ func (c *messageConn) closeWith(code ws.StatusCode) {
 	if code != 0 && c.closing.CompareAndSwap(false, true) && !c.closed.Load() {
 		c.draining.Store(true)
 		c.deadlineMu.Lock()
-		c.closeBy = time.Now().Add(closeTimeout) // no later per-write deadline replaces it
+		by := time.Now().Add(closeTimeout)
+		c.closeBy = by // no later per-write deadline replaces it
 		_ = c.applyDeadline()
 		c.deadlineMu.Unlock()
 		c.writeMu.Lock()
@@ -287,10 +307,7 @@ func (c *messageConn) closeWith(code ws.StatusCode) {
 			frame = ws.MaskFrameInPlace(frame)
 		}
 		err := ws.WriteFrame(c.raw, frame)
-		var halfClosed bool
-		if cw, ok := c.raw.(interface{ CloseWrite() error }); ok && err == nil {
-			halfClosed = cw.CloseWrite() == nil
-		}
+		halfClosed := err == nil && c.halfClose(by)
 		if !halfClosed {
 			_ = c.closeNow()
 		}
@@ -300,7 +317,7 @@ func (c *messageConn) closeWith(code ws.StatusCode) {
 		}
 		return
 	}
-	_ = c.Close()
+	_ = c.shut()
 }
 
 // drainAndClose discards what the peer still sends, until it closes, closeTimeout
@@ -312,12 +329,96 @@ func (c *messageConn) drainAndClose() {
 }
 
 // Close is idempotent and does not wait for the read or write mutex. Reads and
-// writes fail with net.ErrClosed from the call on. While a close frame is being
-// sent or the half-closed socket is drained, the socket itself stays open, so
-// that the consumer closing the connection on the read error cannot reset it
-// before the peer has read the frame; closeWith or drainAndClose closes it
-// within closeTimeout (plus the 1 MiB drain bound). Otherwise it closes at once.
+// writes fail with net.ErrClosed from the call on, also those in progress. A
+// connection that can half-close gets a close frame without a status and a FIN, as
+// the Node server ends it, and its socket stays open to drain what the peer still
+// sends: a close with unread data resets the connection, and a peer that sends at that
+// moment can miss the reset on macOS and keep its end open. leave closes the socket
+// within closeTimeout for the frame and closeTimeout for the drain. Another connection,
+// and one that has failed, closes at once.
 func (c *messageConn) Close() error {
+	if _, ok := c.raw.(halfCloser); !ok {
+		return c.shut()
+	}
+	c.deadlineMu.Lock()
+	if c.draining.Load() || c.closed.Load() || !c.closing.CompareAndSwap(false, true) {
+		c.deadlineMu.Unlock()
+		return c.shut()
+	}
+	c.draining.Store(true)
+	c.closed.Store(true)
+	c.left.Store(true)
+	past := time.Unix(1, 0) // ends the read and the write in progress
+	c.closeBy = past
+	_ = c.applyDeadline()
+	_ = c.raw.SetReadDeadline(past)
+	c.deadlineMu.Unlock()
+	go c.leave()
+	return nil
+}
+
+// halfCloser is a connection that can send a FIN and still read, as TCP and TLS do.
+type halfCloser interface{ CloseWrite() error }
+
+// halfClose sends the FIN, over TLS after a close_notify, until by, and reports whether it was sent.
+func (c *messageConn) halfClose(by time.Time) bool {
+	cw, ok := c.raw.(halfCloser)
+	if !ok {
+		return false
+	}
+	defer c.cutTLS(by)()
+	return cw.CloseWrite() == nil
+}
+
+// cutTLS closes the connection under a TLS one at the time by, unless the func that it returns is
+// called before: CloseWrite and Close of a tls.Conn give the write of their close_notify 5 s, whatever
+// deadline is set. It does nothing for another connection.
+func (c *messageConn) cutTLS(by time.Time) (stop func() bool) {
+	if t, ok := c.raw.(interface{ NetConn() net.Conn }); ok {
+		return time.AfterFunc(time.Until(by), func() { _ = t.NetConn().Close() }).Stop
+	}
+	return func() bool { return false }
+}
+
+// leave ends a connection that Close has marked closed. No read or write waits any more, so it
+// gets the mutexes soon.
+func (c *messageConn) leave() {
+	c.writeMu.Lock()
+	by := time.Now().Add(closeTimeout)
+	if !c.cut {
+		c.deadlineMu.Lock()
+		c.closeBy = by
+		_ = c.applyDeadline()
+		c.deadlineMu.Unlock()
+		frame := ws.NewCloseFrame(nil)
+		if c.state.ClientSide() {
+			frame = ws.MaskFrameInPlace(frame)
+		}
+		_ = ws.WriteFrame(c.raw, frame) // the FIN tells the peer too
+	}
+	halfClosed := c.halfClose(by)
+	c.writeMu.Unlock()
+	if !halfClosed {
+		_ = c.closeNow()
+		return
+	}
+	c.readMu.Lock() // the read in progress has to meet its deadline before the drain moves it
+	defer c.readMu.Unlock()
+	c.drainAndClose()
+}
+
+// setReadDeadline sets the deadline of the reads, unless Close has ended them.
+func (c *messageConn) setReadDeadline(t time.Time) error {
+	c.deadlineMu.Lock()
+	defer c.deadlineMu.Unlock()
+	if c.closed.Load() {
+		return net.ErrClosed
+	}
+	return c.raw.SetReadDeadline(t)
+}
+
+// shut closes the socket at once, unless closeWith or leave is ending the connection.
+func (c *messageConn) shut() error {
 	if c.draining.Load() {
 		c.closed.Store(true)
 		return nil
@@ -325,10 +426,11 @@ func (c *messageConn) Close() error {
 	return c.closeNow()
 }
 
-// closeNow marks the connection closed and closes the socket.
+// closeNow marks the connection closed and closes the socket, over TLS within closeTimeout.
 func (c *messageConn) closeNow() error {
 	c.closeOnce.Do(func() {
 		c.closed.Store(true)
+		defer c.cutTLS(time.Now().Add(closeTimeout))()
 		c.closeErr = c.raw.Close()
 	})
 	return c.closeErr

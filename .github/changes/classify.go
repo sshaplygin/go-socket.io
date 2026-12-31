@@ -26,9 +26,10 @@ const (
 // gateInputs are documentation files read by executable gates. Their changes
 // run those gates on pull requests as well as after merge.
 var gateInputs = map[string]string{
-	"docs/ARCHITECTURE.md": v1,
-	"docs/API.md":          v2,
-	"README.md":            v1,
+	"docs/ARCHITECTURE.md":  v1,
+	"docs/API.md":           v2,
+	"docs/OBSERVABILITY.md": v2,
+	"README.md":             v1,
 }
 
 // copies are example files that make examples compares byte for byte with one master copy,

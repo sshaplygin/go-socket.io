@@ -14,6 +14,8 @@ import (
 	"time"
 
 	socketio "github.com/sshaplygin/go-socket.io/v2"
+	"github.com/sshaplygin/go-socket.io/v2/engineio"
+	"github.com/sshaplygin/go-socket.io/v2/engineio/packet"
 	"github.com/sshaplygin/go-socket.io/v2/parser"
 )
 
@@ -239,7 +241,7 @@ func TestNodeClientConnect(t *testing.T) {
 		{
 			// The first CONNECT is answered when the second one arrives, which closes the
 			// session. After the reconnection each namespace sends one. The close comes after
-			// the upgrade: during it, the client may not notice (README, "Not covered").
+			// the upgrade, so the client always reports the loss of its last transport.
 			name: "two CONNECTs without a middleware",
 			setup: func(s *goServer) {
 				s.onConnect("/", nil)
@@ -262,7 +264,7 @@ func TestNodeClientConnect(t *testing.T) {
 		{
 			// A client that calls connect() again in a connect handler does this after each
 			// reconnection, and is connected only once it stops (docs/V2_PROTOCOL.md). Its
-			// CONNECTs wait for the last transport (README, "Not covered").
+			// CONNECTs wait for the last transport.
 			name: "two CONNECTs in each connect handler",
 			setup: func(s *goServer) {
 				s.namespace("/")
@@ -282,7 +284,7 @@ func TestNodeClientConnect(t *testing.T) {
 		},
 		{
 			// /b connects over the last transport, so the server has upgraded when the queue
-			// overflows (README, "Not covered"). The message alone is larger than the queue: the
+			// overflows. The message alone is larger than the queue: the
 			// speed of the connection does not matter.
 			name:    "outbound overflow",
 			options: socketio.Options{OutboundQueueBytes: 64 << 10},
@@ -294,11 +296,7 @@ func TestNodeClientConnect(t *testing.T) {
 				})
 				s.onConnect("/b", nil)
 				s.steps["overflow"] = func(ctx context.Context) error {
-					err := root.Load().SendPacket(ctx, event(strings.Repeat("x", 64<<10)))
-					if !errors.Is(err, socketio.ErrWriteBufferFull) {
-						return fmt.Errorf("SendPacket = %v, want ErrWriteBufferFull", err)
-					}
-					return nil
+					return overflow(ctx, root.Load())
 				}
 			},
 			script: `
@@ -312,7 +310,81 @@ func TestNodeClientConnect(t *testing.T) {
 			client: map[string]string{"/": "connect; disconnect LOST; connect", "/b": "connect; disconnect LOST; connect"},
 			server: map[string][]string{"/": {"connect; disconnect write buffer full", gone}, "/b": {"connect; disconnect write buffer full", gone}},
 		},
+		{
+			// The server closes the session 10 ms after its answer to the probe: until then it
+			// answers the poll that waits. The client reads the last answer 50 ms late, as over a
+			// slow connection, and sends UPGRADE then: it can read a close of the websocket before.
+			// A client that does not notice the close stays connected for longer than the limit of
+			// the case. The times cannot fail a correct server.
+			name: "close during the upgrade",
+			options: socketio.Options{OutboundQueueBytes: 64 << 10, Engine: engineio.Options{Hooks: &engineio.Hooks{
+				SessionOpen: func(ctx context.Context, _ engineio.SessionInfo) context.Context {
+					return context.WithValue(ctx, probedKey{}, make(chan struct{}, 1))
+				},
+				PacketWrite: func(ctx context.Context, _ engineio.SessionInfo, p engineio.PacketInfo) {
+					if p.Type == packet.PONG { // once: a session has one probe here
+						ctx.Value(probedKey{}).(chan struct{}) <- struct{}{}
+					}
+				},
+			}}},
+			setup: func(s *goServer) {
+				sockets := make(chan *socketio.Socket, 4)
+				s.onConnect("/", func(_ context.Context, socket *socketio.Socket) error {
+					sockets <- socket
+					return nil
+				})
+				closes := func(during bool) step {
+					return func(ctx context.Context) error {
+						select {
+						case socket := <-sockets:
+							if during {
+								select {
+								case <-socket.Context().Value(probedKey{}).(chan struct{}):
+									time.Sleep(10 * time.Millisecond)
+								case <-ctx.Done():
+									return ctx.Err()
+								}
+							}
+							return overflow(ctx, socket)
+						case <-ctx.Done():
+							return ctx.Err()
+						}
+					}
+				}
+				s.steps["close"], s.steps["close during the upgrade"] = closes(false), closes(true)
+			},
+			script: `
+				const step = manager.opts.transports.length > 1 ? "close during the upgrade" : "close";
+				manager.on("open", () => {
+					const { transport } = manager.engine;
+					const read = transport.onData;
+					transport.onData = function (data) {
+						if (this.readyState === "pausing" || data === "6") setTimeout(() => read.call(this, data), 50);
+						else read.call(this, data);
+					};
+				});
+				const root = socket("/");
+				for (let i = 0; i < 3; i++) {
+					await Promise.all([next(root, "disconnect"), call(step)]);
+				}
+				await connected(root);`,
+			client: map[string]string{"/": "(" + strings.ReplaceAll(lost, "LOST", "transport (close|error)") + "; ){3}connect"},
+			server: map[string][]string{"/": append(slices.Repeat([]string{"connect; disconnect write buffer full"}, 3), gone)},
+		},
 	})
+}
+
+// probedKey is the key of the channel, in the context of a session, that gets a value when the
+// server has answered the probe of an upgrade.
+type probedKey struct{}
+
+// overflow closes the session of socket: the message alone is larger than its queue of 64 KiB.
+func overflow(ctx context.Context, socket *socketio.Socket) error {
+	err := socket.SendPacket(ctx, event(strings.Repeat("x", 64<<10)))
+	if !errors.Is(err, socketio.ErrWriteBufferFull) {
+		return fmt.Errorf("SendPacket = %v, want ErrWriteBufferFull", err)
+	}
+	return nil
 }
 
 func event(args ...string) parser.Packet {

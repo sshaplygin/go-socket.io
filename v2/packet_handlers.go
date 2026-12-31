@@ -27,20 +27,25 @@ type ClientRegistration interface {
 
 // RawHandler handles any event of a namespace on the server side without a typed
 // schema. It is the explicit raw escape hatch and is not selected by event name.
+// Namespace.OnRaw has its contract.
 type RawHandler func(context.Context, *Socket, RawEvent) error
 
 // ClientRawHandler is the client-side counterpart of RawHandler.
 type ClientRawHandler func(context.Context, Endpoint, RawEvent) error
 
 // RawAck responds to a raw event using the application's positional acknowledgement
-// convention.
+// convention. The first call that queues an answer wins, and a later one returns an error. An
+// answer that cannot be encoded, or that is over a limit, returns an error and leaves the
+// event unanswered. Respond can be called after the handler has returned, from any goroutine;
+// once the socket has ended, it returns an error that matches ErrSocketClosed. It copies the
+// arguments.
 type RawAck interface {
 	Respond(context.Context, parser.Arguments) error
 }
 
 // RawEvent exposes the event name, the positional JSON arguments with their
 // attachments and an optional responder. Ack is nil when the peer did not request an
-// acknowledgement.
+// acknowledgement. The arguments belong to the handler.
 type RawEvent struct {
 	Name string
 	Args parser.Arguments

@@ -96,8 +96,8 @@ func WithAuth(value json.RawMessage) Option {
 	return func(o *options) { o.auth = value }
 }
 
-// WithTimeout bounds Client.Connect: the dial and the wait for the CONNECT ack together. When it
-// expires, Connect returns ErrConnectTimeout. Zero means 20 s, the default, and a negative value
+// WithTimeout bounds each call of Client.Connect: the dial and the wait for the CONNECT ack
+// together. When it expires, the call returns ErrConnectTimeout. Zero means 20 s, the default, and a negative value
 // no bound. At a reconnection it bounds each dial, up to the opening of the session. It bounds
 // Socket.Connect too, each call on its own.
 //

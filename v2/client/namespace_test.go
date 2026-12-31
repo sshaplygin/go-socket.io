@@ -151,6 +151,7 @@ func TestSockets(t *testing.T) {
 	t.Run("budgets", socketBudgets)
 	t.Run("callbacks", socketCallbacks)
 	t.Run("churn", socketChurn)
+	t.Run("loss in Connect", lossInConnect)
 	overTransports(t, func(t *testing.T, tr transport.Transport) {
 		for name, test := range map[string]func(*testing.T, transport.Transport){
 			"server": socketServer, "server that blocks": blockedServer, "restart": socketRestart,
@@ -651,6 +652,39 @@ func socketReconnection(t *testing.T, tr transport.Transport) {
 	f.idle()
 	resume <- struct{}{}
 	require.Empty(t, f.peers)
+}
+
+// A first Connect whose session is lost after another namespace was acknowledged waits for the
+// reconnection: WithTimeout does not bound it any more, and the end of its ctx leaves its socket wanted.
+func lossInConnect(t *testing.T) {
+	f := start(t, nil, engineio.Options{}, at(time.Millisecond))
+	resume := make(chan struct{})
+	f.cl.OnReconnectAttempt(func(int) { <-resume })
+	p := f.connect("a")
+	b, c := f.cl.Socket("/b"), f.cl.Socket("/c")
+	ctx, cancel := context.WithCancel(bg)
+	left := connects(ctx, b)
+	require.Equal(t, "0/b,", p.next())
+	waiting := connects(bg, c)
+	require.Equal(t, "0/c,", p.next())
+	f.drop(p)
+	f.cl.mu.Lock()
+	a := c.attempt
+	f.cl.mu.Unlock()
+	require.False(t, c.expire(a), "as at the end of WithTimeout")
+	cancel()
+	require.ErrorIs(t, receive(t, left), context.Canceled)
+	require.NoError(t, b.SendPacket(bg, event(`["held"]`)), "still wanted")
+	resume <- struct{}{}
+	p = f.reconnected("a2")
+	for range 2 {
+		s := map[string]*Socket{"0/b,": b, "0/c,": c}[p.next()]
+		require.NotNil(t, s)
+		p.ack(s, "2")
+	}
+	require.NoError(t, receive(t, waiting))
+	require.Equal(t, `2/b,["held"]`, p.next())
+	p.works(f.cl.Socket("/"), b, c)
 }
 
 // What ends every socket.

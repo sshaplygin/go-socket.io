@@ -246,14 +246,14 @@ func TestReconnectConnect(t *testing.T) {
 		f.cl.OnReconnectAttempt(func(int) { <-joined })
 		f.drop(f.connect("a"))
 		result := make(chan error, 1)
+		f.timeout(time.Millisecond) // which does not bound the wait
 		go func() { result <- f.cl.Connect(bg) }()
 		f.waiting(1)
+		f.timeout(defaultTimeout) // which bounds the dial
+		time.Sleep(20 * time.Millisecond)
 		close(joined)
 		p := f.redialed()
 		require.Empty(t, result, "not before the ack")
-		f.cl.mu.Lock()
-		require.Nil(t, f.cl.base.attempt.limit, "WithTimeout does not bound the wait")
-		f.cl.mu.Unlock()
 
 		// A call whose ctx ends leaves the reconnection alone, also after the CONNECT.
 		p.send(`0{"sid":"b"}`)

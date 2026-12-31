@@ -19,9 +19,8 @@ type link struct {
 
 // attempt is what the calls of Connect for one socket wait for.
 type attempt struct {
-	first bool        // of a Connect that no reconnection connects: the last call that leaves ends the socket
-	calls int         // that wait
-	limit *time.Timer // of WithTimeout, nil without
+	first bool // of a Connect that no reconnection connects: the last call that leaves ends the socket
+	calls int  // that wait
 	done  chan struct{}
 	err   error // the result, set before done is closed
 }
@@ -29,8 +28,8 @@ type attempt struct {
 // Connect connects the socket as Client.Connect does its namespace, on the session of the other
 // sockets: it dials when there is none and no dial or reconnection runs.
 //
-// When ctx or WithTimeout ends a Connect that no other call for the socket shares, the socket has
-// ended. The dial and the session go on for the other sockets. The server can still accept the
+// WithTimeout bounds each call from its own start. When ctx or WithTimeout ends a Connect that no other
+// call for the socket shares, the socket has ended. The dial and the session go on for the other sockets. The server can still accept the
 // CONNECT then: the client answers with a DISCONNECT, and a Connect meanwhile waits for that and
 // sends its CONNECT after it.
 //
@@ -43,48 +42,58 @@ type attempt struct {
 // dial, which ends every socket that waits for it.
 func (s *Socket) Connect(ctx context.Context) error {
 	left := ctx.Done() // before the call counts: a context can be code of the application
-	a, err := s.join(ctx.Err())
+	a, timeout, err := s.join(ctx.Err())
 	if a == nil {
 		return err
 	}
-	select {
-	case <-a.done:
-		return a.err
-	case <-left:
+	var expired <-chan time.Time
+	if timeout > 0 {
+		limit := time.NewTimer(timeout)
+		defer limit.Stop()
+		expired = limit.C
 	}
-	if s.leave(a) {
-		return a.err
+	for {
+		select {
+		case <-a.done:
+			return a.err
+		case <-left:
+			if s.leave(a) {
+				return a.err
+			}
+			return ctx.Err()
+		case <-expired: // once
+			if s.expire(a) {
+				return ErrConnectTimeout
+			}
+		}
 	}
-	return ctx.Err()
 }
 
-// join returns the attempt that connects s, or nil and the result of Connect. It uses the open
-// session, waits for the dial or the reconnection that runs, or starts a dial. gone is the error of
-// the context of the caller.
-func (s *Socket) join(gone error) (*attempt, error) {
+// join returns the attempt that connects s and WithTimeout, or no attempt and the result of Connect.
+// It uses the open session, waits for the dial or the reconnection that runs, or starts a dial. gone
+// is the error of the context of the caller.
+func (s *Socket) join(gone error) (*attempt, time.Duration, error) {
 	s.c.mu.Lock()
 	defer s.c.mu.Unlock()
+	timeout := s.c.options.timeout
 	switch {
 	case s.state == connected:
-		return nil, nil
+		return nil, 0, nil
 	case gone != nil:
-		return nil, gone
+		return nil, 0, gone
 	case !s.wanted() && s.invalid != nil:
-		return nil, s.invalid
+		return nil, 0, s.invalid
 	}
 	if s.attempt == nil {
 		s.attempt = &attempt{done: make(chan struct{})}
 	}
 	s.attempt.calls++
 	if s.wanted() {
-		return s.attempt, nil
+		return s.attempt, timeout, nil
 	}
 	s.state = expected
-	a := s.attempt
-	if s.c.link == nil || !s.c.link.again {
-		a.first = true
-		s.bound(a)
-	}
+	a := s.attempt // which greet can end
+	a.first = s.c.link == nil || !s.c.link.again
 	switch {
 	case s.c.link != nil: // which greets
 	case s.c.ses != nil:
@@ -92,22 +101,22 @@ func (s *Socket) join(gone error) (*attempt, error) {
 	default:
 		s.c.start()
 	}
-	return a, nil
+	return a, timeout, nil
 }
 
-// bound ends s after WithTimeout, unless a has its result then or waits for a reconnection. mu is
-// held.
-func (s *Socket) bound(a *attempt) {
-	if s.c.options.timeout <= 0 {
-		return
+// expire takes a call whose WithTimeout has passed out of a, and ends the socket with the last one.
+// It reports false when the call stays: a has its result, or waits for a reconnection, which has no
+// bound.
+func (s *Socket) expire(a *attempt) bool {
+	s.c.mu.Lock()
+	defer s.c.mu.Unlock()
+	if s.attempt != a || !a.first {
+		return false
 	}
-	a.limit = time.AfterFunc(s.c.options.timeout, func() {
-		s.c.mu.Lock()
-		defer s.c.mu.Unlock()
-		if s.attempt == a && a.first {
-			s.quit(ErrConnectTimeout, "", false)
-		}
-	})
+	if a.calls--; a.calls == 0 {
+		s.quit(ErrConnectTimeout, "", false)
+	}
+	return true
 }
 
 // leave takes a call out of a and reports whether a has a result. The last call that leaves ends
@@ -136,9 +145,6 @@ func (s *Socket) settle(err error) {
 		return
 	}
 	s.attempt = nil
-	if a.limit != nil {
-		a.limit.Stop()
-	}
 	a.err = err
 	close(a.done)
 }

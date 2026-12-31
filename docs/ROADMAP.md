@@ -1422,8 +1422,8 @@ nsp.OnRaw(func(ctx context.Context, s *socketio.Socket, e socketio.RawEvent) err
     arrived, where v1 returned once the CONNECT was queued; `OnConnect` runs after that,
     concurrently with the caller. `ctx` and `WithTimeout` bound the dial and the wait for
     the ack, whichever ends first, the second with v1's `ErrConnectTimeout`; cancelling `ctx`
-    after `Connect` returned has no effect. An attempt that several calls share goes on while
-    one of them waits; when the last one leaves, it ends as a failed first dial does. A session
+    after `Connect` returned has no effect. `WithTimeout` counts from the start of each call. An
+    attempt that several calls share goes on while one of them waits; when the last one leaves, it ends as a failed first dial does. A session
     that is lost before the first CONNECT ack, or a DISCONNECT that comes in its place, is a
     failed attempt too: the error matches `ErrSocketClosed`.
     A CONNECT_ERROR is returned as a `*socketio.ConnectError` with the server's `message` and

@@ -206,9 +206,6 @@ func (s *Socket) end(err error, reason string, own bool) {
 func (s *Socket) interrupt(reason string) {
 	if a := s.attempt; a != nil {
 		a.first = false
-		if a.limit != nil {
-			a.limit.Stop()
-		}
 	}
 	if s.state == pending || s.state == connected {
 		s.sever(reason, false)

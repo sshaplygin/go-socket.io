@@ -103,10 +103,19 @@ func serve(ctx context.Context, logs io.Writer, l net.Listener, c config) error 
 	case <-ctx.Done():
 	case err = <-failed:
 	}
+	// Socket.IO first: http.Server does not close its websocket connections.
+	drain, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	drainErr := srv.Shutdown(drain)
+	if errors.Is(drainErr, context.DeadlineExceeded) {
+		// The usual cause is a client over polling that is gone and fetches no message any more. The
+		// server is closed all the same.
+		log.Warn("shutdown: messages were discarded", "err", drainErr)
+		drainErr = nil
+	}
 	end, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
-	// Socket.IO first: http.Server does not close its websocket connections.
-	return errors.Join(err, srv.Shutdown(end), instrumentation.Close(), h.Shutdown(end))
+	return errors.Join(err, drainErr, instrumentation.Close(), h.Shutdown(end))
 }
 
 func newServer(ctx context.Context, log *slog.Logger, c config) (*socketio.Server, *admin.Admin, error) {

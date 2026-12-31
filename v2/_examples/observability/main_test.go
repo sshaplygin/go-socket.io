@@ -124,6 +124,81 @@ func waitSessions(t *testing.T, url string, want int) {
 	}
 }
 
+// gone opens a session over polling, sends connect, the CONNECT packet of its namespace, reads the answer
+// and never polls again: what the server sends to it from then on stays in its queue.
+func gone(t *testing.T, url, connect string) {
+	t.Helper()
+	url += "/socket.io/?EIO=4&transport=polling"
+	poll := func() string {
+		resp, err := http.Get(url)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer func() { _ = resp.Body.Close() }()
+		body, err := io.ReadAll(resp.Body)
+		if err != nil || resp.StatusCode != http.StatusOK {
+			t.Fatalf("poll: %s %q %v", resp.Status, body, err)
+		}
+		return string(body)
+	}
+	var open struct {
+		SID string `json:"sid"`
+	}
+	if err := json.Unmarshal([]byte(strings.TrimPrefix(poll(), "0")), &open); err != nil || open.SID == "" {
+		t.Fatalf("no session: %v", err)
+	}
+	url += "&sid=" + open.SID
+	resp, err := http.Post(url, "text/plain", strings.NewReader("4"+connect))
+	if err != nil {
+		t.Fatal(err)
+	}
+	_ = resp.Body.Close()
+	if got := poll(); !strings.HasPrefix(got, "4"+connect[:1]) || !strings.Contains(got, `{"sid":`) {
+		t.Fatalf("answer to the CONNECT: %s", got)
+	}
+}
+
+// TestShutdownDeadline: a client over polling that is gone with a message in its queue holds Shutdown until
+// its deadline. serve logs that and returns nil, so main ends with status 0.
+func TestShutdownDeadline(t *testing.T) {
+	collector := httptest.NewServer(http.HandlerFunc(func(_ http.ResponseWriter, r *http.Request) {
+		_, _ = io.Copy(io.Discard, r.Body)
+	}))
+	defer collector.Close()
+	t.Setenv("OTEL_EXPORTER_OTLP_ENDPOINT", collector.URL)
+	l, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	url := "http://" + l.Addr().String()
+	ctx, stop := context.WithCancel(context.Background())
+	defer stop()
+	var logs buffer
+	served := make(chan error, 1)
+	go func() { served <- serve(ctx, &logs, []net.Listener{l}) }()
+
+	gone(t, url, `0/chat,{"name":"gone"}`)
+	// The acknowledgement comes after the message is queued for the other client.
+	if got := openTab(t, url).ask(`2/chat,1["message",{"text":"last"}]`); got != `3/chat,1[null,{"recipients":1}]` {
+		t.Fatalf("answer to the message: %s", got)
+	}
+
+	stop()
+	select {
+	case err := <-served:
+		if err != nil {
+			t.Errorf("serve: %v", err)
+		}
+	case <-time.After(deadline):
+		t.Fatal("the server does not end")
+	}
+	logs.mu.Lock()
+	defer logs.mu.Unlock()
+	if !strings.Contains(logs.buf.String(), "shutdown: messages were discarded") {
+		t.Errorf("Shutdown did not end with its deadline:\n%s", logs.buf.String())
+	}
+}
+
 // TestServe runs two servers in one process with a collector that keeps what it gets: a message
 // has a span, its records have the IDs of that span, the metrics count it, and each server writes
 // only its own records.

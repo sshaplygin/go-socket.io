@@ -524,9 +524,10 @@ Differences from the Node server:
 - There is no `disconnecting` event. `OnDisconnect`, the `disconnect` event of Node, runs when the
   socket has left its rooms, and `Socket.LastRooms` returns the ones it was in, so
   `nsp.To(s.LastRooms()...)` tells their members who left, as `socket.to(room)` does in a
-  `disconnecting` handler of Node. There the socket is still in its rooms and is found in them
-  while the handler runs, and `socket.rooms` is empty in the `disconnect` handler. Here nothing of
-  the application runs before the socket is out of them.
+  `disconnecting` handler of Node. Check the length before: it is 0 for a socket that had left every
+  room, and `To` without rooms selects the whole namespace. In Node the socket is still in its rooms
+  and is found in them while that handler runs, and `socket.rooms` is empty in the `disconnect`
+  handler. Here nothing of the application runs before the socket is out of them.
 - The outbound queue is limited: `Options.OutboundQueueGroups` (1024 messages) and
   `OutboundQueueBytes` (8 MiB, attachments included), counted until a message is written. A
   message over a limit closes the session, whose client sees `transport close`, or

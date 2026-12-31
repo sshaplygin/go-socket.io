@@ -60,6 +60,10 @@ type DynamicNamespace struct {
 	// client: one client can fill Max with such names, and new names of the rule are then refused for
 	// everyone. Let Match accept only the names that exist in the application, or use the credentials,
 	// when that matters. The default is 1000; a negative value is an error.
+	//
+	// A child that was removed takes no place, also while the Close of its adapter runs. So Max does not
+	// bound the adapters: while Close takes long, up to Max more children can reach it in each Idle, by
+	// one client that connects and leaves. How long Close takes is what bounds them.
 	Max int
 
 	// Idle is the time after which a child that is not in use is removed. The default is one minute; with

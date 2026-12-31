@@ -363,7 +363,7 @@ Every declaration in the inventory above is frozen as written, with these points
   helper is `RedactHandshake` in the root package (skeleton declared, body in 2.2): the
   root calls it for local snapshots and each adapter package for snapshots decoded from a
   peer; `adapter/codec` does not call it. `Data` is nil or valid JSON, with no binary values.
-- `BroadcastFlags`: `Local` only. 2.3F has added `Volatile`.
+- `BroadcastFlags`: `Local` and `Volatile`; other flags are additive.
 - `Options` and its budget fields: the names and `Normalize`; zero selects the bounded
   default and a negative value is rejected.
 - `SocketID = Room`, an alias, so `nsp.To("room").Except(s.ID())` compiles.

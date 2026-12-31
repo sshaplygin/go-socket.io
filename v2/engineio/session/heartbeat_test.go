@@ -5,6 +5,7 @@ import (
 	"errors"
 	"io"
 	"log/slog"
+	"slices"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -328,14 +329,30 @@ func TestSessionCloseStopsHeartbeat(t *testing.T) {
 		require.Equal(t, "forced close", closeRecord(t, rec)["reason"])
 	})
 
+	// The ping timeout starts before the PING is written, so a short one can close the session
+	// before the PING is there. This one is an hour, and the test fires its timer once it has the
+	// PING. It holds the lock of the session until the callback of the timer waits for it: the
+	// callback then finds that the PONG is missing and closes the session at the same time as
+	// the calls of Close.
 	t.Run("concurrent with the ping timeout", func(t *testing.T) {
-		const timeout = time.Millisecond
 		rec := logtest.NewRecorder()
 		conn := newPeerConn()
-		s := openSession(t, conn, time.Millisecond, timeout, rec)
-		// The PING is written after its timeout is armed: the closes below start
-		// within one timeout of it firing.
+		s := openSession(t, conn, time.Millisecond, time.Hour, rec)
 		require.Equal(t, packet.PING, conn.receive(t).pt)
+		// callback reports whether the callback of the ping timeout runs, in function.
+		callback := func(function string) bool {
+			_, stacks := libraryGoroutines()
+			return slices.ContainsFunc(strings.Split(stacks, "\n\n"), func(stack string) bool {
+				return strings.Contains(stack, "session.(*Session).ping.func") && strings.Contains(stack, function)
+			})
+		}
+		s.upgradeLocker.Lock()
+		unlock := sync.OnceFunc(s.upgradeLocker.Unlock)
+		t.Cleanup(unlock) // before the Close of openSession, which needs the lock
+		s.pongTimer.Reset(0)
+		require.Eventually(t, func() bool { return callback("sync.(*RWMutex).RLock(") }, 5*time.Second, time.Millisecond,
+			"the ping timeout has not fired")
+		unlock()
 		var wg sync.WaitGroup
 		for i := 0; i < 4; i++ {
 			wg.Add(1)
@@ -343,9 +360,9 @@ func TestSessionCloseStopsHeartbeat(t *testing.T) {
 		}
 		wg.Wait()
 		conn.waitClosed(t)
-		// A negative check: a timer that outlived Close would fire within one timeout
-		// and add a second record; twenty timeouts leave room for scheduling.
-		time.Sleep(20 * timeout)
+		// Once the callback has returned too, nothing is left that could add a second record.
+		require.Eventually(t, func() bool { return !callback("") }, 5*time.Second, time.Millisecond,
+			"the ping timeout still runs")
 		reason := closeRecord(t, rec)["reason"]
 		require.Contains(t, []string{"ping timeout", "forced close"}, reason)
 	})

@@ -1,0 +1,73 @@
+// Package cors has the cases of the CORS default of v1.
+package cors
+
+import (
+	"net/http"
+
+	socketio "github.com/sshaplygin/go-socket.io/v2"                     // want `#imports`
+	"github.com/sshaplygin/go-socket.io/v2/engineio"                     // want `#imports`
+	"github.com/sshaplygin/go-socket.io/v2/engineio/transport"           // want `#imports`
+	"github.com/sshaplygin/go-socket.io/v2/engineio/transport/polling"   // want `#imports`
+	"github.com/sshaplygin/go-socket.io/v2/engineio/transport/websocket" // want `#imports`
+)
+
+func sameOrigin(r *http.Request) bool { return r.Header.Get("Origin") == "https://example.com" }
+
+func byDefault() (*socketio.Server, error) {
+	server, err := socketio.NewServer(socketio.Options{}) // want `NewServer takes` `a browser of another origin loses access.*B, .*#cors`
+	if err != nil {
+		return nil, err
+	}
+	return server, nil
+}
+
+func checked() (*socketio.Server, error) {
+	server, err := socketio.NewServer(socketio.Options{Engine: engineio.Options{Transports: []transport.Transport{ // want `#options` `#options` `#options`
+		&polling.Transport{CheckOrigin: sameOrigin},
+		&websocket.Transport{CheckOrigin: sameOrigin},
+	}}})
+	if err != nil {
+		return nil, err
+	}
+	return server, nil
+}
+
+func off() (*socketio.Server, error) {
+	server, err := socketio.NewServer(socketio.Options{ // want `#options`
+		Engine: engineio.Options{ // want `#options`
+			PingInterval: maximum, // want `#options`
+		},
+	})
+	if err != nil {
+		return nil, err
+	}
+	return server, nil
+}
+
+func offAndChecked() (*socketio.Server, error) {
+	ws := &websocket.Transport{CheckOrigin: sameOrigin}
+	server, err := socketio.NewServer(socketio.Options{Engine: engineio.Options{ // want `#options` `#options`
+		Transports: []transport.Transport{polling.Default, ws}, // want `#options`
+	}})
+	if err != nil {
+		return nil, err
+	}
+	return server, nil
+}
+
+func on() (*socketio.Server, error) {
+	server, err := socketio.NewServer(socketio.Options{}) // want `#options` `#options` `WithCORS goes away` `#cors`
+	if err != nil {
+		return nil, err
+	}
+	return server, nil
+}
+
+func halfChecked() (*socketio.Server, error) {
+	list := []transport.Transport{&polling.Transport{CheckOrigin: sameOrigin}, websocket.Default}
+	server, err := socketio.NewServer(socketio.Options{Engine: engineio.Options{Transports: list}}) // want `#options` `#options` `#options` `#cors`
+	if err != nil {
+		return nil, err
+	}
+	return server, nil
+}

@@ -1,0 +1,72 @@
+// Package options has the forms of an option list.
+package options
+
+import (
+	"log/slog"
+	"net/http"
+	"time"
+
+	socketio "github.com/sshaplygin/go-socket.io/v2"                     // want `#imports`
+	"github.com/sshaplygin/go-socket.io/v2/engineio"                     // want `#imports`
+	"github.com/sshaplygin/go-socket.io/v2/engineio/transport"           // want `#imports`
+	"github.com/sshaplygin/go-socket.io/v2/engineio/transport/polling"   // want `#imports`
+	"github.com/sshaplygin/go-socket.io/v2/engineio/transport/websocket" // want `#imports`
+)
+
+type config struct {
+	logger  *slog.Logger
+	queue   int
+	origins func(*http.Request) bool
+	body    int64
+	drain   time.Duration
+}
+
+const (
+	typedBody int64 = 512 << 10
+	body            = 512 << 10
+)
+
+func lab(cfg config) (*socketio.Server, error) {
+	server, err := socketio.NewServer(socketio.Options{ // want `NewServer takes a socketio.Options and returns an error`
+		Logger: cfg.logger, // want `#options`
+		// Slow clients must not hold a packet for each of their events.
+		OutboundQueueGroups: cfg.queue, // want `WithWriteBufferSize becomes the field OutboundQueueGroups`
+		Engine: engineio.Options{ // want `#options`
+			PingInterval: 10 * time.Second, // want `#options`
+			PingTimeout:  5 * time.Second,  // want `#options`
+			MaxPayload:   int(cfg.body),    // want `WithMaxHTTPBufferSize becomes the field MaxPayload; for events above 1 MiB raise .*B, `
+			Transports: []transport.Transport{ // want `#options`
+				&polling.Transport{CheckOrigin: cfg.origins},
+				&websocket.Transport{CheckOrigin: cfg.origins, WriteBufferSize: 4096}, // The upgrade.
+			},
+		},
+	})
+	if err != nil {
+		return nil, err
+	}
+	return server, nil
+}
+
+func values(list []transport.Transport) error {
+	first, err := socketio.NewServer(socketio.Options{}) // want `#options` `the value selects the default` `#options` `the value selects the default` `#cors`
+	if err != nil {
+		return err
+	}
+	second, err := socketio.NewServer(socketio.Options{Engine: engineio.Options{MaxPayload: int(typedBody), Transports: list}}) // want `#options` `#options` `#options` `#options` `#cors`
+	if err != nil {
+		return err
+	}
+	third, err := socketio.NewServer(socketio.Options{Engine: engineio.Options{MaxPayload: body}, Logger: slog.Default()}) // want `NewServer takes` `WithEngineOptions becomes` `field MaxPayload \[A, ` `a later option replaces this one` `WithLogger becomes` `#cors`
+	if err != nil {
+		return err
+	}
+	fourth, err := socketio.NewServer(socketio.Options{Engine: engineio.Options{MaxPayload: 8 << 20}}) // want `#options` `#options` `raise MaxEventBytes.*B, ` `#cors`
+	if err != nil {
+		return err
+	}
+	http.Handle("/first/", first)
+	http.Handle("/second/", second)
+	http.Handle("/third/", third)
+	http.Handle("/fourth/", fourth)
+	return nil
+}

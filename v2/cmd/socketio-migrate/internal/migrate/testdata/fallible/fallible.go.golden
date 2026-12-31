@@ -1,0 +1,189 @@
+// Package fallible has the statements around a call that returns an error in v2.
+package fallible
+
+import (
+	"errors"
+	"net/http"
+	"os"
+
+	socketio "github.com/sshaplygin/go-socket.io/v2" // want `#imports`
+)
+
+type app struct {
+	name   string
+	server *socketio.Server
+}
+
+type limits struct{ connections int }
+
+var packageServer = newQuietServer()
+
+var direct = func() *socketio.Server {
+	server, err := socketio.NewServer(socketio.Options{TODO_socketio_migrate_option: quiet()})
+	if err != nil {
+		panic(err)
+	}
+	return server
+}() // want `NewServer takes .*; v1 could not fail here: return the error instead of the panic .B, .*#options` `C, .*#options` `#cors`
+
+func quiet() socketio.Option { return nil } // want `C, .*#mapping`
+
+func newQuietServer() *socketio.Server {
+	server, err := socketio.NewServer(socketio.Options{})
+	if err != nil {
+		panic(err)
+	}
+	return server // want `return the error instead of the panic .B, ` `#options` `#options`
+}
+
+func define() {
+	server, err := socketio.NewServer(socketio.Options{}) // want `return the error instead of the panic .B, ` `#cors`
+	if err != nil {
+		panic(err)
+	}
+	http.Handle("/socket.io/", server)
+}
+
+func results(name string) (*app, limits, int, string, func(), error) {
+	server, err := socketio.NewServer(socketio.Options{}) // want `returns an error .A, ` `#cors`
+	if err != nil {
+		return nil, limits{}, 0, "", nil, err
+	}
+	return &app{name, server}, limits{}, 0, "", nil, nil
+}
+
+func literal(name string) (*app, error) {
+	server, err := socketio.NewServer(socketio.Options{})
+	if err != nil {
+		return nil, err
+	}
+	return &app{
+		name:   name,
+		server: server, // want `returns an error .A, ` `#cors`
+	}, nil
+}
+
+func variable() error {
+	var server, err = socketio.NewServer(socketio.Options{}) // want `returns an error .A, ` `#cors`
+	if err != nil {
+		return err
+	}
+	var typed *socketio.Server = func() *socketio.Server {
+		server, err := socketio.NewServer(socketio.Options{})
+		if err != nil {
+			panic(err)
+		}
+		return server
+	}() // want `B, .*#options` `#cors`
+	http.Handle("/a/", server)
+	http.Handle("/b/", typed)
+	return nil
+}
+
+func assign(a *app) error {
+	var err error
+	a.server, err = socketio.NewServer(socketio.Options{}) // want `returns an error .A, ` `#cors`
+	if err != nil {
+		return err
+	}
+	_, err = socketio.NewServer(socketio.Options{}) // want `returns an error .A, ` `#cors`
+	if err != nil {
+		return err
+	}
+	if _, err := socketio.NewServer(socketio.Options{}); err != nil {
+		return err
+	} // want `returns an error .A, ` `#cors`
+	return nil
+}
+
+func condition(on bool) error {
+	if server := func() *socketio.Server {
+		server, err := socketio.NewServer(socketio.Options{})
+		if err != nil {
+			panic(err)
+		}
+		return server
+	}(); on { // want `B, .*#options` `#cors`
+		http.Handle("/a/", server)
+	}
+	return nil
+}
+
+// names has variables with the name err.
+func names() (err error) {
+	defer func() { err = errors.Join(err, os.Remove("lock")) }()
+	server, err2 := socketio.NewServer(socketio.Options{}) // want `#options` `#cors`
+	if err2 != nil {
+		return err2
+	}
+	http.Handle("/a/", server)
+	return err
+}
+
+func reuse() error {
+	file, err := os.Open("a")
+	if err != nil {
+		return err
+	}
+	server, err := socketio.NewServer(socketio.Options{}) // want `#options` `#cors`
+	if err != nil {
+		return err
+	}
+	http.Handle("/a/", server)
+	_, err = file.Stat()
+	return err
+}
+
+func read() error {
+	_, err := os.Open("a")
+	server, err2 := socketio.NewServer(socketio.Options{}) // want `#options` `#cors`
+	if err2 != nil {
+		return err2
+	}
+	http.Handle("/a/", server)
+	return err
+}
+
+func later() error {
+	server, err := socketio.NewServer(socketio.Options{}) // want `#options` `#cors`
+	if err != nil {
+		return err
+	}
+	http.Handle("/a/", server)
+	file, err := os.Open("a")
+	if err != nil {
+		return err
+	}
+	return file.Close()
+}
+
+func single() error {
+	server, err2 := socketio.NewServer(socketio.Options{}) // want `#options` `#cors`
+	if err2 != nil {
+		return err2
+	}
+	http.Handle("/a/", server)
+	err := os.Remove("a")
+	return err
+}
+
+func function() error {
+	start := func() {
+		server, err := socketio.NewServer(socketio.Options{}) // want `B, .*#options` `#cors`
+		if err != nil {
+			panic(err)
+		}
+		http.Handle("/a/", server)
+	}
+	start()
+	return nil
+}
+
+func zero[T any]() (value T, list [2]int, ok bool, err error) {
+	server, err2 := socketio.NewServer(socketio.Options{}) // want `returns an error .A, ` `#cors`
+	if err2 != nil {
+		return *new(T), [2]int{}, false, err2
+	}
+	http.Handle("/a/", server)
+	return value, list, true, nil
+}

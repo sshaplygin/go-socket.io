@@ -1,0 +1,21 @@
+package variant
+
+import (
+	"testing"
+
+	socketio "github.com/sshaplygin/go-socket.io/v2" // want `#imports`
+)
+
+// nsp has the name of the variable that the tool adds to enter.
+var nsp = "/"
+
+func TestEnter(t *testing.T) {
+	t.Log(nsp)
+	server, err := socketio.NewServer(socketio.Options{}) // want `#options` `#cors`
+	if err != nil {
+		panic(err)
+	}
+	if server == nil {
+		t.Fatal("no server")
+	}
+}

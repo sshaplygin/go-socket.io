@@ -1,0 +1,13 @@
+package rooms
+
+import socketio "github.com/sshaplygin/go-socket.io/v2" // want `#imports`
+
+func pair() (string, string) { return "a", "b" }
+
+func enterAll(s *socketio.Socket, nsp *socketio.Namespace, list []string) { // want `#conn` `#namespaces`
+	_ = s.Join(TODO_socketio_migrate_rooms(list)...)   // want `convert the \[\]string to \[\]socketio.Room in place of TODO_socketio_migrate_rooms .B, .*#rooms`
+	_ = s.Join(TODO_socketio_migrate_rooms(pair())...) // want `B, .*#rooms`
+	_ = nsp.To(TODO_socketio_migrate_rooms(list)...)   // want `B, .*#rooms`
+	enter := s.TODO_socketio_migrate_join              // want `C, .*#mapping`
+	enter(lobby)
+}

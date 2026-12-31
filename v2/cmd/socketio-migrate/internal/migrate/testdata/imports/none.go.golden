@@ -1,0 +1,11 @@
+package imports // want `the file needs another import`
+
+import (
+	"example.com/app/imports/users"
+	socketio "github.com/sshaplygin/go-socket.io/v2"
+)
+
+// A file without an import of v1 uses a value of a v1 type.
+func enter(name string) {
+	_ = users.Find(name).Join(socketio.Room(name)) // want `A, .*#rooms`
+}

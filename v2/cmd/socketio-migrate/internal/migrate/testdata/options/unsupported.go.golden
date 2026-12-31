@@ -1,0 +1,41 @@
+package options
+
+import (
+	"net/http"
+	"time"
+
+	socketio "github.com/sshaplygin/go-socket.io/v2" // want `#imports`
+	"github.com/sshaplygin/go-socket.io/v2/engineio" // want `#imports`
+)
+
+func unsupported(drain time.Duration) (*socketio.Server, error) {
+	timeout := drain * 2
+	server, err := socketio.NewServer(socketio.Options{ // want `#options` `#cors`
+		TODO_socketio_migrate_option: socketio.WithAdapter(nil),          // want `does not rewrite this use of socketio.WithAdapter .C, .*#options`
+		TODO_socketio_migrate_option: socketio.WithCloseTimeout(timeout), // want `C, .*#options`
+		Engine: engineio.Options{ // want `#options`
+			TODO_socketio_migrate_option: engineio.WithCookie(&http.Cookie{Name: "io"}), // want `C, `
+			TODO_socketio_migrate_option: engineio.WithCookieEnabled(true),              // want `C, `
+			TODO_socketio_migrate_option: engineio.WithUpgrades(false),                  // want `C, `
+			PingInterval:                 time.Second,                                   // want `A, `
+		},
+	})
+	if err != nil {
+		return nil, err
+	}
+	return server, nil
+}
+
+func built(opts ...socketio.Option) (*socketio.Server, error) { // want `the tool does not rewrite socketio.Option .C, .*#mapping`
+	opts = append(opts, socketio.WithCloseTimeout(time.Second)) // want `C, .*#mapping`
+	server := socketio.NewServer(opts...)                       // want `built at run time.*C, .*#options`
+	return server, nil
+}
+
+func mixed(extra socketio.Option) (*socketio.Server, error) { // want `C, .*#mapping`
+	server, err := socketio.NewServer(socketio.Options{OutboundQueueGroups: 8, TODO_socketio_migrate_option: extra}) // want `#options` `#options` `built at run time` `#cors`
+	if err != nil {
+		return nil, err
+	}
+	return server, nil
+}

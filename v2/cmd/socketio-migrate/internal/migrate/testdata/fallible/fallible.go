@@ -21,7 +21,7 @@ var packageServer = newQuietServer()
 
 var direct = socketio.NewServer(quiet()) // want `NewServer takes .*; v1 could not fail here: return the error instead of the panic .B, .*#options` `C, .*#options` `#cors`
 
-func quiet() socketio.Option { return nil } // want `C, .*#mapping`
+func quiet() socketio.Option { return nil } // want `C, .*#options`
 
 func newQuietServer() *socketio.Server {
 	return socketio.NewServer(socketio.WithEngineOptions(engineio.WithCORS(false))) // want `return the error instead of the panic .B, ` `#options` `#options`

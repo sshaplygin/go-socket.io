@@ -1,7 +1,7 @@
 # Migrating from v1 to v2
 
-This guide is for an application that runs a Socket.IO server on the v1 module,
-`github.com/sshaplygin/go-socket.io`, and moves it to the v2 module,
+This guide is for an application that uses the v1 module, `github.com/sshaplygin/go-socket.io`, for a
+Socket.IO server or a Go client, and moves it to the v2 module,
 `github.com/sshaplygin/go-socket.io/v2`. An application on the archived `googollee/go-socket.io`
 moves to v1 first ([Upstream](#upstream)).
 
@@ -12,8 +12,8 @@ Three things change:
   [Wire upgrade](#wire-upgrade), and [Gradual migration](#gradual-migration) if you cannot update
   all clients at once.
 - **The Go API.** Events have types, `Conn` is `*Socket`, and calls take a context and return errors.
-  A [tool](#the-migration-tool) rewrites most of a server; the [mapping](#mapping) has each
-  declaration.
+  A [tool](#the-migration-tool) rewrites most of a server and of a Go client; the [mapping](#mapping)
+  has each declaration.
 - **Behaviour.** Some code compiles after the rewrite and does something else. Read
   [Behaviour that changes](#behaviour-that-changes) before you deploy, [Panics](#panics) and
   [Access](#access) first.
@@ -27,12 +27,14 @@ Go blocks that begin with `// v1` are code for v1, those that begin with `// v2`
 
 1. Update to the latest v1 and commit. The project has to build.
 2. Decide how the clients move: all at once, or [gradually](#gradual-migration).
-3. Run the [tool](#the-migration-tool) and read its diagnostics.
-4. Change the requirement to v2, and correct what does not build. Each such place has a diagnostic of
-   category C or an identifier that starts with `TODO_socketio_migrate_`.
+3. Run the commands of [the tool](#the-migration-tool). Read the diagnostics and the edits before you
+   apply them. The last commands change the requirement to v2.
+4. Correct what does not build. Each such place has a diagnostic of category C or an identifier that
+   starts with `TODO_socketio_migrate_`.
 5. Go through the diagnostics of category B and through
    [Behaviour that changes](#behaviour-that-changes).
 6. Update the [JavaScript clients](#javascript-client), and tests and probes that have `EIO=3` in a URL.
+   Both have a diagnostic of category C too, but the build does not fail there.
 7. Test with real clients, over polling and over websocket, from a page of another origin if you
    have one.
 
@@ -54,13 +56,17 @@ go vet ./...
 - The project has to build with v1 when the tool runs. After the edits it does not, so the tool works
   once: to run it again, restore the code first.
 - Without `-fix` the tool prints diagnostics only, and `-diff` has no effect.
-- `go run <package>@<version>` selects the Go toolchain of the tool, not that of your project. If the
-  `go` line of your `go.mod` is later than your local Go, name a toolchain:
-  `GOTOOLCHAIN=go1.26.0 go run ...`.
-- The exit status is 0 without a diagnostic, 3 with one, also after `-fix`, and 1 after an error.
+- If the `go` line of your `go.mod` is later than the Go that built the tool, the tool ends with a long
+  list of errors `package requires newer Go version go1.26 (application built with go1.25)`. Also
+  `go run <package>@<version>` selects the Go toolchain of the tool, not that of your project. Name one that
+  is new enough: `GOTOOLCHAIN=go1.26.0 go run ...`.
+- `go run` returns 1 after an error of the tool and also when there is a diagnostic, with or without
+  `-fix`. In the second case the last line of its output is `exit status 3`, the status of the tool.
 - It rewrites the packages that you name, with their tests, and no others.
 - A file that the current `GOOS`, `GOARCH` or build tags leave out is not rewritten and has no
   diagnostic. Look for the v1 import path after the run.
+- A `replace` line of your `go.mod` for the v1 path does not apply to the `/v2` path, which is another
+  module. `go mod tidy` keeps the line: remove it when nothing imports v1 any more.
 
 Each diagnostic ends with a category and a link into this guide:
 
@@ -68,27 +74,33 @@ Each diagnostic ends with a category and a link into this guide:
 | --- | --- | --- |
 | A | A mechanical edit | Nothing |
 | B | An edit whose behaviour or form needs a review | Read the diagnostic and the section it links to |
-| C | A use of v1 that the tool does not rewrite | Write the v2 form; the build with v2 fails at the place |
+| C | A use of v1 that the tool does not rewrite. The diagnostic says what to use | Write the v2 form; the build with v2 fails at the place |
 
 Where the tool cannot finish an edit, and where v2 has the same name with another meaning, it leaves an
 undefined identifier `TODO_socketio_migrate_<reason>`. The build stops there, so code with another
-meaning cannot build by accident. The tool reports nothing for JavaScript and for `EIO=3` in strings.
+meaning cannot build by accident.
+
+Two diagnostics of category C are notices for places where the build does not fail: one in each package
+that uses v1, about the [JavaScript clients](#javascript-client), and one for each string with `EIO=3`, as
+in the URL of a test or a probe ([Wire upgrade](#wire-upgrade)).
 
 *Errors.* Many v2 calls return an error where v1 had none. For a construction or a registration the
 tool returns the error when the function around it has an error as its last result. Otherwise it writes
-`panic(err)`, with a diagnostic of category B: change the function to return the error. For `Join`,
+`panic(err)`, with a diagnostic of category B: change the function to return the error, and end the
+server with `server.Close()` when a registration after `NewServer` fails. For `Join`,
 `Leave`, `RoomLen` and the emits it discards the error, as v1 did.
 
 *Contexts.* The tool passes the `ctx` of the handler or callback around the call, else a
 `context.Context` parameter of the function, else `s.Context()` of the socket, else
-`context.Background()`.
+`context.Background()`. A `Connect` of the Go client and an emit on the client itself do not get the `ctx`
+of a callback of that client, because it ends with the connection.
 
 ## Mapping
 
 The tables have the v1 form, the v2 form and the [category](#the-migration-tool) of the tool. `ctx` is a
 `context.Context`, `s` is the socket, `nsp` is the `*socketio.Namespace`. The tool reports every other
 exported name of v1 as category C with a link to this section; [Everything else](#everything-else) has
-those that a server is likely to use.
+those that an application is likely to use.
 
 ### Manual
 
@@ -100,8 +112,7 @@ and you write its changes with the tables below.
 | V1 package | V2 package | Category |
 | --- | --- | --- |
 | `go-socket.io` | `go-socket.io/v2` | A |
-| `engineio`, `engineio/transport`, `engineio/transport/polling`, `engineio/transport/websocket`, `logger` | the same path below `v2/` | A |
-| `client` | `v2/client`, with another API: [Client](#client) | C |
+| `client`, `engineio`, `engineio/transport`, `engineio/transport/polling`, `engineio/transport/websocket`, `logger` | the same path below `v2/` | A |
 | `parser` | `socketio.Binary` for `parser.Buffer`; `v2/parser` is another API | C |
 | `adapter` | `socketio.Adapter` and `socketio.AdapterFactory`, another interface | C |
 | `adapter/redis` | none yet | C |
@@ -109,8 +120,8 @@ and you write its changes with the tables below.
 | `engineio/transport/browser` | none | C |
 
 The package name stays `socketio`. A package of category C keeps its v1 import, with one diagnostic for
-each file. That builds, because both modules can be in one program, but a v1 `client` cannot connect to a
-v2 server.
+each file. That builds, because both modules can be in one program, but a v1 `engineio/client` cannot
+connect to a v2 server.
 
 ### Upstream
 
@@ -141,7 +152,8 @@ if err != nil {
 }
 ```
 
-A zero field has its default. A negative value is an error where v1 used the default.
+A zero field has its default. A negative value is an error where v1 used the default. The server runs
+from `NewServer` on. When a later step of your set-up fails, end it: `server.Close()` returns an error too.
 
 | V1 option | V2 field or form | Category |
 | --- | --- | --- |
@@ -166,7 +178,9 @@ An option of category C stays in the literal as the value of the field `TODO_soc
 
 V1 accepts every origin by default, with credentials. V2 accepts another origin only when `CheckOrigin`
 says so. Without it a browser page of another origin cannot use polling, and its websocket gets HTTP
-403. This is what v1 did with `engineio.WithCORS(false)`.
+403. This is what v1 did with `engineio.WithCORS(false)`. A page that comes from the host and port of the
+server needs no `CheckOrigin`: nothing is left to do after the diagnostic. A proxy in front has to keep
+the `Host` header, with which the websocket transport compares the origin.
 
 Set `CheckOrigin` on both transports. Let a request without an `Origin` through: clients that are no
 browsers send none.
@@ -275,12 +289,13 @@ if err := nsp.OnError(func(ctx context.Context, s *socketio.Socket, err error) {
 | --- | --- | --- |
 | `server.OnConnect(name, f)`, `server.Of(name).OnConnect(f)` | `nsp.OnConnect(f)` | A, B with a `panic(err)` |
 | `OnDisconnect`, `OnError` | `nsp.OnDisconnect(f)`, `nsp.OnError(f)` | A, B with a `panic(err)` |
-| `server.Use(name, f)`, `server.Of(name).Use(f)` | `nsp.Use(f)` with `func(ctx context.Context, s *socketio.Socket, auth json.RawMessage) error`, or `nsp.Use(socketio.Auth(f))` for credentials of a type | C |
+| `server.Use(name, f)`, `server.Of(name).Use(f)` | `nsp.Use(f)` with `func(ctx context.Context, s *socketio.Socket, auth json.RawMessage) error`, or `nsp.Use(socketio.Auth(f))` for credentials of a type | B; the tool names the third parameter `_` |
 | a `disconnecting` handler | `s.LastRooms()` in `OnDisconnect`, below | C |
 | `s.Use(f)`, middleware for each event | [not carried](#features-not-carried) | C |
 
-In a middleware, read the credentials from `auth`, not from the query: a client of v2 sends them with
-the `auth` option.
+The tool keeps the body of a middleware, so one that takes the credentials from
+`s.Handshake().Query` compiles and rejects each client that sends them with the `auth` option. Read them
+from `auth`:
 
 ```go
 // v2
@@ -320,7 +335,8 @@ if err != nil {
 
 V2 creates no namespace by itself, not `/` either. A client that asks for a namespace that the server
 has not created gets a `connect_error` with the message `Invalid namespace`. Create all of them, with
-their callbacks and handlers, before the server gets requests.
+their callbacks and handlers, before the server gets requests. `ctx` bounds this call only, not the life of
+the namespace, so the context that ends with a signal can be used.
 
 ```go
 // v2
@@ -389,6 +405,9 @@ default, and has at most `Max` of them, 1000 by default. An emit on the parent b
 | `ServerNamespace.Socket(id)` | `nsp.To(id)` to send; keep a map from `OnConnect` to `OnDisconnect` for the `*Socket` | C |
 | `server.Rooms` | none: the rooms of the sockets in `server.Snapshot(limit)` | C |
 
+The only error of `Join` is `ErrSocketClosed`, for a client that has already left, so `OnConnect` can
+ignore it. `Leave` returns nil.
+
 ```go
 // v2
 if commands := nsp.Commands(); commands != nil {
@@ -405,7 +424,8 @@ if commands := nsp.Commands(); commands != nil {
 
 An event is a descriptor with the type of its payload. The same descriptor registers a handler and
 sends, so a handler with another payload type does not compile. Declare a descriptor once and use it in
-both places; the tool writes it inline at each call.
+both places; the tool writes it inline at each call. When an event arrives with one payload and leaves with
+another, as `new message` of the [chat](#gin-gonic), declare two descriptors with the same name.
 
 ```go
 // v1
@@ -456,6 +476,10 @@ if err != nil {
 | more than two arguments | `parser.Concat`, `parser.EventPacket` and `s.SendPacket`; better, send one object. The tool writes `TODO_socketio_migrate_emit_args` | B |
 | `.Compress(on)` | [not carried](#features-not-carried) | C |
 
+`PlainAck` changes only the answer to a client that asks for an acknowledgement, and has no effect on an
+event for which no client asks. The tool cannot see what the clients do, so it keeps the answer of v1 for
+each event. That of a handler whose only result is an error needs no `PlainAck`. See [Acks](#acks).
+
 The typed events of v1, `NewEvent`, `NewAckEvent` and their methods, are category C, although v2 has
 the same names. The descriptor and the calls of `Emit`, `EmitTo` and `EmitWithAck` keep their form, with
 one more result of `EmitTo`. `Handle` takes a `*Namespace`, and its handler a `*Socket`. The
@@ -466,10 +490,10 @@ acknowledgements of the typed events of v1 are error-first, as those of v2, so t
 
 The answer to a client that asked for an acknowledgement has one of two forms:
 
-| Descriptor | Success | Failure | Use it |
-| --- | --- | --- | --- |
-| `PlainAck()` | `[value]` | `[{"code": "...", "message": "..."}]` | to keep the form of v1 and the callbacks `(value)` of the clients. This is what the tool writes |
-| without it | `[null, value]` | `[{"code": "...", "message": "..."}]` | for new events, with callbacks `(err, value)` in every client |
+| Descriptor | Success | Success of a handler without a value, `NewEvent` | Failure | Use it |
+| --- | --- | --- | --- | --- |
+| `PlainAck()` | `[value]` | `[]`: the callback gets no argument | `[{"code": "...", "message": "..."}]` | to keep the form of v1 and the callbacks `(value)` of the clients. This is what the tool writes |
+| without it | `[null, value]` | `[null]` | `[{"code": "...", "message": "..."}]` | for new events, with callbacks `(err, value)` in every client |
 
 Change an event from `PlainAck` to the error-first form together with all its clients: the callback
 arguments move. A JavaScript client that calls `await socket.emitWithAck(...)` gets the first argument
@@ -586,9 +610,9 @@ a method for each event, and implement it with descriptors.
 
 ### Client
 
-The Go client of v2 is the package `github.com/sshaplygin/go-socket.io/v2/client`. The tool does not
-rewrite the client: a file that imports it has one diagnostic of category C and keeps the v1 import. A
-v1 client cannot connect to a v2 server, so a program that uses it moves together with the server.
+The Go client of v2 is the package `github.com/sshaplygin/go-socket.io/v2/client`. It connects to servers
+of v2 and of Node 3 and 4, and a client of v1 cannot, so a program with a client moves together with its
+server.
 
 ```go
 // v1
@@ -625,17 +649,38 @@ if err := message.Emit(ctx, c, "hello"); err != nil {
 }
 ```
 
-| V1 | V2 |
-| --- | --- |
-| `client.New(addr, options...)` | the same; the options stay functions |
-| `Connect()` returns when the Engine.IO session is open | `Connect(ctx)` returns after the server has accepted the namespace. A rejection is a `*socketio.ConnectError`, an end of the time `client.ErrConnectTimeout` |
-| `OnConnect(func(Conn) error)`, `OnDisconnect(func(Conn, string))`, `OnError(func(Conn, error))` | the same names with `(ctx, *client.Client, ...)`; they are setters without an error |
-| `OnReconnectAttempt`, `OnReconnect`, `OnReconnectError`, `OnReconnectFailed` | the same |
-| `OnEvent(name, f)` | `NewEvent[T](name).HandleClient(c, f)`, `NewAckEvent[T, R](name).HandleClient(c, f)` |
-| `Emit(name, v)`, with a callback for the ACK | `Emit(ctx, c, v)`, `EmitWithAck(ctx, c, v)` of the descriptor |
-| `Socket(name)` for further namespaces | `Socket(name)`. Each socket needs its own `Connect(ctx)`: `Client.Connect` connects the namespace of the address only, where in v1 every socket joined with it. `Close()` of a socket is `Disconnect()`, `Namespace()` is `Name()` |
-| credentials in the query of the namespace | `client.WithAuth(json)`, for a further namespace `SetAuth(json)` of its socket |
-| `OnPing`, `OnPong`, `client.WithPerMessageDeflate`, the js/wasm transport | [not carried](#features-not-carried) |
+| V1 | V2 | Category |
+| --- | --- | --- |
+| `client.New(addr, options...)` | the same; the options stay functions | A |
+| `WithTransports` with several transports | the same; another one opens the connection, see below | B |
+| `Connect()` returns when the Engine.IO session is open | `Connect(ctx)` returns after the server has accepted the namespace. A rejection is a `*socketio.ConnectError`, an end of the time `client.ErrConnectTimeout` | B |
+| `OnConnect(func(Conn) error)`, `OnError(func(Conn, error))` | the same names with `(ctx, *client.Client, ...)`; they are setters without an error | A |
+| `OnDisconnect(func(Conn, string))` | the same, with other reasons, see below | B |
+| `OnReconnectAttempt`, `OnReconnect`, `OnReconnectError`, `OnReconnectFailed` | the same | A |
+| `OnEvent(name, f)` | `NewEvent[T](name).HandleClient(c, f)`, `NewAckEvent[T, R](name).HandleClient(c, f)`. The rows of [Events](#events) apply | B |
+| `Emit(name, v)`, with a callback for the ACK | `Emit(ctx, c, v)`, `EmitWithAck(ctx, c, v)` of the descriptor; see [Acks](#acks) | B |
+| `Volatile().Emit(name, v)` of a `Conn` | `Emit(ctx, c.Volatile(), v)` | B |
+| `client.Conn` in a callback | `*client.Client`, or `*client.Socket` for a further namespace | A |
+| `client.Conn` in the handler of an event | `socketio.Endpoint`, which can only send. Its value is the `*client.Client` or the `*client.Socket`, and the tool writes `conn.(*client.Client)` where the handler needs it | A |
+| `client.Conn` in another place | `*client.Client`; C in a package that uses `Socket`, and for an embedded one | B |
+| `conn.ID()` | `string(conn.ID())`: the socket ID and no longer the session ID. It is empty after the end of the connection, in `OnDisconnect` too | A, B in `OnDisconnect` |
+| `Socket(name)` for further namespaces | the same. Each socket needs its own `Connect(ctx)`: `Client.Connect` connects the namespace of the address only, where in v1 every socket joined with it | B |
+| `Close()` and `Namespace()` of a socket | `Disconnect()`, `Name()` | A |
+| `Conn.Disconnect()` | `Disconnect()` of a `*client.Socket`; `Close()` of a client without other namespaces | A, C on the client in a package that uses `Socket` |
+| `Conn.Close()` | `Close()` of the client. A `*client.Socket` has none | A, C on a socket |
+| credentials in the query of a namespace, `Socket("/admin?token=abc")` | `client.WithAuth(json)`, for a further namespace `SetAuth(json)` of its socket | C |
+| `SetContext`, `Context`, `URL`, `LocalAddr`, `RemoteAddr`, `RemoteHeader` of a `Conn` | none | C |
+| `WithPerMessageDeflate(false)` | remove it | A |
+| `OnPing`, `OnPong`, `client.WithPerMessageDeflate(true)`, the js/wasm transport | [not carried](#features-not-carried) | C |
+
+- **A `Conn` was one connection, a `*client.Client` is all of them.** An emit on a `Conn` of a connection that
+  had ended was dropped. While the client reconnects, an emit on it waits for the next connection, also in
+  `OnDisconnect`. Pass the `ctx` of the callback or handler to the emit, as the tool does: it ends with the
+  connection, and the emit then sends nothing. The `ctx` of `OnDisconnect` has not ended.
+- What is sent before `Connect` has returned waits for the connection. When `Connect` fails, it is
+  discarded.
+- The callbacks run at the same time as the caller of `Connect`: `OnConnect` can still run after `Connect`
+  has returned.
 
 | Setting | V1 | V2 |
 | --- | --- | --- |
@@ -804,7 +849,8 @@ Every queue has a bound. A client that exceeds one loses its connection and conn
 - `OnDisconnect` runs later. In v1 `Disconnect` and `Close` ran it before they returned. In v2 it runs on
   the goroutine of the socket, after the handler that is running, and events that wait are discarded.
 - When it runs, the socket is closed: an emit to it returns `ErrSocketClosed`, and it is in no room. Its
-  `ctx` is not cancelled, so a broadcast to others works.
+  `ctx` is not cancelled, so a broadcast to others works, with `nsp.To` and with `s.To` of the closed
+  socket. The `_ = s.Leave(room)` that the tool leaves there has no effect: delete it.
 - A namespace that rejected the socket does not call it, as in v1.
 - V2 has no reason `forced close`. If your code compares reasons, use the constants
   `socketio.DisconnectReason...`:
@@ -867,19 +913,22 @@ func byProtocol(legacy, current http.Handler) http.Handler {
 }
 ```
 
-The clients keep their URL and move one by one. `v2/_examples/gradual-migration` is a complete program
-with both modules in its `go.mod`.
+The clients keep their URL and move one by one.
+[v2/_examples/gradual-migration](../v2/_examples/gradual-migration/README.md) is a complete program with both
+modules in its `go.mod`.
 
 **Set it up**
 
 1. Put the v1 code, handlers and `NewServer`, in a package of its own.
-2. Copy the package, for example `chatv1` to `chat`, and commit. Both build with v1.
-3. Run the tool on the copy only: `socketio-migrate -fix ./chat` in the form
+2. Copy the package, for example `legacy` to `current`, and commit. Both build with v1.
+3. Run the tool on the copy only: `socketio-migrate -fix ./current` in the form
    [above](#the-migration-tool). It does not touch other packages. Then
    `go get github.com/sshaplygin/go-socket.io/v2@<version>`; v1 stays in `go.mod`.
-4. Start both servers, and register `byProtocol(legacy, current)` on `/socket.io/`.
-5. Set `CheckOrigin` on the v2 server before the first browser of another origin moves: [CORS](#cors).
-6. Update the clients.
+4. Move the logic that both need to a package that imports neither module, such as `chat` of the example.
+5. Create both servers, start `Serve` of the v1 server, and register `byProtocol(legacy, current)` on
+   `/socket.io/`.
+6. Set `CheckOrigin` on the v2 server before the first browser of another origin moves: [CORS](#cors).
+7. Update the clients.
 
 **What the servers do not share**
 
@@ -914,8 +963,8 @@ func (all rooms) Broadcast(ctx context.Context, room, text string) error {
 ```
 
 **Finish.** `Count()` of the v1 server is the number of its open connections. It is 0 when no old client
-is connected at the moment; one that is offline can come back, so watch it for as long as your clients
-stay away, or count the requests that go to `legacy`. Then delete `byProtocol`, the package with the v1
+is connected at the moment; one that is offline can come back, so watch it, as `/status` of the example
+shows it, for as long as your clients stay away. Then delete `byProtocol`, the package with the v1
 code, the second half of each broadcast and count, and v1 from `go.mod` with `go mod tidy`. An old client
 that still comes gets HTTP 400 with `Unsupported protocol version`.
 
@@ -926,7 +975,8 @@ that still comes gets HTTP 400 with `Unsupported protocol version`.
 The [chat example for gin](../_examples/gin-gonic) of v1 needs no change of category C. This is what the
 tool does and what is left. To follow it, copy the directory to one beside it, such as
 `_examples/gin-gonic-v2`, because it uses `../asset` and the `replace` line of its `go.mod` points to the
-checkout. Then run the commands of [The migration tool](#the-migration-tool) there.
+checkout. Then run the commands of [The migration tool](#the-migration-tool) there. The `replace` line for
+v1 can go afterwards.
 
 **The server** in `main.go`. The function returns an error, so the tool returns the new one:
 
@@ -943,7 +993,10 @@ if err != nil {
 }
 ```
 
-**The handlers** in `chat.go`. Before:
+This line also has the diagnostic about [CORS](#cors). The server serves the page itself, so there is
+nothing to do.
+
+**The handlers** in `chat.go`, here without the mutex and the check for a second `add user`. Before:
 
 ```go
 // v1
@@ -982,12 +1035,12 @@ if err := socketio.NewEvent[string]("add user").PlainAck().Handle(nsp, func(ctx 
 
 `registerChat` has no error result, so the tool wrote `panic(err)`. By hand, make it
 `func registerChat(server *socketio.Server) error`, replace each `panic(err)` by `return err`, and
-return the error in `main.go`:
+return the error in `main.go`, where the server is already running:
 
 ```go
 // v2
 if err := registerChat(server); err != nil {
-	return err
+	return errors.Join(err, server.Close())
 }
 ```
 
@@ -1008,16 +1061,28 @@ go func() {
 
 After the tool the first line of the goroutine is `serveErr := func() error { <-ctx.Done(); return nil }()`.
 When the HTTP server fails, nothing ends `ctx`, and the function waits for this result for ever. Delete
-the goroutine and its place in the count:
+the goroutine and its place in the capacity of `results` and in the count:
 
 ```go
 // v2
+results := make(chan error, len(endpoints))
+// ...
 remaining = len(endpoints)
 ```
 
-**The page.** Replace the script of `socket.io-client` 2.5.0 in `asset/index.html` by one of 4.x,
-together with its `integrity` hash. `main.js` does not change: it already takes `reconnect` and
-`reconnect_error` from the manager, `socket.io`.
+**The page.** In `asset/index.html` replace the script of `socket.io-client` 2.5.0:
+
+```html
+<script src="https://cdn.jsdelivr.net/npm/socket.io-client@4.8.4/dist/socket.io.min.js"
+        integrity="sha384-fBrXvbDtHoeKWJ/hcA6M+YGueiDW+h45I7V6F2kD1S8bOkrF9rZYPLVkCR6BLR/1"
+        crossorigin="anonymous"></script>
+```
+
+For another version, `openssl dgst -sha384 -binary socket.io.min.js | openssl base64 -A` prints the hash of
+the file. `main.js` does not change: it already takes `reconnect` and `reconnect_error` from the manager,
+`socket.io`. `index-1.7.html` has a client 1.7.4, which cannot connect to v2: delete it.
+
+[v2/_examples/gin-gonic](../v2/_examples/gin-gonic) is the same program written for v2.
 
 ### socketio-live-lab
 
@@ -1109,10 +1174,57 @@ if err := socketio.NewAckEvent[json.RawMessage, Ack](name).PlainAck().Handle(nsp
 directly. An event without an argument no longer gets here: the client gets `invalid_payload` in place of
 the answer of `reject`.
 
+**The client** in `cmd/bot/main.go`. The options of `client.New` stay. In the first handler `c` only
+sends, so an `Endpoint` is enough:
+
+```go
+// v1
+cl.OnEvent("lab:bot:request", func(c client.Conn, r Echo) {
+	c.Emit("lab:bot:reply", Request{CorrelationID: r.CorrelationID, Text: r.Text})
+})
+cl.OnConnect(func(c client.Conn) error {
+	c.Emit("lab:bot:ready", Request{}, func(a Ack) {
+		if !a.OK {
+			go c.Close()
+		}
+	})
+	return nil
+})
+```
+
+```go
+// v2
+if err := socketio.NewEvent[Echo]("lab:bot:request").PlainAck().HandleClient(cl, func(ctx context.Context, c socketio.Endpoint, r Echo) error {
+	_ = socketio.NewEvent[Request]("lab:bot:reply").Emit(ctx, c, Request{CorrelationID: r.CorrelationID, Text: r.Text})
+	return nil
+}); err != nil {
+	panic(err)
+}
+cl.OnConnect(func(ctx context.Context, c *client.Client) error {
+	go func() {
+		result, err := socketio.NewAckEvent[Request, Ack]("lab:bot:ready").PlainAck().EmitWithAck(ctx, c, Request{})
+		if err != nil {
+			return
+		}
+		func(a Ack) {
+			if !a.OK {
+				go c.Close()
+			}
+		}(result)
+	}()
+	return nil
+})
+```
+
+`cl.Connect()` is `cl.Connect(context.Background())` and returns the rejection of the server, such as a wrong
+token, which only `OnError` got before.
+
 **By hand:**
 
 - `cmd/server/main.go` waited for the result of `Serve` in a goroutine. There is no context in that
   function call, so the tool left `TODO_socketio_migrate_serve()`. Delete the goroutine.
-- `cmd/bot` is a Go client: port it with [Client](#client).
-- A test opens a session with `EIO=3` in the URL and gets HTTP 400 until it has `EIO=4`.
+- The calls in `cmd/bot` that have `panic(err)`: log the error and return, as `main` does after
+  `client.New`.
+- A test opens a session with `EIO=3` in the URL and gets HTTP 400 until it has `EIO=4`. The tool reports the
+  string.
 - `package.json` has `socket.io-client` 2.5.0: go to 4.x, with [the changes](#javascript-client).

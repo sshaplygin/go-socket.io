@@ -1,0 +1,104 @@
+package main
+
+import (
+	"context"
+	"log/slog"
+	"net/http"
+	"os"
+	"os/signal"
+	"sync"
+	"syscall"
+	"time"
+
+	socketio "github.com/sshaplygin/go-socket.io/v2"
+	"github.com/sshaplygin/go-socket.io/v2/client"
+	"github.com/sshaplygin/socketio-live-lab/internal/lab"
+)
+
+func main() {
+	slog.SetDefault(slog.New(slog.NewJSONHandler(os.Stdout, nil)))
+	token := os.Getenv("LAB_BOT_TOKEN")
+	endpoint := os.Getenv("LAB_SERVER_URL")
+	if endpoint == "" {
+		endpoint = "http://127.0.0.1:8080"
+	}
+	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+	defer stop()
+	// A process-level retry also covers a backend that is absent at initial startup.
+	for ctx.Err() == nil {
+		cl, err := client.New(endpoint+lab.Namespace, client.WithHeader(http.Header{"Authorization": []string{"Bearer " + token}}), client.WithReconnection(true), client.WithReconnectionDelay(time.Second), client.WithReconnectionDelayMax(5*time.Second), client.WithMaxMessageSize(1<<20), client.WithWriteBufferSize(64), client.WithCloseTimeout(2*time.Second))
+		if err != nil {
+			slog.Error("invalid endpoint", "error", err)
+			return
+		}
+		if err := socketio.NewEvent[lab.Echo]("lab:bot:request").PlainAck().HandleClient(cl, func(ctx context.Context, c socketio.Endpoint, r lab.Echo) error {
+			_ = socketio.NewEvent[lab.Request]("lab:bot:reply").Emit(ctx, c, lab.Request{CorrelationID: r.CorrelationID, Text: r.Text})
+			return nil
+		}); err != nil {
+			panic(err)
+		}
+		var chatMu sync.Mutex
+		var lastChat time.Time
+		if err := socketio.NewEvent[lab.Event]("lab:event").PlainAck().HandleClient(cl, func(ctx context.Context, c socketio.Endpoint, e lab.Event) error {
+			if e.Type != "message" || e.Sender.Type != "browser" {
+				return nil
+			}
+			chatMu.Lock()
+			defer chatMu.Unlock()
+			if !lab.IsBotCommand(e.Payload.Text) {
+				if time.Since(lastChat) < 5*time.Second {
+					return nil
+				}
+				lastChat = time.Now()
+			}
+			go func(value lab.Request) {
+				result, err := socketio.NewAckEvent[lab.Request, lab.Ack]("lab:bot:chat").PlainAck().EmitWithAck(ctx, c, value)
+				if err != nil {
+					return
+				}
+				func(a lab.Ack) {
+					if !a.OK {
+						slog.Warn("Go chat reply rejected", "error", a.Error)
+					}
+				}(result)
+			}(lab.Request{ReplyTo: e.ID, Text: lab.BotChatText(e)})
+			return nil
+		}); err != nil {
+			panic(err)
+		}
+		cl.OnConnect(func(ctx context.Context, c *client.Client) error {
+			go func() {
+				result, err := socketio.NewAckEvent[lab.Request, lab.Ack]("lab:bot:ready").PlainAck().EmitWithAck(ctx, c, lab.Request{})
+				if err != nil {
+					return
+				}
+				func(a lab.Ack) {
+					if a.OK {
+						slog.Info("Go echo client ready")
+					} else {
+						slog.Warn("Go echo client rejected")
+						go c.Close()
+					}
+				}(result)
+			}()
+			return nil
+		})
+		cl.OnDisconnect(func(ctx context.Context, _ *client.Client, reason string) {
+			slog.Info("Go echo client disconnected", "reason", reason)
+		})
+		cl.OnError(func(ctx context.Context, _ *client.Client, err error) {
+			slog.Warn("Go echo client error", "error", err.Error())
+		})
+		if err = cl.Connect(context.Background()); err == nil {
+			<-ctx.Done()
+		} else {
+			slog.Warn("Go echo client connect failed", "error", err.Error())
+		}
+		_ = cl.Close()
+		select {
+		case <-ctx.Done():
+			return
+		case <-time.After(2 * time.Second):
+		}
+	}
+}

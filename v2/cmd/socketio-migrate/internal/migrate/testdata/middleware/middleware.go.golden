@@ -1,0 +1,51 @@
+// Package middleware has the middleware of a namespace.
+package middleware
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+
+	socketio "github.com/sshaplygin/go-socket.io/v2" // want `#imports`
+)
+
+func register(server *socketio.Server) error {
+	nsp2, err := server.Namespace(context.Background(), "/")
+	if err != nil {
+		return err
+	}
+	if err := nsp2.Use(func(ctx context.Context, s *socketio.Socket, _ json.RawMessage) error { // want `the middleware gets a context and the credentials of the client, .* .B, .*#callbacks` `#namespaces` `#conn`
+		if s.Handshake().Query.Get("token") == "" {
+			return errors.New("unauthorized")
+		}
+		socketio.SetData(s, "user")                           // want `#data`
+		_ = s.Join("users")                                   // want `#rooms`
+		_ = socketio.NewEvent[int]("welcome").Emit(ctx, s, 1) // want `#events`
+		return nil
+	}); err != nil {
+		return err
+	}
+	nsp, err := server.Namespace(context.Background(), "/admin") // want `#namespaces`
+	if err != nil {
+		return err
+	}
+	if err := nsp.Use(func(context.Context, *socketio.Socket, json.RawMessage) error { return nil }); err != nil {
+		return err
+	} // want `B, .*#callbacks` `#conn`
+	if err := nsp.Use(func(ctx context.Context, s *socketio.Socket, _ json.RawMessage) error { return check(s) }); err != nil {
+		return err
+	} // want `B, .*#callbacks`
+	handler := limit(3)
+	if err := nsp2.Use(func(ctx context.Context, s *socketio.Socket, _ json.RawMessage) error { return handler(s) }); err != nil {
+		return err
+	} // want `B, .*#callbacks` `#namespaces`
+	return nil
+}
+
+func check(s *socketio.Socket) error { return nil } // want `#conn`
+
+func limit(n int) func(*socketio.Socket) error { return check } // want `#conn`
+
+func kept(nsp *socketio.Namespace) { // want `#namespaces`
+	nsp.TODO_socketio_migrate_use(nil) // want `socketio.ServerNamespace.Use, and v2 uses the name in another way: .* .C, .*#callbacks`
+}

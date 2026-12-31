@@ -345,10 +345,14 @@ func TestGoClientNodeServer(t *testing.T) {
 					if err := socketio.NewEvent[string]("text").Emit(ctx, cl, "late"); !errors.Is(err, socketio.ErrSocketClosed) {
 						return fmt.Errorf("an emit after Close returned %v", err)
 					}
+					// The next ack discards the callbacks of a session that have not started.
+					if err := g.recorded(ctx, "/", closed); err != nil {
+						return err
+					}
 				}
 				return nil
 			},
-			clientEvents: map[string]string{"/": "(connect; " + closed + "; )?connect; " + closed},
+			clientEvents: map[string]string{"/": "connect; " + closed + "; connect; " + closed},
 			serverEvents: map[string][]string{"session": {`0; 2["text","a"]; 1; transport close`, `0; 2["text","b"]; 1; transport close`}},
 		},
 		{

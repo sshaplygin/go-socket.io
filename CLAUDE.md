@@ -25,7 +25,7 @@ internal tests live beside the implementation they verify.
 | `v2/` | Independent API and runtime work; contracts in `docs/API.md` |
 | `v2/contrib/otel/` | OpenTelemetry traces and metrics of a v2 server; its own module |
 | `v2/contrib/admin/` | The Socket.IO Admin UI on a v2 server; its own module. `testdata/` has the recorded packets and pins the npm packages, `browsertest/` the tests with the UI in headless Chrome (tag `browsertest`) |
-| `v2/cmd/socketio-migrate/` | Tool that rewrites a project on the v1 module into v2 code; its own module with a Go 1.22 floor. `internal/migrate/testdata/` has the subjects and goldens (`go test ./internal/migrate -update` writes them) |
+| `v2/cmd/socketio-migrate/` | Tool that rewrites a project on the v1 module into v2 code; its own module with a Go 1.22 floor. `internal/migrate/testdata/` has the subjects and goldens (`go test ./internal/migrate -update` writes them), and `corpus/` in it a part of socketio-live-lab |
 | `v2/_examples/` | Applications on the v2 API, each a module of its own, listed in its `README.md`; the two Redis examples are written against the v1 API and do not build |
 | `v2/_examples/admin/` | A server and the pinned Admin UI in Docker Compose; its own module |
 | `v2/_examples/observability/` | Chat on the v2 API with a collector, Jaeger and `/metrics`; its own module |
@@ -82,8 +82,9 @@ because `go test` exits 0 when a benchmark fails in a repetition after the first
 For v2, use `make -C v2 <target>`; `graph`, `freeze` and `fixtures` check its API
 contract, and `experiments`, `contrib` and `migrate` lint and test its standalone modules. `migrate` also
 builds the rewritten subjects of `v2/cmd/socketio-migrate` with the v2 module, starts the one in
-`testdata/program` and compares its packets with those of v1, and fails with a Go older
-than that module requires. `conformance` runs the
+`testdata/program` and compares its packets with those of v1, does the same without the comparison for the
+v1 example `_examples/gin-gonic` and the part of socketio-live-lab, looks up the anchors of the diagnostics in
+`docs/MIGRATION.md`, and fails with a Go older than these modules require. `conformance` runs the
 official Engine.IO v4 and Socket.IO v5 test suites and cases of `socket.io-client` 4 against the
 v2 server under Node, compares the handshake of a socket with that of `socket.io` 4, and runs the
 v2 Go client against `socket.io` 4, after
@@ -129,8 +130,9 @@ never add a package to the native test jobs. `contrib_v2` selects the `contrib-v
 build. The same changes, and those of `v2/_examples/`, set `examples_v2` for the `examples-v2` job
 (`make -C v2 examples`). `migrate_v2` selects the `migrate-v2` job (part of `ci-ok`: `make -C v2 migrate`
 with the stable Go, and the tests of `v2/cmd/socketio-migrate` with Go 1.22, which skip the build with v2) on a
-full run, for every change under `v2/cmd/socketio-migrate/` except Markdown and for a change of the code
-of a v1 or v2 package, against which its goldens are type-checked. `browser_v2` selects the `test-v2-browser` job (`make -C v2 admin-browser` on
+full run, for every change under `v2/cmd/socketio-migrate/` except Markdown, for a change of the code
+of a v1 or v2 package, against which its goldens are type-checked, and for a change of `docs/MIGRATION.md` or
+of `_examples/gin-gonic`, which its tests read. `browser_v2` selects the `test-v2-browser` job (`make -C v2 admin-browser` on
 Linux, part of `ci-ok`) on a full run, for every change under `v2/contrib/admin/` except Markdown and for a
 change of the code of a v2 package. `conformance_v2` selects the `conformance-v2`
 job (`make -C v2 conformance` on Linux, part of `ci-ok`) on a full run and when a change
@@ -149,7 +151,8 @@ modules fully. Pull requests and pushes use Linux; scheduled and manual runs
 also test on macOS and Windows.
 
 Markdown files consumed by checks select their gate jobs: the v1 architecture
-contract and README quick start, and the v2 API inventory and observability reference.
+contract and README quick start, the v2 API inventory and observability reference, and
+`docs/MIGRATION.md`.
 Other Markdown does not select runtime tests.
 Gate tests run in their own job when selected package tests do not already cover
 them. The architecture check runs both in the gate job and alongside selected

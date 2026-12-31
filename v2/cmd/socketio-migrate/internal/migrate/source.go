@@ -5,7 +5,6 @@ import (
 	"go/constant"
 	"go/token"
 	"go/types"
-	"path"
 	"path/filepath"
 	"slices"
 	"strings"
@@ -30,8 +29,10 @@ type source struct {
 	calls    []*registration         // of callbacks and event handlers that the tool rewrites
 	retyped  map[types.Object]string // the types that parameters get
 	adapters []*adapter
-	fields   map[types.Object]string // the declarations of the struct fields of v1
-	indexed  map[*types.Package]bool // whose fields are in fields
+	peers    map[types.Object]*handler // the parameters of type Conn of the client callbacks
+	sockets  bool                      // the package has namespace sockets of the Go client
+	fields   map[types.Object]string   // the declarations of the struct fields of v1
+	indexed  map[*types.Package]bool   // whose fields are in fields
 	err      error
 }
 
@@ -48,7 +49,7 @@ type need struct{ name, path string }
 
 func newSource(pass *analysis.Pass) *source {
 	s := &source{pass: pass, parents: map[ast.Node]ast.Node{}, claimed: map[*ast.Ident]bool{}, fields: map[types.Object]string{}, indexed: map[*types.Package]bool{},
-		handlers: map[ast.Node]*handler{}, retyped: map[types.Object]string{}}
+		handlers: map[ast.Node]*handler{}, retyped: map[types.Object]string{}, peers: map[types.Object]*handler{}}
 	for _, syntax := range pass.Files {
 		f := &file{syntax: syntax, token: pass.Fset.File(syntax.FileStart)}
 		if !s.usesV1(syntax) {
@@ -97,7 +98,7 @@ func (s *source) read() error {
 	for _, f := range s.files {
 		if s.pass.Fset.Position(f.syntax.Package).Filename != f.token.Name() || filepath.Ext(f.token.Name()) != ".go" {
 			s.rule = "socketiounsupported"
-			s.find(unsupported, "manual", f.syntax.Name, "the tool does not rewrite a file that uses cgo or has line directives")
+			s.find(unsupported, manualAnchor, f.syntax.Name, "the tool does not rewrite a file that uses cgo or has line directives")
 			continue
 		}
 		var err error
@@ -158,7 +159,7 @@ func (s *source) declaration(id *ast.Ident) (string, bool) {
 	if !ok {
 		return "", false
 	}
-	prefix := path.Base(rel) + "."
+	prefix := qualifier(rel) + "."
 	switch obj := obj.(type) {
 	case *types.Var:
 		if obj.IsField() {
@@ -196,7 +197,7 @@ func (s *source) index(pkg *types.Package) {
 	}
 	s.indexed[pkg] = true
 	rel, _ := v1Package(pkg.Path())
-	prefix := path.Base(rel) + "."
+	prefix := qualifier(rel) + "."
 	for _, name := range pkg.Scope().Names() {
 		if st, ok := pkg.Scope().Lookup(name).Type().Underlying().(*types.Struct); ok {
 			for i := 0; i < st.NumFields(); i++ {
@@ -251,12 +252,17 @@ func v1Type(t types.Type) string {
 	if !ok {
 		return ""
 	}
-	return path.Base(rel) + "." + n.Obj().Name()
+	return qualifier(rel) + "." + n.Obj().Name()
 }
 
-func isConn(t types.Type) bool {
+func isConn(t types.Type) bool { return isInterface(t, "socketio.Conn") }
+
+// isClientConn reports whether t is the interface Conn of the Go client.
+func isClientConn(t types.Type) bool { return isInterface(t, "client.Conn") }
+
+func isInterface(t types.Type, name string) bool {
 	_, pointer := types.Unalias(t).(*types.Pointer)
-	return !pointer && v1Type(t) == "socketio.Conn"
+	return !pointer && v1Type(t) == name
 }
 
 // call returns the selector of a call and the v1 declaration that it calls.

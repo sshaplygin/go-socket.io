@@ -200,10 +200,10 @@ func noContext(server *socketio.Server, s *socketio.Socket) error { // want `#co
 
 // kept has the emits that the tool does not rewrite.
 func kept(s *socketio.Socket, b parser.Buffer, values func() (string, int)) { // want `#conn`
-	s.Emit("file", b)                                                                               // want `the tool does not rewrite socketio.Conn.Emit .C, .*#mapping`
-	s.Emit("many", 1, func(a, b, c int) {})                                                         // want `Emit .C, `
-	s.Emit("connect")                                                                               // want `Emit .C, `
-	s.To("a").Emit("ask", func() {})                                                                // want `#rooms` `Emitter.Emit .C, `
-	_, _ = socketio.NewEvent[int]("position").EmitTo(context.Background(), s.Volatile().To("a"), 1) // want `Emitter.To .C, ` `#events`
-	_ = socketio.NewEvent[int]("plain").Emit(context.Background(), s.Compress(false), 1)            // want `Compress .C, ` `#events`
+	s.Emit("file", b)                                                                               // want `the tool does not rewrite socketio.Conn.Emit: write the descriptor yourself .*C, .*#events`
+	s.Emit("many", 1, func(a, b, c int) {})                                                         // want `Emit.*C, `
+	s.Emit("connect")                                                                               // want `Emit.*C, `
+	s.To("a").Emit("ask", func() {})                                                                // want `#rooms` `Emitter.Emit.*C, `
+	_, _ = socketio.NewEvent[int]("position").EmitTo(context.Background(), s.Volatile().To("a"), 1) // want `Emitter.To.*C, ` `#events`
+	_ = socketio.NewEvent[int]("plain").Emit(context.Background(), s.Compress(false), 1)            // want `Compress.*C, ` `#events`
 }

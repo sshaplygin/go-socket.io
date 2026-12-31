@@ -130,10 +130,10 @@ func noContext(server *socketio.Server, s socketio.Conn) error { // want `#conn`
 
 // kept has the emits that the tool does not rewrite.
 func kept(s socketio.Conn, b parser.Buffer, values func() (string, int)) { // want `#conn`
-	s.Emit("file", b)                        // want `the tool does not rewrite socketio.Conn.Emit .C, .*#mapping`
-	s.Emit("many", 1, func(a, b, c int) {})  // want `Emit .C, `
-	s.Emit("connect")                        // want `Emit .C, `
-	s.To("a").Emit("ask", func() {})         // want `#rooms` `Emitter.Emit .C, `
-	s.Volatile().To("a").Emit("position", 1) // want `Emitter.To .C, ` `#events`
-	s.Compress(false).Emit("plain", 1)       // want `Compress .C, ` `#events`
+	s.Emit("file", b)                        // want `the tool does not rewrite socketio.Conn.Emit: write the descriptor yourself .*C, .*#events`
+	s.Emit("many", 1, func(a, b, c int) {})  // want `Emit.*C, `
+	s.Emit("connect")                        // want `Emit.*C, `
+	s.To("a").Emit("ask", func() {})         // want `#rooms` `Emitter.Emit.*C, `
+	s.Volatile().To("a").Emit("position", 1) // want `Emitter.To.*C, ` `#events`
+	s.Compress(false).Emit("plain", 1)       // want `Compress.*C, ` `#events`
 }

@@ -22,16 +22,20 @@ type rule struct {
 	run       func(*source)
 }
 
+const wireRule = "socketiowire"
+
 var rules = []rule{
 	{"socketioconn", "rewrite the type Conn of v1 to *Socket", rewriteConn},
+	{"socketioclient", "rewrite the Go client", rewriteClient},
 	{"socketiorooms", "rewrite the socket IDs, Join, Leave, Disconnect, To and Except", rewriteRooms},
 	{"socketiooptions", "rewrite the options of NewServer to an Options literal", rewriteOptions},
-	{"socketiohandlers", "rewrite OnConnect, OnDisconnect, OnError and OnEvent", rewriteHandlers},
+	{"socketiohandlers", "rewrite OnConnect, OnDisconnect, OnError, OnEvent and Use", rewriteHandlers},
 	{"socketioemits", "rewrite the emits to descriptors", rewriteEmits},
 	{"socketioaccessors", "rewrite the emitters, the data and the rooms of a socket and RoomLen", rewriteAccessors},
 	{"socketioserve", "remove Serve and rewrite Close to Shutdown", rewriteServe},
 	{"socketionamespaces", "rewrite Of to Server.Namespace", rewriteNamespaces},
 	{"socketiounsupported", "report the uses of v1 that the tool does not rewrite", reportUnsupported},
+	{wireRule, "report the JavaScript clients and the requests with EIO=3, which v2 does not serve", reportWire},
 	{"socketioimports", "rewrite the import paths", rewriteImports},
 }
 
@@ -87,7 +91,7 @@ func plan(pass *analysis.Pass) (any, error) {
 		_, v1 := v1Package(p.Path())
 		return v1 || isUpstream(p.Path()) || pass.ImportPackageFact(p, new(usesV1))
 	}) {
-		return diagnostics{}, nil
+		return protocolOnly(pass), nil
 	}
 	pass.ExportPackageFact(new(usesV1))
 	s := newSource(pass)
@@ -97,6 +101,7 @@ func plan(pass *analysis.Pass) (any, error) {
 	if err := s.read(); err != nil {
 		return nil, err
 	}
+	s.findSockets()
 	s.findHandlers()
 	for _, r := range rules {
 		s.rule = r.name

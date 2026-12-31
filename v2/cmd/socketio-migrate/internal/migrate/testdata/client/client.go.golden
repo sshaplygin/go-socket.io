@@ -1,0 +1,218 @@
+// Package client has the Go client with one namespace.
+package client
+
+import (
+	"context"
+	"errors"
+	"log"
+	"net/http"
+	"os"
+	"time"
+
+	socketio "github.com/sshaplygin/go-socket.io/v2"                     // want `#imports`
+	"github.com/sshaplygin/go-socket.io/v2/client"                       // want `the import path becomes github.com/sshaplygin/go-socket.io/v2/client .A, .*#imports`
+	"github.com/sshaplygin/go-socket.io/v2/engineio/transport"           // want `#imports`
+	"github.com/sshaplygin/go-socket.io/v2/engineio/transport/polling"   // want `#imports`
+	"github.com/sshaplygin/go-socket.io/v2/engineio/transport/websocket" // want `#imports`
+)
+
+type message struct {
+	Text string `json:"text"`
+}
+
+// options stay functions.
+func options(level float64, list []transport.Transport) error {
+	c, err := client.New("http://127.0.0.1:8000/chat",
+		client.WithHeader(http.Header{"Authorization": {"Bearer a"}}),
+		client.WithTimeout(time.Second), client.WithReconnectionAttempts(3), client.WithRandomizationFactor(level),
+		client.WithWriteBufferSize(64), client.WithMaxMessageSize(1<<20),
+		client.WithTransports(&websocket.Transport{}),
+		client.WithTransports(polling.Default, websocket.Default), // want `opens the last transport of the list, .* .B, .*#client`
+		client.WithTransports(list...),                            // want `opens the last transport of the list, .* .B, .*#client`
+	)
+	if errors.Is(err, client.ErrEmptyAddr) {
+		return err
+	}
+	return c.Close()
+}
+
+// callbacks are setters without an error, in v2 too.
+func callbacks(c *client.Client, stopped chan<- string) {
+	c.OnConnect(func(ctx context.Context, conn *client.Client) error { // want `the callback of OnConnect gets a context .A, .*#client` `client.Conn becomes \*client.Client .A, .*#client`
+		if string(conn.ID()) == "" || !conn.Connected() { // want `ID returns a socketio.SocketID .A, .*#client`
+			return errors.New("not connected")
+		}
+		_ = socketio.NewEvent[struct{}]("ready").Emit(ctx, conn, struct{}{}) // want `the emit becomes one of a descriptor .* .B, .*#events`
+		_ = socketio.NewEvent[int]("hello").Emit(context.Background(), c, 1) // want `#events`
+		go func() {
+			_ = socketio.NewEvent[int]("later").Emit(ctx, conn, 1)                  // want `#events`
+			_ = socketio.NewEvent[int]("any time").Emit(context.Background(), c, 1) // want `#events`
+		}()
+		return nil
+	})
+	c.OnDisconnect(func(ctx context.Context, conn *client.Client, reason string) { // want `the reasons "io server disconnect" and .* .B, .*#client` `#client`
+		log.Print(string(conn.ID()))                                  // want `which is empty here: the connection has ended .B, .*#client`
+		_ = socketio.NewEvent[string]("last").Emit(ctx, conn, reason) // want `v1 dropped it here, and v2 sends it on the next connection .B, .*#events`
+		stopped <- reason
+		if err := c.Connect(context.Background()); err != nil { // want `Connect takes a context and returns after the server has accepted the namespace, .* .B, .*#client`
+			log.Print(err)
+		}
+	})
+	c.OnError(func(ctx context.Context, _ *client.Client, err error) { log.Print(err) }) // want `#client` `#client`
+	c.OnReconnectAttempt(func(attempt int) {})
+	c.OnReconnect(func(attempt int) {})
+	c.OnReconnectError(func(err error) {})
+	c.OnReconnectFailed(func() { stopped <- "failed" })
+	c.OnConnect(nil)
+}
+
+// events has the handlers, whose Endpoint is the client.
+func events(c *client.Client) error {
+	if err := socketio.NewEvent[string]("text").PlainAck().HandleClient(c, func(ctx context.Context, conn socketio.Endpoint, text string) error { // want `OnEvent becomes a descriptor with the type of the payload .B, .*#events` `client.Conn becomes socketio.Endpoint, .* .A, .*#client`
+		if text == "" {
+			return nil
+		}
+		_ = socketio.NewEvent[message]("reply").Emit(ctx, conn, message{text}) // want `#events`
+		return nil
+	}); err != nil {
+		return err
+	}
+	if err := socketio.NewAckEvent[message, string]("value").PlainAck().HandleClient(c, func(ctx context.Context, conn socketio.Endpoint, m message) (string, error) {
+		return string(conn.(*client.Client).ID()) + m.Text, nil
+	}); err != nil {
+		return err
+	} // want `#events` `#client` `the socketio.Endpoint of the handler is the \*client.Client .A, ` `#client`
+	if err := socketio.NewEvent[message]("fail").HandleClient(c, func(ctx context.Context, _ socketio.Endpoint, m message) error { return errors.New(m.Text) }); err != nil {
+		return err
+	} // want `an error reaches the client as internal_error .* .B, ` `#client`
+	if err := socketio.NewAckEvent[socketio.Args2[int, int], socketio.Args2[int, int]]("two").PlainAck().HandleClient(c, func(ctx context.Context, s socketio.Endpoint, args socketio.Args2[int, int]) (socketio.Args2[int, int], error) {
+		first, second := func(conn *client.Client, a, b int) (int, int) { // want `#events` `#client`
+			log.Print(string(conn.ID())) // want `#client`
+			return b, a
+		}(s.(*client.Client), args.First, args.Second)
+		return socketio.Args2[int, int]{First: first, Second: second}, nil
+	}); err != nil {
+		return err
+	}
+	if err := socketio.NewEvent[struct{}]("stop").PlainAck().HandleClient(c, func(ctx context.Context, conn socketio.Endpoint, _ struct{}) error { // want `#events` `#client`
+		if conn != nil {
+			go conn.(*client.Client).Close() // want `the socketio.Endpoint of the handler is the \*client.Client .A, `
+		}
+		_ = conn.(*client.Client).Close()                                                     // want `Disconnect becomes Close: the client has no other namespace .A, .*#client` `#client`
+		_ = socketio.NewEvent[int]("position").Emit(ctx, conn.(*client.Client).Volatile(), 1) // want `#events` `#client`
+		notify(conn.(*client.Client), "stopped")                                              // want `#client`
+		return nil
+	}); err != nil {
+		return err
+	}
+	if err := socketio.NewEvent[string]("named").PlainAck().HandleClient(c, func(ctx context.Context, s socketio.Endpoint, value string) error {
+		notify(s.(*client.Client), value)
+		return nil
+	}); err != nil {
+		return err
+	} // want `#events`
+	return nil
+}
+
+// notify is a function that keeps its signature.
+func notify(c *client.Client, text string) { // want `client.Conn becomes \*client.Client, which goes on with the next connection, .* .B, .*#client`
+	_ = socketio.NewEvent[string]("notify").Emit(context.Background(), c, text) // want `#events`
+}
+
+// acks has the emits that wait for an answer.
+func acks(ctx context.Context, c *client.Client, answers map[string]*client.Client) {
+	go func() {
+		result, err := socketio.NewAckEvent[string, string]("question").PlainAck().EmitWithAck(ctx, c, "ready?")
+		if err != nil {
+			return
+		}
+		func(answer string) { log.Print(answer) }(result)
+	}() // want `waits for the acknowledgement in a goroutine, .* .B, .*#acks`
+	go func(to socketio.Endpoint) {
+		_, err := socketio.NewAckEvent[struct{}, struct{}]("ping me").PlainAck().EmitWithAck(ctx, to, struct{}{})
+		if err != nil {
+			return
+		}
+		func() {}()
+	}(answers["a"]) // want `#acks`
+	c.OnConnect(func(ctx context.Context, conn *client.Client) error { // want `#client` `#client`
+		go func() {
+			result, err := socketio.NewAckEvent[message, bool]("ready").PlainAck().EmitWithAck(ctx, conn, message{"a"})
+			if err != nil {
+				return
+			}
+			func(ok bool) { // want `#acks`
+				if !ok {
+					go conn.Close()
+				}
+			}(result)
+		}()
+		return nil
+	})
+}
+
+type bot struct {
+	*client.Client
+	server *socketio.Server
+}
+
+// run connects with the context of the function around it.
+func (b *bot) run(ctx context.Context) error {
+	nsp, err := b.server.Namespace(ctx, "/")
+	if err != nil {
+		return err
+	}
+	if err := socketio.NewEvent[string]("text").PlainAck().HandleClient(b.Client, func(ctx context.Context, _ socketio.Endpoint, text string) error { // want `#events` `#client`
+		_, _ = socketio.NewEvent[string]("text").EmitTo(ctx, nsp.To(), text) // want `#events` `#namespaces`
+		return nil
+	}); err != nil {
+		return err
+	}
+	if err := socketio.NewEvent[string]("text").PlainAck().Handle(nsp, func(ctx context.Context, s *socketio.Socket, text string) error { // want `#events` `#conn`
+		_ = socketio.NewEvent[string]("text").Emit(ctx, b.Client, text) // want `#events`
+		return nil
+	}); err != nil {
+		return err
+	}
+	b.Client.OnError(func(context.Context, *client.Client, error) { // want `#client` `#client`
+		_ = b.Connect(ctx) // want `#client`
+	})
+	if err := b.Connect(ctx); err != nil { // want `#client`
+		return err
+	}
+	return b.Connect(ctx) // want `#client`
+}
+
+func panics() *client.Client {
+	c, err := client.New(os.Args[1])
+	if err != nil {
+		return nil
+	}
+	if err := socketio.NewEvent[string]("text").PlainAck().HandleClient(c, func(context.Context, socketio.Endpoint, string) error { return nil }); err != nil {
+		panic(err)
+	} // want `v1 could not fail here: return the error instead of the panic .B, .*#events` `#client`
+	return c
+}
+
+type closer interface{ Close() error }
+
+type sender interface {
+	Emit(event string, args ...interface{})
+}
+
+// kept has what the tool does not rewrite.
+func kept(c *client.Client, compress bool) (sender, error) {
+	other, err := client.New("http://127.0.0.1", client.WithPerMessageDeflate(compress)) // want `the tool does not rewrite client.WithPerMessageDeflate: v2 does not compress .C, .*#features-not-carried`
+	if errors.Is(err, client.ErrWriteBufferFull) {                                       // want `client.ErrWriteBufferFull: use socketio.ErrWriteBufferFull, .* .C, .*#client`
+		return nil, err
+	}
+	c.OnPing(func() {})                                                 // want `client.Client.OnPing: v2 has no callback for the heartbeat.*C, `
+	c.Emit("disconnect", "")                                            // want `client.Client.Emit: .* .C, .*#client`
+	c.OnEvent("answer", func(conn *client.Client, ack client.AckFunc) { // want `client.Client.OnEvent: .*C, ` `AckFunc: .*C, ` `becomes \*client.Client, .* .B, `
+		conn.SetContext(1)                                                                 // want `client.Conn.SetContext: .* .C, .*#client`
+		log.Print(conn.URL(), conn.Namespace())                                            // want `client.Conn.URL: .*C, ` `client.Conn.Namespace: .*C, `
+		_ = socketio.NewEvent[int]("a").Emit(context.Background(), conn.Compress(true), 1) // want `client.Conn.Compress: .*C, ` `#events`
+	})
+	var _ closer = c
+	return other, nil // want `the value of v2 for a client.Client does not implement sender: write an adapter .C, .*#client`
+}

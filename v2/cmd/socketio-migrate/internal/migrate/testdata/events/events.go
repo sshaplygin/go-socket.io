@@ -47,7 +47,7 @@ func results(server *socketio.Server) error {
 		}
 		return nil
 	})
-	server.OnEvent("/", "error", func(s socketio.Conn, m message) {})              // want `the tool does not rewrite socketio.Server.OnEvent .C, ` `#conn`
+	server.OnEvent("/", "error", func(s socketio.Conn, m message) {})              // want `the tool does not rewrite socketio.Server.OnEvent.*C, ` `#conn`
 	server.OnEvent("/", "both", func(s socketio.Conn, m message) (string, error) { // want `an acknowledgement has the value or the error, not both .B, ` `#conn`
 		return m.Text, nil
 	})
@@ -104,13 +104,13 @@ func (a *app) functions(server *socketio.Server) error {
 
 // kept has handlers that the tool does not rewrite.
 func kept(server *socketio.Server, handler interface{}) {
-	server.OnEvent("/", "three", func(s socketio.Conn, a, b, c int) {})                      // want `the tool does not rewrite socketio.Server.OnEvent .C, ` `#conn`
-	server.OnEvent("/", "list", func(s socketio.Conn, list ...string) {})                    // want `OnEvent .C, ` `#conn`
-	server.OnEvent("/", "ack", func(s socketio.Conn, ack socketio.AckFunc) { ack() })        // want `OnEvent .C, ` `AckFunc .C, ` `#conn`
-	server.OnEvent("/", "disconnecting", func(s socketio.Conn, reason string) {})            // want `OnEvent .C, ` `#conn`
-	server.OnEvent("/", "any", handler)                                                      // want `OnEvent .C, `
-	server.OnEvent("/", "text", func(s socketio.Conn, v interface{}) { fmt.Print(v.(int)) }) // want `OnEvent .C, ` `#conn`
-	server.OnEvent("/", "kind", func(s socketio.Conn, v interface{}) {                       // want `OnEvent .C, ` `#conn`
+	server.OnEvent("/", "three", func(s socketio.Conn, a, b, c int) {})                      // want `the tool does not rewrite socketio.Server.OnEvent.*C, ` `#conn`
+	server.OnEvent("/", "list", func(s socketio.Conn, list ...string) {})                    // want `OnEvent.*C, ` `#conn`
+	server.OnEvent("/", "ack", func(s socketio.Conn, ack socketio.AckFunc) { ack() })        // want `OnEvent.*C, ` `AckFunc.*C, ` `#conn`
+	server.OnEvent("/", "disconnecting", func(s socketio.Conn, reason string) {})            // want `OnEvent.*C, ` `#conn`
+	server.OnEvent("/", "any", handler)                                                      // want `OnEvent.*C, `
+	server.OnEvent("/", "text", func(s socketio.Conn, v interface{}) { fmt.Print(v.(int)) }) // want `OnEvent.*C, ` `#conn`
+	server.OnEvent("/", "kind", func(s socketio.Conn, v interface{}) {                       // want `OnEvent.*C, ` `#conn`
 		switch v.(type) {
 		case string:
 			s.Emit("text") // want `#events`

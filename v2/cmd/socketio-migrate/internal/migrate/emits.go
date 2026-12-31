@@ -4,6 +4,7 @@ import (
 	"go/ast"
 	"go/types"
 	"slices"
+	"strings"
 )
 
 const acksAnchor = "acks"
@@ -14,6 +15,8 @@ type emission struct {
 	to     []any // the endpoint or the selection of a broadcast
 	socket []any // the socket whose context ends the call, or nil
 	single bool  // to is one endpoint
+	client bool  // of the Go client
+	conn   bool  // of a Conn of the client
 	event  any
 	name   ast.Expr // event, unless the method implies it
 	values []ast.Expr
@@ -49,6 +52,13 @@ func rewriteEmits(s *source) {
 			events = 2
 		case "socketio.Server.BroadcastToNamespace":
 			events = 1
+		case "client.Conn.Emit", "client.Conn.Send", "client.Client.Emit", "client.Socket.Emit", "client.Socket.Send",
+			"client.Emitter.Emit", "client.Emitter.Send":
+			if name != "client.Emitter.Emit" && name != "client.Emitter.Send" {
+				e.to = s.socket(sel)
+			}
+			e.single, e.client = true, true
+			e.conn = strings.HasPrefix(name, "client.Conn.") || strings.HasPrefix(name, "client.Emitter.")
 		default:
 			return
 		}
@@ -62,7 +72,7 @@ func rewriteEmits(s *source) {
 		} else {
 			e.name, e.values = call.Args[events], call.Args[events+1:]
 			e.event = e.name
-			if s.reserved(e.name) {
+			if s.reserved(e.name) || e.client && s.local(e.name) {
 				return // v1 calls its own listeners
 			}
 		}
@@ -103,7 +113,7 @@ func (s *source) rewriteEmit(e *emission, name string) {
 	descriptor, value := s.payload(f, e, "NewEvent[", "]")
 	method, ctx := ").EmitTo(", s.contextAt(e.call, nil, false)
 	if e.single {
-		method, ctx = ").Emit(", s.contextAt(e.call, e.socket, false)
+		method, ctx = ").Emit(", s.contextOf(e, false)
 	}
 	s.compose(f, e.call, descriptor, "(", e.event, method, ctx, ", ", e.to, ", ", value, ")")
 	switch {
@@ -117,8 +127,19 @@ func (s *source) rewriteEmit(e *emission, name string) {
 	case !e.single:
 		s.blank(f, e.call, false, "error")
 	default:
+		if h := s.handlerIn(e.call, true); e.conn && h != nil && h.of.id.Name == "OnDisconnect" {
+			f.message += "; v1 dropped it here, and v2 sends it on the next connection"
+		}
 		s.discard(f, e.call)
 	}
+}
+
+// contextOf returns the context for an emit to one endpoint, with later set for one in a goroutine.
+func (s *source) contextOf(e *emission, later bool) []any {
+	if e.client {
+		return s.clientContext(e.call, e.conn)
+	}
+	return s.contextAt(e.call, e.socket, later)
 }
 
 // payload returns the descriptor for the values of an event, up to its name, and the value to send.
@@ -249,7 +270,7 @@ func (s *source) rewriteAckEmit(e *emission, ack ast.Expr) {
 		keyword = ""
 	}
 	s.compose(f, e.call, keyword+"func(", params, ") {\n", head, descriptor, "(", event, ").PlainAck().EmitWithAck(",
-		s.contextAt(e.call, e.socket, true), ", ", to, ", ", value, ")\nif "+err+" != nil {\nreturn\n}\n", call, "\n}(", args, ")")
+		s.contextOf(e, true), ", ", to, ", ", value, ")\nif "+err+" != nil {\nreturn\n}\n", call, "\n}(", args, ")")
 }
 
 // room returns the source of a room name as a Room.

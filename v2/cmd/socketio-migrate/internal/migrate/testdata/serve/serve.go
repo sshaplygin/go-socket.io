@@ -54,5 +54,5 @@ func end(server *socketio.Server) (err error) {
 
 // kept has the method as a value.
 func kept(server *socketio.Server) func() error {
-	return server.Close // want `socketio.Server.Close, and v2 uses the name in another way .C, `
+	return server.Close // want `socketio.Server.Close, and v2 uses the name in another way.*C, `
 }

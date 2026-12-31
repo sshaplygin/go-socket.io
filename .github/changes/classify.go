@@ -23,11 +23,12 @@ const (
 	v2 = "v2"
 )
 
-// gateInputs are documentation files read by executable gates. Their changes
-// run those gates on pull requests as well as after merge.
+// gateInputs are documentation files read by executable gates, those of a module or make migrate.
+// Their changes run those gates on pull requests as well as after merge.
 var gateInputs = map[string]string{
 	"docs/ARCHITECTURE.md":  v1,
 	"docs/API.md":           v2,
+	"docs/MIGRATION.md":     migrateDir,
 	"docs/OBSERVABILITY.md": v2,
 	"README.md":             v1,
 }
@@ -139,6 +140,9 @@ func (d *decision) lint(mod, why string) {
 
 // migrateDir is the directory of the migration tool in v2/, a module of its own.
 const migrateDir = "cmd/socketio-migrate/"
+
+// migrateExample is the v1 example that the corpus test of the tool rewrites and runs.
+const migrateExample = "_examples/gin-gonic/"
 
 // vulnInput reports whether rel is the go.mod or go.sum of a standalone module directly
 // under _examples/, _experiments/ or contrib/ or of the migration tool, which make vuln of the
@@ -254,7 +258,10 @@ func classify(dir, base, head string) (*decision, error) {
 // does not exist.
 func (d *decision) path(status, name string, before, after []byte) {
 	if strings.HasSuffix(name, ".md") {
-		if mod, ok := gateInputs[name]; ok {
+		if mod, ok := gateInputs[name]; ok && mod == migrateDir {
+			d.mods[v2].migrate = true
+			d.note("%s: migrate reads %s", v2, name)
+		} else if ok {
 			d.mods[mod].gates = true
 			d.note("%s: gates read %s", mod, name)
 		}
@@ -307,6 +314,10 @@ func (d *decision) path(status, name string, before, after []byte) {
 	switch {
 	case slices.Contains(parts, "_examples"):
 		same := isGo && sameTokens(before, after, test)
+		if mod == v1 && strings.HasPrefix(rel, migrateExample) {
+			d.mods[v2].migrate = true // the golden files have its comments too
+			d.note("%s: migrate (%s)", v2, name)
+		}
 		// lint-v1 vets every v1 example (make vet: a comment that go vet rejects, such as a
 		// malformed +build line, must fail there and not only in the skipped example build)
 		// and scans every _examples/*/ module with govulncheck (make vuln, whose result

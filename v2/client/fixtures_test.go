@@ -133,7 +133,7 @@ func start(t *testing.T, tr transport.Transport, engine engineio.Options, opts .
 				return
 			}
 			sessions = append(sessions, conn)
-			p := &peer{t: t, conn: conn, got: make(chan string, 4096)}
+			p := &peer{t: t, conn: conn, got: make(chan string, 4096), over: make(chan struct{})}
 			go p.read()
 			f.peers <- p
 		}
@@ -161,10 +161,12 @@ func start(t *testing.T, tr transport.Transport, engine engineio.Options, opts .
 type peer struct {
 	t    *testing.T
 	conn engineio.Conn
-	got  chan string // closed at the end of the session
+	got  chan string   // closed at the end of the session
+	over chan struct{} // closed with got, for who does not take the packets
 }
 
 func (p *peer) read() {
+	defer close(p.over)
 	defer close(p.got)
 	assembler, _ := parser.NewAssembler(parser.Limits{MaxEventBytes: 16 << 20})
 	for {
@@ -217,11 +219,41 @@ func (p *peer) send(text string, files ...string) {
 
 func (p *peer) message(ft frame.Type, data string) {
 	p.t.Helper()
+	require.NoError(p.t, p.write(ft, data))
+}
+
+// last sends a message to which the client can answer with the end of the session. Over polling
+// the client has the message before the write returns, and a write does not wait for its result
+// once the session has ended: it may fail, but only for that end. That the client has the message
+// is for the test to see from what the client does.
+func (p *peer) last(ft frame.Type, data string) {
+	p.t.Helper()
+	err := p.write(ft, data)
+	if err == nil {
+		return
+	}
+	select {
+	case <-p.over:
+	case <-time.After(waitFor):
+		require.NoError(p.t, err, "in an open session")
+	}
+}
+
+// ends is send for a packet to which the client can answer with the end of the session.
+func (p *peer) ends(text string) {
+	p.t.Helper()
+	p.last(frame.String, text)
+}
+
+func (p *peer) write(ft frame.Type, data string) error {
 	w, err := p.conn.NextWriter(ft)
-	require.NoError(p.t, err)
-	_, err = io.WriteString(w, data)
-	require.NoError(p.t, err)
-	require.NoError(p.t, w.Close())
+	if err != nil {
+		return err
+	}
+	if _, err = io.WriteString(w, data); err != nil {
+		return err
+	}
+	return w.Close()
 }
 
 // dialed starts a Connect and returns the session that it opens, whose CONNECT is read, and the
@@ -239,7 +271,7 @@ func (f *fixture) dialed() (*peer, chan error) {
 func (f *fixture) join(id string) *peer {
 	f.t.Helper()
 	p, result := f.dialed()
-	p.send(`0{"sid":"` + id + `"}`)
+	p.ends(`0{"sid":"` + id + `"}`)
 	require.NoError(f.t, receive(f.t, result))
 	return p
 }
@@ -285,8 +317,15 @@ func (f *fixture) ended() {
 // logged waits for the records of the client layer.
 func (f *fixture) logged(want ...string) {
 	f.t.Helper()
-	require.Eventually(f.t, func() bool { return len(f.log.all()) >= len(want) }, waitFor, time.Millisecond, "%v", f.log.all)
-	require.Equal(f.t, want, f.log.all())
+	require.Equal(f.t, want, f.records(len(want)))
+}
+
+// records waits for n records of the client layer and returns all there are. The record of the end
+// of a session follows that end: OnDisconnect and the peer can be before it.
+func (f *fixture) records(n int) []string {
+	f.t.Helper()
+	require.Eventually(f.t, func() bool { return len(f.log.all()) >= n }, waitFor, time.Millisecond)
+	return f.log.all()
 }
 
 // calls collects the callbacks of a client and its events, as text, in order.

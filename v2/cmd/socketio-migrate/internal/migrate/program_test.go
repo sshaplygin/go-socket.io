@@ -1,12 +1,8 @@
 package migrate
 
 import (
-	"bufio"
 	"io"
 	"net/http"
-	"os"
-	"os/exec"
-	"path/filepath"
 	"slices"
 	"strings"
 	"testing"
@@ -17,28 +13,7 @@ import (
 // what a client of v1 gets: the acknowledgements of untyped handlers, the answer to an event that
 // OnConnect sends and the rejection of a CONNECT. The texts of two failures are those of v2.
 func TestProgramAnswersAsV1(t *testing.T) {
-	dir := v2Project(t)
-	name := filepath.Join(t.TempDir(), "program.exe")
-	command(t, dir, 0, "go", "build", "-o", name, "./program")
-	program := exec.Command(name)
-	program.Stderr = os.Stderr
-	out, err := program.StdoutPipe()
-	if err != nil {
-		t.Fatal(err)
-	}
-	if err := program.Start(); err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(func() {
-		_ = program.Process.Kill()
-		_ = program.Wait() // it was killed
-	})
-	address, err := bufio.NewReader(out).ReadString('\n')
-	if err != nil {
-		t.Fatal(err)
-	}
-
-	url := "http://" + strings.TrimSpace(address) + "/socket.io/?EIO=4&transport=polling"
+	url := "http://" + start(t, v2Project(t), "./program", nil).line() + "/socket.io/?EIO=4&transport=polling"
 	first := open(t, url)
 	first.exchange("40", `420["ask",{"name":"a"}]`)
 	first.exchange(`430["yes"]`, `42["answered","yes"]`)

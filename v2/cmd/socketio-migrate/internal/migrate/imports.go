@@ -38,7 +38,7 @@ func (s *source) reportUpstream() bool {
 		for _, spec := range f.syntax.Imports {
 			if isUpstream(importPath(spec)) {
 				s.rule = "socketioimports"
-				s.find(unsupported, "upstream", spec, "the tool rewrites github.com/sshaplygin/go-socket.io only: migrate from %s to that module first", upstream)
+				s.find(unsupported, upstreamAnchor, spec, "the tool rewrites github.com/sshaplygin/go-socket.io only: migrate from %s to that module first", upstream)
 				return true
 			}
 		}

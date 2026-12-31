@@ -173,7 +173,7 @@ func TestDynamicNamespaces(t *testing.T) {
 		asks := func(rule, prefix string) func(context.Context, string, Handshake) bool {
 			return func(ctx context.Context, name string, h Handshake) bool {
 				_, deadline := ctx.Deadline()
-				asked = append(asked, fmt.Sprintf("%s %s %s %s %t %v", rule, name, h.Auth, h.Headers.Get("X-Test"),
+				asked = append(asked, fmt.Sprintf("%s %s %s %s %t %v", rule, name, string(h.Auth), h.Headers.Get("X-Test"),
 					deadline, ctx.Value(startKey("ConnectStart")) != nil))
 				return strings.HasPrefix(name, prefix)
 			}
@@ -685,6 +685,11 @@ func TestDynamicNamespaces(t *testing.T) {
 		p.send(`0/x,{}`)      // takes the place of the second
 		ses := f.session(p.conn.ID())
 		f.slots(ses, 1, 1)
+		require.Eventually(t, func() bool { // the server has handled the last
+			ses.mu.Lock()
+			defer ses.mu.Unlock()
+			return len(ses.waiting) == 1 && string(ses.waiting[0].auth) == "{}"
+		}, waitFor, time.Millisecond)
 		pass <- true
 		require.Equal(t, `{}`, receive(t, entered))
 		require.Empty(t, f.srv.Namespaces(), "the match of a CONNECT that has ended creates nothing")
@@ -743,6 +748,7 @@ func TestDynamicNamespaces(t *testing.T) {
 		p = f.dial(nil)
 		p.send("0/x,")
 		require.Equal(t, "closed", p.next())
+		o.wait(t, "WriteBufferFull", 1) // the hook follows the end of the session
 		require.Equal(t, []string{` pattern="" socket=false`}, o.infos("WriteBufferFull"))
 	})
 

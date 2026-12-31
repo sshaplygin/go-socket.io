@@ -5,7 +5,6 @@ import (
 	"go/ast"
 	"go/token"
 	"go/types"
-	"path"
 	"slices"
 	"strconv"
 )
@@ -263,10 +262,20 @@ func (s *source) unknown(f *file, name string) bool {
 // OnConnect ends with the callback: a call that can run later, as in a function literal in it or
 // with later set, gets the one of its socket.
 func (s *source) contextAt(n ast.Node, socket []any, later bool) []any {
+	return s.contextIn(n, socket, later, true)
+}
+
+// clientContext returns the context for a call on the Go client. V1 sends what a callback emits
+// on its Conn on the connection of the callback only, as v2 does with the context of the callback.
+// What it emits on the client itself, and a Connect, can be for the next connection.
+func (s *source) clientContext(n ast.Node, conn bool) []any { return s.contextIn(n, nil, true, conn) }
+
+// contextIn is contextAt, with callbacks set when the callbacks of the Go client count.
+func (s *source) contextIn(n ast.Node, socket []any, later, callbacks bool) []any {
 	pos := n.Pos()
 	for fn := s.function(n); fn != nil; fn = s.function(fn) {
 		h := s.handlers[fn]
-		if h == nil || h.ctx == "" {
+		if h == nil || h.ctx == "" || h.of.client != "" && !callbacks {
 			later = true
 			continue
 		}
@@ -406,7 +415,7 @@ func (s *source) typeSource(pos token.Pos, t types.Type) (string, bool) {
 		}
 		ok = ok && obj.Exported()
 		if rel, v1 := v1Package(obj.Pkg().Path()); v1 {
-			ok = ok && isKept(path.Base(rel)+"."+obj.Name())
+			ok = ok && isKept(qualifier(rel)+"."+obj.Name())
 		}
 	})
 	if !ok {

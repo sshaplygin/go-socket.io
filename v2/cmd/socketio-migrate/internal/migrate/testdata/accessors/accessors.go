@@ -75,8 +75,8 @@ func names(server *socketio.Server) error {
 
 // kept has the accessors that the tool does not rewrite.
 func kept(server *socketio.Server, s socketio.Conn) { // want `#conn`
-	fmt.Println(s.Namespace())     // want `the tool does not rewrite socketio.Conn.Namespace .C, .*#mapping`
-	fmt.Println(server.Rooms("/")) // want `socketio.Server.Rooms .C, `
-	context := s.Context           // want `socketio.Conn.Context, and v2 uses the name in another way .C, `
+	fmt.Println(s.Namespace())     // want `the tool does not rewrite socketio.Conn.Namespace.*C, .*#conn`
+	fmt.Println(server.Rooms("/")) // want `socketio.Server.Rooms.*C, `
+	context := s.Context           // want `socketio.Conn.Context, and v2 uses the name in another way.*C, `
 	fmt.Println(context())         // follows
 }

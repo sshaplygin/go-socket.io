@@ -748,7 +748,7 @@ Socket.IO v4 → v5:
 | Connection error | type 4 ERROR, string | type 4 CONNECT_ERROR, object `{"message","data"}` |
 | DISCONNECT | `1/nsp` | `1/nsp,` |
 | Binary attachments | placeholder objects | unchanged |
-| Connection state recovery | none | `pid`/`offset` in CONNECT; out of scope, answered without recovery |
+| Connection state recovery | none | `pid`/`offset` in CONNECT; not implemented, answered without recovery |
 
 ## Not implemented
 
@@ -758,7 +758,7 @@ Parts of the protocols and of the Node server 4.8.4 that the v2 module does not 
 | --- | --- | --- |
 | Engine.IO 3 (`EIO=3`, `allowEIO3`) | HTTP 400 with code 5 | out of scope; one process can run a v1 server beside a v2 one, see [MIGRATION.md](MIGRATION.md#gradual-migration) |
 | JSONP polling (the `j` parameter), `b64` | the parameters are ignored | out of scope |
-| Connection state recovery (`pid`, `offset`) | a CONNECT with them is answered without recovery | out of scope |
+| Connection state recovery (`pid`, `offset`) | a CONNECT with them is answered without recovery | planned for one server: [ROADMAP.md](ROADMAP.md#23r-connection-state-recovery) |
 | WebSocket compression, `perMessageDeflate` | the server refuses the extension by leaving it out of its answer | no stage; not in `v2.0.0` |
 | HTTP compression of polling responses, `httpCompression` | responses are not compressed | no stage; not in `v2.0.0` |
 | The `compress` flag of one emit | none | no stage; not in `v2.0.0` |
@@ -770,4 +770,3 @@ Parts of the protocols and of the Node server 4.8.4 that the v2 module does not 
 | Acknowledgements of a broadcast, `io.timeout(ms).emit(event, callback)` | none; ask each socket with `EmitWithAck` | no stage |
 | Middleware for each event, `socket.use` | none | no stage |
 | The client bundle at `/socket.io/socket.io.js`, `serveClient` | not served | no stage |
-| The Go client for Socket.IO 5 | `HandleClient` returns `ErrNotImplemented` | planned: [ROADMAP.md](ROADMAP.md#23-socketio-v5-and-the-generic-api) |

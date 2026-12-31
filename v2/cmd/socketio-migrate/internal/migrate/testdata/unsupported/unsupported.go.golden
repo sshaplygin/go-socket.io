@@ -7,7 +7,7 @@ import (
 	"net/url"
 
 	"github.com/sshaplygin/go-socket.io/adapter/redis"                 // want `does not rewrite package adapter/redis of v1 .C, .*#imports`
-	"github.com/sshaplygin/go-socket.io/client"                        // want `C, .*#imports`
+	enginec "github.com/sshaplygin/go-socket.io/engineio/client"       // want `does not rewrite package engineio/client of v1 .C, .*#imports`
 	"github.com/sshaplygin/go-socket.io/parser"                        // want `C, .*#imports`
 	socketio "github.com/sshaplygin/go-socket.io/v2"                   // want `#imports`
 	"github.com/sshaplygin/go-socket.io/v2/engineio"                   // want `#imports`
@@ -19,20 +19,22 @@ func register(server *socketio.Server) error {
 	if err != nil {
 		return err
 	}
-	nsp.TODO_socketio_migrate_use(func(s *socketio.Socket) error { // want `the tool does not rewrite socketio.ServerNamespace.Use, and v2 uses the name in another way .C, .*#mapping` `#conn`
-		s.Use(func(string, []interface{}) error { return nil }) // want `does not rewrite socketio.Conn.Use .C, `
+	if err := nsp.OnConnect(func(ctx context.Context, s *socketio.Socket) error { // want `#callbacks` `#conn`
+		s.Use(func(string, []interface{}) error { return nil }) // want `does not rewrite socketio.Conn.Use: v2 has no middleware for events: .*C, .*#features-not-carried`
 		return nil
-	})
-	off := nsp.On("message", func(s *socketio.Socket, text string) {}) // want `ServerNamespace.On .C, ` `#conn`
+	}); err != nil {
+		return err
+	}
+	off := nsp.On("message", func(s *socketio.Socket, text string) {}) // want `ServerNamespace.On.*C, ` `#conn`
 	defer off()
-	server.OfFunc(func(name string, _ url.Values) bool { return name == "/room" }) // want `OfFunc .C, `
+	server.OfFunc(func(name string, _ url.Values) bool { return name == "/room" }) // want `OfFunc.*C, `
 	return nil
 }
 
 func rooms(server *socketio.Server, s *socketio.Socket) { // want `#conn`
-	fmt.Println(server.JoinRoom("/", "chat", s), server.ClearRoom("/", "chat")) // want `JoinRoom .C, ` `ClearRoom .C, `
-	fmt.Println(s.Request().Host, s.EngineConn())                               // want `Request .C, ` `EngineConn .C, `
-	s.Emit("file", parser.Buffer{Data: []byte("a")})                            // want `socketio.Conn.Emit .C, `
+	fmt.Println(server.JoinRoom("/", "chat", s), server.ClearRoom("/", "chat")) // want `JoinRoom.*C, ` `ClearRoom.*C, `
+	fmt.Println(s.Request().Host, s.EngineConn())                               // want `Request.*C, ` `EngineConn.*C, `
+	s.Emit("file", parser.Buffer{Data: []byte("a")})                            // want `socketio.Conn.Emit.*C, `
 }
 
 func typed(ctx context.Context, server *socketio.Server) error {
@@ -47,10 +49,10 @@ func typed(ctx context.Context, server *socketio.Server) error {
 }
 
 func options() {
-	fmt.Println((&polling.Transport{Compression: true}).Name()) // want `polling.Transport.Compression .C, `
+	fmt.Println((&polling.Transport{Compression: true}).Name()) // want `polling.Transport.Compression.*C, `
 }
 
-func dial() (*client.Client, error) { return client.New("http://localhost") }
+var dialer enginec.Dialer
 
 var redisFactory = redis.New
 

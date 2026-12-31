@@ -392,6 +392,7 @@ defined by the stage named; all are additions to the frozen declarations.
 | The root additions of the Admin UI, all declared: the declarations of `observer.go`, `commands.go` and `MemoryAdapter`, and `Socket.Snapshot`; `docs/ADMIN_UI.md`, written by 5L-A, owns their contract | 5L-B (B1 to B3) |
 | The legacy fields of `engineio.Options` outside the two above, including `WriteBufferSize` | 2.1 |
 | `parser.Format` with `FormatJSON` (the zero value) and `FormatMessagePack`, `parser.EncodeMessagePack` and `parser.DecodeMessagePack`; the field `Options.Parser` and the client option `WithParser` ([ROADMAP 2.3M](ROADMAP.md#23m-opt-in-messagepack-parser)) | 2.3M, after M3A |
+| Connection state recovery ([ROADMAP 2.3R](ROADMAP.md#23r-connection-state-recovery)): `RecoveryOptions`, the field `Options.Recovery`, `DefaultRecoveryMaxDisconnection`, `Namespace.Recovery`, `Socket.Recovered`, `RecoveryStore`, `RecoverySession`, `ErrNoSession` and the `Recovered` field of `SocketInfo`; in `client/`, `Client.Recovered` and `Socket.Recovered` | 2.3R, after M5 |
 
 ### Gate evidence
 

@@ -234,10 +234,10 @@ described in [PROTOCOL.md](PROTOCOL.md#engineio-protocol-v3).
   Behind such a middleware the answer to a POST that ends less than a second before its bound also ends
   the HTTP/1.1 connection.
 
-  Only POSTs have these bounds. A GET or OPTIONS request that announces a body, whether it is a
-  handshake, a poll or a preflight, waits for that body before its answer leaves, and only
-  `http.Server.ReadTimeout` bounds this. An application that serves untrusted peers should set it. It
-  does not end a waiting poll that has no body, and it does not cut an upload.
+  A GET or OPTIONS request that the server does not refuse has none of these bounds. When it announces a
+  body, as a handshake, a poll or a preflight, its answer waits for that body, and only
+  `http.Server.ReadTimeout` bounds this. An application that serves untrusted peers should set it. It does
+  not end a waiting poll that has no body and, except as the next paragraph says, does not cut an upload.
 
   All this needs a `ResponseWriter` that supports `SetReadDeadline` through `http.ResponseController`. Behind
   a middleware whose wrapper has no `Unwrap` method, `http.Server.ReadTimeout` stays in force and is the

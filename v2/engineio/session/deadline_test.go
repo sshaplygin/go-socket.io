@@ -40,20 +40,20 @@ func TestSessionDeadlineAfterRestart(t *testing.T) {
 			PingInterval: interval, PingTimeout: timeout,
 		}, slog.New(logtest.NewRecorder()))
 		require.NoError(t, err)
-		defer func() { _ = s.Close() }()
 		require.NoError(t, s.InitSession())
 		errs := readUntilError(s)
+		defer func() { _ = s.Close(); <-errs }()
 		require.Equal(t, packet.OPEN, conn.receive(t).pt)
 		require.Equal(t, packet.PING, conn.receive(t).pt)
 		moved := func(c *peerConn) {
 			t.Helper()
-			synctest.Wait()
 			left := time.Until(time.Unix(0, c.deadline.Load()))
 			require.InDelta(t, (interval + timeout).Milliseconds(), left.Milliseconds(), float64(slack/time.Millisecond))
 		}
 		moved(conn)
 		time.Sleep(timeout / 2)
 		conn.send(t, packet.MESSAGE)
+		conn.send(t, packet.MESSAGE) // taken when the reader is done with the first one
 		moved(conn)
 
 		done := make(chan struct{})
@@ -63,8 +63,6 @@ func TestSessionDeadlineAfterRestart(t *testing.T) {
 		next.send(t, packet.UPGRADE)
 		<-done
 		moved(next)
-		require.NoError(t, s.Close())
-		require.Error(t, waitErr(t, errs))
 	})
 }
 

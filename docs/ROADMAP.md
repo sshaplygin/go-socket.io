@@ -1509,7 +1509,9 @@ nsp.OnRaw(func(ctx context.Context, s *socketio.Socket, e socketio.RawEvent) err
     delay. `OnReconnectAttempt(n)` runs before dial `n`, `OnReconnectError` after each failed
     dial, `OnReconnect(n)` after the engine opens and before CONNECT is sent, and
     `OnReconnectFailed` once after the failed dial that reaches the attempt limit; the
-    numbers start at 1, as in v1. After a reconnection the CONNECT carries the `WithAuth`
+    numbers start at 1, as in v1. A dial that `WithTimeout` ends gives `ErrConnectTimeout` to
+    `OnReconnectError`. These callbacks can run beside those of the namespace, which have their own
+    goroutine. After a reconnection the CONNECT carries the `WithAuth`
     payload and `OnConnect` runs again with a new socket ID. A session that is lost before that
     ack starts the loop again at `n = 1`, as in Node; the wait for the ack has no bound of its own
     there, because the heartbeat ends a dead session. A CONNECT_ERROR answering a
@@ -1625,7 +1627,7 @@ nsp.OnRaw(func(ctx context.Context, s *socketio.Socket, e socketio.RawEvent) err
   | --- | --- | --- | --- | --- |
   | C1 | S2, S4 | the seam `internal/sio`; `HandleClient` of both descriptors; in Engine.IO a dial that a context ends, and the close reason and ping timeout of a client connection | new `internal/sio/`, new root `client.go` and `client_test.go`, `event.go` (`HandleClient`), `errors.go` and `server.go` (godoc), `skeleton_test.go`, `graph_test.go`, `engineio/client/`, `engineio/transport/websocket/transport.go` and `proxy.go`, `engineio/transport/polling/client_close_test.go`, `internal/fixtures/positive/` | 632/1141 |
   | C2 | C1 | `New` with its options, `Connect`, `Close`, callbacks, events, acknowledgements, queue and limits; the loss of a session ends the client | new `client/`, `internal/fixtures/positive/`, `.golangci.yml` (`os.Exit` in `client/main_test.go`) | 1759/2389 |
-  | C3 | C2 | reconnection with its options and callbacks | `client/` | 300/1100 |
+  | C3 | C2 | reconnection with its options and callbacks | `client/`, `internal/fixtures/positive/` | 479/1023 |
   | C4 | C3 | the client against Node's `socket.io` server; the client cases of 2.4 | `internal/conformance/`, `logger_instance_test.go`, `client/logger_test.go`, `docs/OBSERVABILITY.md`, `logger/logger.go` (godoc) | 30/900 |
 
   | Stage | Command of the DoD | Accepted when |

@@ -596,7 +596,7 @@ failure, and any other answer for the result.
 
 ## Implemented in `v2/`: the Go client
 
-Package `v2/client`, stage C2 of 2.3C. Compared with the source of `socket.io-client` 4.8.4 on
+Package `v2/client`, stages C2 and C3 of 2.3C. Compared with the source of `socket.io-client` 4.8.4 on
 `engine.io-client` 6.6.9.
 
 - The client dials with the last transport of its list, websocket by default, and with the one before it
@@ -613,6 +613,13 @@ Package `v2/client`, stage C2 of 2.3C. Compared with the source of `socket.io-cl
 - Events that arrive in front of a DISCONNECT, or before the session is lost, are handled before
   `OnDisconnect` runs, as in Node. `Close` discards those that wait.
 - A DISCONNECT ends the client, and with it the session, as Node's client does when no namespace is left.
+- After the loss of a session the client dials again, with the options, defaults and delays of Node: 1 s,
+  doubled for each failure up to 5 s, plus or minus up to a half, without a limit of attempts. The next
+  session gets a CONNECT with the same `auth`, an ack with another `sid`, and then what was emitted
+  meanwhile. What was queued on the lost session is lost, and its pending acknowledgements end at once. An
+  acknowledgement that comes on the next session for one of them completes nothing.
+- A session that a reconnection opened and that is lost before the ack starts the attempts again at 1. A
+  CONNECT_ERROR in place of that ack ends the client, as in Node.
 
 Differences from `socket.io-client`:
 
@@ -625,10 +632,13 @@ Differences from `socket.io-client`:
   version and waits.
 - A DISCONNECT in place of the ack ends the client without `OnDisconnect`, and `Connect` returns an error;
   Node emits `disconnect`.
+- A first dial that fails, and a session that is lost before the first ack, end the client; Node dials again.
 - The limits: an event of 1 MiB with its attachments, 64 attachments, 10 s until the last attachment, 1024
   events or 8 MiB that wait for a handler, 1024 messages or 8 MiB that wait for the transport, 128 pending
-  acknowledgements of 30 s each. Node's client has none of them but its 10 attachments.
-- A lost session is not opened again yet.
+  acknowledgements of 30 s each. Node's client has none of them but its 10 attachments. A session that ends
+  for one of these limits is a lost one: the client reconnects.
+
+The client reconnects after every end of this table but the first two.
 
 | End of the connection | `OnDisconnect` gets | Node gives |
 | --- | --- | --- |

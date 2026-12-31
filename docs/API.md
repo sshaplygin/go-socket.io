@@ -21,7 +21,7 @@ errors of the application (2.3S, stage S2: `Namespace.OnError`, `AckError`, `Con
 `Namespace.Commands`, `BroadcastOperator.SendPacket` and `Socket.Flush`), the factory of the
 in-memory adapter (5L-B, stage B3: `MemoryAdapter`), the observation of the server (5L-B,
 stage B1: `Server.Observe`, `Server.Snapshot`, `Server.Namespaces` and `Socket.Snapshot`) and the
-Go client without its reconnection (2.3C, stage C2: package `client`).
+Go client (2.3C, stages C2 and C3: package `client`).
 Behaviour is specified in
 [ROADMAP.md](ROADMAP.md) (sections 2.0 to 2.4) and, once it exists, in the godoc of each
 declaration. This file lists signatures and does not restate behaviour. A signature
@@ -229,8 +229,8 @@ reference is the godoc of the package; here only what binds other stages:
 
 ### Package `client`
 
-The Go client (2.3C, stage C2). It has the v1 names of ROADMAP 2.3 *v1 continuity*; the behaviour is in
-its godoc. The reconnection options and callbacks are declared by stage C3.
+The Go client (2.3C, stages C2 and C3). It has the v1 names of ROADMAP 2.3 *v1 continuity*; the behaviour is in
+its godoc.
 
 | File | Declaration | Signature |
 | --- | --- | --- |
@@ -242,11 +242,13 @@ its godoc. The reconnection options and callbacks are declared by stage C3.
 | `client/client.go` | `Client.OnConnect` | `(*Client) OnConnect(f func(ctx context.Context, cl *Client) error)` |
 | `client/client.go` | `Client.OnDisconnect` | `(*Client) OnDisconnect(f func(ctx context.Context, cl *Client, reason string))` |
 | `client/client.go` | `Client.OnError` | `(*Client) OnError(f func(ctx context.Context, cl *Client, err error))` |
+| `client/reconnect.go` | `Client.OnReconnectAttempt`, `Client.OnReconnect` | `(*Client) OnReconnectAttempt(f func(attempt int))`; `(*Client) OnReconnect(f func(attempt int))` |
+| `client/reconnect.go` | `Client.OnReconnectError`, `Client.OnReconnectFailed` | `(*Client) OnReconnectError(f func(err error))`; `(*Client) OnReconnectFailed(f func())` |
 | `client/client.go` | `Client.RegisterEvent` | `(*Client) RegisterEvent(name string, h socketio.ClientRawHandler) error` |
 | `client/client.go` | `Client.SendPacket` | `(*Client) SendPacket(ctx context.Context, p parser.Packet) error` |
 | `client/client.go` | `Client.RequestAck` | `(*Client) RequestAck(ctx context.Context, p parser.Packet) (parser.Arguments, error)` |
 | `client/options.go` | `Option` | `type Option func(*options)` |
-| `client/options.go` | options | `WithPath(string)`, `WithQuery(url.Values)`, `WithHeader(http.Header)`, `WithAuth(json.RawMessage)`, `WithTimeout(time.Duration)`, `WithCloseTimeout(time.Duration)`, `WithWriteBufferSize(int)`, `WithMaxMessageSize(int64)`, `WithLogger(*slog.Logger)`, `WithTransports(...transport.Transport)`; each returns an `Option` |
+| `client/options.go` | options | `WithPath(string)`, `WithQuery(url.Values)`, `WithHeader(http.Header)`, `WithAuth(json.RawMessage)`, `WithTimeout(time.Duration)`, `WithCloseTimeout(time.Duration)`, `WithWriteBufferSize(int)`, `WithMaxMessageSize(int64)`, `WithLogger(*slog.Logger)`, `WithTransports(...transport.Transport)`, `WithReconnection(bool)`, `WithReconnectionAttempts(int)`, `WithReconnectionDelay(time.Duration)`, `WithReconnectionDelayMax(time.Duration)`, `WithRandomizationFactor(float64)`; each returns an `Option` |
 | `client/errors.go` | errors | `ErrEmptyAddr`, `ErrConnectTimeout`; the others are those of the root package |
 
 ### Engine.IO hook fields
@@ -364,7 +366,6 @@ defined by the stage named; all are additions to the frozen declarations.
 | Delivery of a received `ServerSideEmit` to application handlers, and acknowledgements of server-side emits | 4b, additively |
 | Further broadcast flags: compress, timeout | a later stage, additive |
 | The v1 features required by M3 ([ROADMAP 2.3F](ROADMAP.md#23f-v1-features-required-by-m3)): `Socket.LastRooms`; `Socket.Volatile`, `BroadcastOperator.Volatile`, `BroadcastFlags.Volatile`, `VolatileDeliverer`, `ErrVolatileDropped`; `DynamicNamespace`, `Server.NamespaceFunc`, `Server.DynamicNamespaces`, `Namespace.Pattern`, `ObserveNamespaceRemoved`, the `Pattern` field of `SocketInfo`, `BroadcastInfo` and `AdapterMessage`; in `client/`, `Client.Socket`, `Client.Volatile` and `Socket` | 2.3F |
-| In `client/`: `WithReconnection`, `WithReconnectionAttempts`, `WithReconnectionDelay`, `WithReconnectionDelayMax`, `WithRandomizationFactor`; `Client.OnReconnectAttempt`, `Client.OnReconnect`, `Client.OnReconnectError`, `Client.OnReconnectFailed` | 2.3C, stage C3 |
 | The root additions of the Admin UI, all declared: the declarations of `observer.go`, `commands.go` and `MemoryAdapter`, and `Socket.Snapshot`; `docs/ADMIN_UI.md`, written by 5L-A, owns their contract | 5L-B (B1 to B3) |
 | The legacy fields of `engineio.Options` outside the two above, including `WriteBufferSize` | 2.1 |
 | `parser.Format` with `FormatJSON` (the zero value) and `FormatMessagePack`, `parser.EncodeMessagePack` and `parser.DecodeMessagePack`; the field `Options.Parser` and the client option `WithParser` ([ROADMAP 2.3M](ROADMAP.md#23m-opt-in-messagepack-parser)) | 2.3M, after M3A |

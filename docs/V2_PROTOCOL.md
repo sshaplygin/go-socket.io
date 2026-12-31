@@ -77,8 +77,9 @@ described in [PROTOCOL.md](PROTOCOL.md#engineio-protocol-v3).
   before a `PING` that is the deadline of the last `PONG` or, before the first `PING`, of the creation
   of the session, which on polling comes before `ConnInitor` runs. When such a body is not complete by
   then, it ends the session at the ping timeout itself, or earlier by the time that the `PING` was late
-  or that `ConnInitor` took, with reason `transport error` or `ping timeout`. Writes are bounded by the
-  write timeout below. A `PONG` counts only as the answer to a `PING` that has been written, and
+  or that `ConnInitor` took, with reason `transport error` or `ping timeout`. For the same reason a
+  polling session whose `ConnInitor` runs longer than `pingTimeout` ends with `ping timeout` before its
+  first `PING`. Writes are bounded by the write timeout below. A `PONG` counts only as the answer to a `PING` that has been written, and
   once; any other one is ignored. A polling client that sends `PONG`s and never polls gets no
   `PING`, so its session ends with `ping timeout`, where the Node server lets each `PONG`
   extend it: there a `PONG` ends the wait also for a `PING` that the client has not got, and one that

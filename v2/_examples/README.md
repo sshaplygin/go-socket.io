@@ -81,7 +81,8 @@ make examples        # vet, format, lint and tests of every example
 ```
 
 `chat-test.mjs` starts each example with the chat, uses it with `socket.io-client` 4 on polling, on
-websocket and with the upgrade, and ends it with SIGTERM. For one example:
+websocket and with the upgrade, and ends it with SIGTERM, when a client over polling has a message that it has
+not fetched. It also checks `/ready` of `graceful-shutdown` and the profiles of `pprof`. For one example:
 
 ```sh
 node v2/_examples/chat-test.mjs v2/_examples/gin-gonic

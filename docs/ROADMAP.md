@@ -253,8 +253,8 @@ Lifecycle contract, implemented in 2.1/2.3 and instrumented in 2.4:
   the server, 2.3C in the client): it keeps calling `engineio.Conn.NextReader`, which
   processes PING and PONG inside the call (no reader goroutine in `engineio`), never
   runs user code inline and never blocks on a full handler queue (overflow follows the
-  2.3 *Resource limits*). A reader that stalls longer than `pingTimeout` after a PING
-  (server) or `pingInterval + pingTimeout` (client) ends the session with
+  2.3 *Resource limits*). A reader that stalls past the ping timeout (server) or for longer
+  than `pingInterval + pingTimeout` (client) ends the session with
   `ping timeout`. A bounded worker queue per namespace socket runs
   user events sequentially in receive order; namespace auth/middleware also run off
   the reader with a bounded connect deadline. A blocked handler cannot stop heartbeat

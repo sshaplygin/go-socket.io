@@ -16,7 +16,16 @@ import (
 
 // Options is options to create a server.
 type Options struct {
-	PingTimeout  time.Duration
+	// PingTimeout is how long the server waits for the PONG that answers a PING before it
+	// closes the session with reason ClosePingTimeout. The first other packet that arrives in
+	// full during the wait starts it again, once for each PING, as on the Node server, and so
+	// does the switch of an upgrade. Without a PONG the session therefore ends within twice
+	// PingTimeout of a PING, or three times when it is upgraded in that time. Conn.NextReader
+	// says what the reader of the application must do. Zero means 60 s.
+	PingTimeout time.Duration
+
+	// PingInterval is the time from the handshake, and from each PONG, to the next PING. Other
+	// packets do not move it. Zero means 20 s.
 	PingInterval time.Duration
 
 	// UpgradeTimeout bounds an upgrade: the probe and UPGRADE must both arrive within it

@@ -643,6 +643,12 @@ are recorded in Git commits and PRs; see the [contribution policy](../CONTRIBUTI
 
 ### Fixed
 
+- The server gives a client whose `PONG` is late more time when another packet has arrived meanwhile, as
+  the Node server does: the first packet other than a `PONG` that arrives in full while the `PONG` is due
+  starts `PingTimeout` again, once for each `PING`, and so does the switch of an upgrade. Before, only a
+  `PONG` within `PingTimeout` of the `PING` kept the session, so a slow uplink could end that of a
+  correct client. A client that never answers loses its session within twice `PingTimeout` of a `PING`,
+  three times when it upgrades in that time.
 - A websocket connection over TLS whose peer does not read is closed at most two seconds after
   `Close`, as over TCP. Before, it could stay open for six, because `crypto/tls` gives its
   `close_notify` five seconds.

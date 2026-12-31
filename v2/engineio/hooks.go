@@ -78,7 +78,8 @@ type HandshakeResult struct {
 type CloseReason string
 
 // The close reasons. SessionClose can also get a reason that the application gave to
-// Lifecycle.CloseWithReason, cut at 1024 bytes.
+// Lifecycle.CloseWithReason, cut at 1024 bytes. Options.PingTimeout says when a session ends with
+// ClosePingTimeout; a read that fails after the read deadline of the heartbeat gives it too.
 const (
 	CloseTransportClose     CloseReason = "transport close"
 	CloseTransportError     CloseReason = "transport error"

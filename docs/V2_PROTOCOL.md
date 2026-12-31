@@ -46,22 +46,28 @@ described in [PROTOCOL.md](PROTOCOL.md#engineio-protocol-v3).
 - Heartbeat: the server sends `PING` (`2`)
   `pingInterval` after the handshake and `pingInterval` after each `PONG` (`3`), as the Node
   server does, and closes the session with reason `ping timeout` when no `PONG` arrives within
-  `pingTimeout` of a `PING`. Control packets are processed by the connection's reader, so the
+  `pingTimeout` of a `PING`. The first packet other than a `PONG` that arrives in full while the
+  `PONG` is due starts `pingTimeout` again, once for each `PING`, as on the Node server: so a client
+  whose uplink holds the `PONG` back behind a message keeps its session. Such a packet can be of any
+  type but the client `PING` and `CLOSE`, which end the session; it counts also when the `PING`
+  still waits for a poll. A packet before the `PING`, or one that is not complete before the timeout,
+  does not count. The switch of an upgrade starts `pingTimeout` again too, because
+  `engine.io-client` sends no `PONG` between the answer to its probe and `UPGRADE`; the probe itself
+  does not count. A client that never answers therefore loses its session within twice `pingTimeout`
+  of a `PING`, or three times when the session is upgraded in that time. The Node server stops the
+  timeout at `UPGRADE` and waits for that `PONG` without a bound. Control packets are processed by the connection's reader, so the
   heartbeat holds only while the application keeps reading; the contract is the godoc of
   `engineio.Conn.NextReader` and [ROADMAP.md](ROADMAP.md#20-generic-api-and-lifecycle-contract)
   (2.0). The transport read deadline is a backstop for reads the ping timeout cannot
-  interrupt, such as a polling POST body read: each `PING` and each `PONG` moves it to
-  `pingInterval + pingTimeout` from then, so it expires no earlier than `pingInterval` after
+  interrupt, such as a polling POST body read: each `PING`, each new start of the timeout and each
+  `PONG` moves it to `pingInterval + pingTimeout` from then, so it expires no earlier than `pingInterval` after
   the ping timeout of the outstanding `PING`, however late that `PING` was sent. A read that
   fails after it closes the session with reason `ping timeout`; writes are bounded by the
   write timeout below. A `PONG` counts only as the answer to a `PING` that has been written, and
   once; any other one is ignored. A polling client that sends `PONG`s and never polls gets no
   `PING`, so its session ends with `ping timeout`, where the Node server lets each `PONG`
-  extend it. Only a `PONG` ends the wait: the Node server also starts `pingTimeout` again, once for each
-  `PING`, when another packet has arrived in full while the `PONG` is due. So a client whose message
-  arrives in that time, and its `PONG` later than `pingTimeout` after the `PING` but within `pingTimeout`
-  of the message, keeps its session there and loses it here. A message that itself arrives later than
-  `pingTimeout` after the `PING`, with the `PONG` behind it, costs the session on both. A `PING` from the
+  extend it: there a `PONG` ends the wait also for a `PING` that the client has not got, and one that
+  comes when none is due moves the next `PING` to `pingInterval` after it. A `PING` from the
   client is not answered: it closes the session with reason `transport error` and
   `invalid heartbeat direction`, as on the Node server. The Go client (`engineio/client`)
   sends no `PING`; its `NextReader` answers each `PING` with `PONG`, and when no `PING`

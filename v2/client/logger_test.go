@@ -192,14 +192,14 @@ func testClientRecords(t *testing.T, tr transport.Transport, registered bool) {
 	expect("DEBUG|socketio: packet dropped|/|ACK")
 
 	// The end of a session has its record at WARN: OnError does not get it.
-	p.send(`2["fail",secret-payload]`)
+	p.ends(`2["fail",secret-payload]`)
 	expect("WARN|socketio: unhandled error|||" + parser.ErrInvalid.Error())
 
 	// Nobody waits for the answer to a reconnection.
-	session().send(`4{"message":"no entry","data":"secret-data"}`)
+	session().ends(`4{"message":"no entry","data":"secret-data"}`)
 	expect(level + unhandled + "|no entry")
 	p, result = dialed()
-	p.send(`4{"message":"no entry","data":"secret-data"}`)
+	p.ends(`4{"message":"no entry","data":"secret-data"}`)
 	require.EqualError(t, receive(t, result), "no entry")
 	expect("DEBUG" + unhandled + "|no entry")
 
@@ -215,12 +215,13 @@ func testClientRecords(t *testing.T, tr transport.Transport, registered bool) {
 	require.NoError(t, receive(t, result))
 	p.send(`2["block","secret-payload"]`)
 	receive(t, blocked)
-	for range maxHandlerEvents + 1 {
+	for range maxHandlerEvents {
 		p.send(`2["block","secret-payload"]`)
 	}
+	p.ends(`2["block","secret-payload"]`)
 	expect("WARN" + unhandled + "|" + errHandlerQueueFull.Error())
 	p = session()
-	p.send("1")
+	p.ends("1")
 	expect("WARN" + unhandled + "|" + errDisconnected.Error())
 	f.ended()
 	out.harmless(t)

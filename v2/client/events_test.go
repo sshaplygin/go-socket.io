@@ -42,7 +42,7 @@ func TestClientSetters(t *testing.T) {
 	set("third") // on a connected client
 	p.send(`2["fail"]`)
 	calls.expect(t, "third private true")
-	p.send("1")
+	p.ends("1")
 	calls.expect(t, "third server namespace disconnecttrue <nil>")
 
 	f.cl.OnConnect(nil)
@@ -154,7 +154,7 @@ func TestClientOnConnect(t *testing.T) {
 				p := f.connect("a")
 				calls.expect(t, "connect")
 				p.send(`2["e"]`)
-				p.send("1")
+				p.ends("1")
 				calls.expect(t, tc.want...)
 				f.rested(calls)
 				require.Equal(t, "closed", p.next(), "no DISCONNECT")
@@ -288,7 +288,7 @@ func TestClientEvents(t *testing.T) {
 		require.ErrorIs(t, late.Respond(bg, socketio.RawEvent{}.Args), errAnswered)
 		p.send(`28["raw"]`)
 		old := receive(t, acks)
-		p.send("1")
+		p.ends("1")
 		calls.expect(t, "disconnect: "+serverDisconnect)
 		p = f.connect("b")
 		require.ErrorIs(t, old.Respond(bg, socketio.RawEvent{}.Args), socketio.ErrSocketClosed, "its connection has ended")
@@ -300,7 +300,7 @@ func TestClientEvents(t *testing.T) {
 		overTransports(t, func(t *testing.T, tr transport.Transport) {
 			for _, blocked := range []bool{false, true} {
 				for name, end := range map[string]func(*peer){
-					serverDisconnect: func(p *peer) { p.send("1") },
+					serverDisconnect: func(p *peer) { p.ends("1") },
 					"lost":           func(p *peer) { require.NoError(t, p.conn.Close()) },
 				} {
 					t.Run(fmt.Sprint(name, blocked), func(t *testing.T) {
@@ -431,7 +431,7 @@ func TestClientPackets(t *testing.T) {
 			f := start(t, tr, engineio.Options{})
 			for _, packet := range []string{"0", "0{}", `0{"sid":""}`, `0{"sid":5}`} {
 				p, result := f.dialed()
-				p.send(packet)
+				p.ends(packet)
 				err := receive(t, result)
 				require.ErrorIs(t, err, socketio.ErrSocketClosed)
 				require.ErrorContains(t, err, parseError)
@@ -448,7 +448,7 @@ func TestClientPackets(t *testing.T) {
 			require.NoError(t, f.cl.SendPacket(bg, event(`["held"]`)))
 			p, result := f.dialed()
 			p.send(`2["e"]`)
-			p.send(`4{"message":"no","data":"secret"}`)
+			p.ends(`4{"message":"no","data":"secret"}`)
 			require.EqualError(t, receive(t, result), "no")
 			calls.expect(t, "error: no")
 			f.ended()
@@ -456,7 +456,7 @@ func TestClientPackets(t *testing.T) {
 			f.rested(calls)
 			f.cl.OnError(nil)
 			p, result = f.dialed()
-			p.send(`4{"message":"no"}`)
+			p.ends(`4{"message":"no"}`)
 			require.EqualError(t, receive(t, result), "no")
 			line := "DEBUG socketio: unhandled error nsp=/ err=no"
 			f.logged(line, line)
@@ -475,7 +475,7 @@ func TestClientPackets(t *testing.T) {
 			require.Equal(t, socketio.SocketID("a"), f.cl.ID())
 			p.send(`2["e",1]`)
 			calls.expect(t, "event 1")
-			p.send("1")
+			p.ends("1")
 			calls.expect(t, "disconnect: "+serverDisconnect)
 			require.Equal(t, "closed", p.next(), "no DISCONNECT")
 			f.ended()

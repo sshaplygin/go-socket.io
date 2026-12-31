@@ -11,20 +11,11 @@ import (
 	"github.com/sshaplygin/go-socket.io/v2/engineio"
 )
 
-// TestSkeletonRuntimeIsExplicitlyUnavailable pins that nothing in the skeleton
-// pretends to work: every operation that needs a client reports ErrNotImplemented.
-func TestSkeletonRuntimeIsExplicitlyUnavailable(t *testing.T) {
+// TestDescriptorNames checks that a descriptor keeps its name.
+func TestDescriptorNames(t *testing.T) {
 	e, a := sio.NewEvent[string]("event"), sio.NewAckEvent[string, int]("ack")
 	if e.Name() != "event" || a.Name() != "ack" {
 		t.Fatal("descriptor name lost")
-	}
-	checks := map[string]error{
-		"Event.HandleClient": e.HandleClient(nil, nil), "AckEvent.HandleClient": a.HandleClient(nil, nil),
-	}
-	for name, err := range checks {
-		if !errors.Is(err, sio.ErrNotImplemented) {
-			t.Errorf("%s: got %v, want ErrNotImplemented", name, err)
-		}
 	}
 }
 

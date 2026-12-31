@@ -5,8 +5,8 @@ import (
 	"errors"
 )
 
-// ErrNotImplemented is returned by every operation whose runtime has not landed yet: those
-// that need a client (roadmap 2.3C). An operation that returns it has no effect.
+// ErrNotImplemented marks an operation whose runtime does not exist, which then has no effect.
+// No operation of this package returns it.
 var ErrNotImplemented = errors.New("socketio: not implemented in the v2 API skeleton")
 
 // Sentinel errors of the runtime contract (roadmap 2.3), for errors.Is.

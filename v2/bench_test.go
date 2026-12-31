@@ -299,6 +299,35 @@ func BenchmarkIdleSocket(b *testing.B) {
 	}
 }
 
+// BenchmarkSocketEnd ends a connected socket, each on a session of its own, in the room of its ID
+// and in rooms more that 99 other sockets share: the step that takes the socket out of the adapter
+// and of the namespace, and the function of OnDisconnect on the goroutine of the socket. The
+// connection and the joins are not measured.
+func BenchmarkSocketEnd(b *testing.B) {
+	const batch = 1000 // bounds the memory of the benchmark
+	for _, rooms := range []int{0, 8} {
+		b.Run(fmt.Sprintf("rooms=%d", rooms), func(b *testing.B) {
+			srv, n := quietServer(b, Options{})
+			require.NoError(b, n.OnDisconnect(func(context.Context, *Socket, string) {}))
+			b.ReportAllocs()
+			for done := 0; done < b.N; done += batch {
+				b.StopTimer()
+				sockets := quietSockets(b, srv, min(batch, b.N-done))
+				for i, s := range sockets {
+					for r := range rooms {
+						require.NoError(b, s.Join(Room(fmt.Sprintf("room %d/%d", r, i/100))))
+					}
+				}
+				b.StartTimer()
+				for _, s := range sockets {
+					s.ses.end(reasonTransportClose)
+				}
+				<-srv.userCode.returned()
+			}
+		})
+	}
+}
+
 // BenchmarkHandlerQueue fills the handler queue of a socket whose handler blocks. B/op is not
 // what was allocated but what the full queue holds, to compare with the bytes that count
 // towards Options.HandlerQueueBytes (8 MiB).

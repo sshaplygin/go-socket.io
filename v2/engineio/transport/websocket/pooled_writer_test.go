@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"net"
 	"net/url"
+	"slices"
 	"testing"
 	"time"
 
@@ -20,17 +21,21 @@ import (
 // serves the messages of 32755 to 65522 bytes of every connection of the process with it.
 const pooledMessage = 65532
 
-// bufferConn records the end of the buffer that the last write came from, fails the write with err
-// when it is set, and has no peer.
+// bufferConn records the end of the buffer that the last write came from, calls during in the write when
+// it is set, fails the write with err when it is set, and has no peer.
 type bufferConn struct {
 	sourceConn
-	err error
-	end *byte
+	during func()
+	err    error
+	end    *byte
 }
 
 func (c *bufferConn) Write(p []byte) (int, error) {
 	buf := p[:cap(p)]
 	c.end = &buf[len(buf)-1]
+	if c.during != nil {
+		c.during()
+	}
 	return len(p), c.err
 }
 
@@ -86,6 +91,19 @@ func TestFailedWriteStaysOnItsConnection(t *testing.T) {
 	}
 }
 
+// buffersInUse writes a message of 40000 bytes on each of n connections, every one while the write before
+// it is in progress, and returns the ends of their buffers. The writes hold n writers at the same time, so
+// one that lies in the pool behind others is found too.
+func buffersInUse(t *testing.T, clientSide bool, n int) (ends []*byte) {
+	t.Helper()
+	c := &bufferConn{}
+	if n > 1 {
+		c.during = func() { ends = buffersInUse(t, clientSide, n-1) }
+	}
+	require.NoError(t, writeText(t, defaultConn(t, c, clientSide), 40000))
+	return append(ends, c.end)
+}
+
 // TestFailedWriterIsNotReused: no connection gets the writer of a write that failed. Its buffer stands
 // for the writer, so the test does not need a library that keeps the error in a pooled writer. Several
 // rounds, for the reason above.
@@ -94,10 +112,10 @@ func TestFailedWriterIsNotReused(t *testing.T) {
 	for _, clientSide := range []bool{false, true} {
 		t.Run(fmt.Sprintf("client %v", clientSide), func(t *testing.T) {
 			for range 50 {
-				failing, healthy := &bufferConn{err: broken}, &bufferConn{}
+				failing := &bufferConn{err: broken}
 				require.ErrorIs(t, writeText(t, defaultConn(t, failing, clientSide), pooledMessage), broken)
-				require.NoError(t, writeText(t, defaultConn(t, healthy, clientSide), 40000))
-				if failing.end == nil || failing.end == healthy.end {
+				require.NotNil(t, failing.end)
+				if slices.Contains(buffersInUse(t, clientSide, 4), failing.end) {
 					t.Fatal("a connection writes with the writer whose write has failed on another one")
 				}
 			}

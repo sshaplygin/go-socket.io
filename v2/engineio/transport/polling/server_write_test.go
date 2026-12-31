@@ -87,9 +87,12 @@ func TestServerGetFlushErrorDuringWrite(t *testing.T) {
 // WriteTimeout, by an earlier deadline set through SetWriteDeadline, which bounds the
 // wait for the poll as well, and by a shorter http.Server.WriteTimeout, which the
 // transport never extends: a body written after that deadline fails at once. The client
-// sends a GET and never reads; a 16 MiB body, written in parts (splitwrite.Listener),
+// sends a GET and reads one byte; a 16 MiB body, written in parts (splitwrite.Listener),
 // exceeds what the loopback socket buffers hold. The writer fails within the bound plus a
-// 3 s margin, below the 10 s default.
+// 3 s margin, below the 10 s default, from the start of the body write. The client sees that
+// start: it waits for the first byte, or for the end of the connection when the deadline
+// passed before the write. What the writer does before, on a body of 16 MiB, takes as long
+// as the machine needs and has no bound of the transport.
 //
 // The deadline of SetWriteDeadline is set once the poll waits and the packet is ready,
 // just before the hand-over, so that it normally passes during the body write. On a
@@ -143,12 +146,15 @@ func TestServerBodyWriteDeadline(t *testing.T) {
 			t.Cleanup(func() { _ = c.Close() })
 			_, err = io.WriteString(c, "GET /?transport=polling HTTP/1.1\r\nHost: x\r\n\r\n")
 			require.NoError(t, err)
+			require.NoError(t, c.SetReadDeadline(time.Now().Add(30*time.Second)))
+			_, err = c.Read(make([]byte, 1))
+			require.NotErrorIs(t, err, os.ErrDeadlineExceeded, "the body write has not started")
 
 			select {
 			case res := <-written:
 				require.ErrorIs(t, res.err, os.ErrDeadlineExceeded)
 				require.GreaterOrEqual(t, time.Since(res.since), bound)
-			case <-time.After(tc.delay + bound + margin):
+			case <-time.After(bound + margin):
 				t.Fatal("the body write is not bounded")
 			}
 		})

@@ -697,6 +697,7 @@ func TestDynamicNamespaces(t *testing.T) {
 		again := f.connect(p, "/x")
 		require.NotSame(t, n, again.nsp)
 		names := map[SocketID]string{s.ID(): "s", again.ID(): "again"}
+		f.idle() // an observer learns of the socket behind the ack
 		require.Equal(t, []string{
 			"namespace /x", "connected s /x [s]", "disconnected s /x [s] (client namespace disconnect)", "removed /x",
 			"namespace /x", "connected again /x [again]",
@@ -1325,6 +1326,7 @@ func TestDynamicNamespaces(t *testing.T) {
 		f.waitStack("(*Server).create(")
 		goOn()
 		again := ackedID(t, "0/x,", p.next())
+		f.idle() // an observer learns of the socket behind the ack
 		var kinds []string
 		for _, line := range seen.take(map[SocketID]string{again: "again"}) {
 			kinds = append(kinds, strings.Fields(line)[0])

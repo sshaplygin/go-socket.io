@@ -200,7 +200,7 @@ have none.
 | Hook | Called | Context |
 | --- | --- | --- |
 | `ConnectStart` | for a CONNECT whose task starts, before the first middleware, and for one that is refused, after the CONNECT_ERROR was queued | of the socket, or of the session for a refused CONNECT |
-| `ConnectEnd` | when that CONNECT has its answer or ends without one, and the function of the application that ran has returned; a nil error means that the CONNECT ack was queued, and only then the socket counts as connected | that `ConnectStart` returned; it can be done, because the socket or the session can have ended |
+| `ConnectEnd` | when that CONNECT has its answer or ends without one, and the `Match`, the middleware or the `OnConnect` that ran for it has returned; the `Setup` and the `AdapterFactory` of a dynamic namespace can outlast it. A nil error means that the CONNECT ack was queued, and only then the socket counts as connected | that `ConnectStart` returned; it can be done, because the socket or the session can have ended |
 | `Disconnect` | once for each `ConnectEnd` without an error, with the reason and the time from the ack to the end, after the last `EventEnd` of the socket and before `Namespace.OnDisconnect` | of the socket, not cancelled |
 | `EventStart` | for each event that the socket has queued, when it is its turn, also when it has no handler, does not decode or is discarded because the socket has ended | of the socket, thus done for a discarded event |
 | `EventEnd` | after the handler has returned and its acknowledgement was queued, before `Namespace.OnError`; for a discarded event right after `EventStart`. The time is that since the arrival of the event | that `EventStart` returned; it can be done, because the socket can have ended |
@@ -225,7 +225,7 @@ none.
 its task starts, and none when the session ends or another CONNECT takes its place before. Neither
 has one that arrives while the session drains or whose answer does not fit in the outbound queue,
 which gives `WriteBufferFull`. The deadline answers the client at once, but `ConnectEnd` waits for
-the function that still runs. Its error is that of the middleware or `OnConnect`,
+the middleware or the `OnConnect` that still runs. Its error is that of the middleware or `OnConnect`,
 `context.DeadlineExceeded` for `Options.ConnectTimeout`, the reason of a refusal, or one that
 matches `ErrSocketClosed` and names the disconnect reason, when the CONNECT ended without an
 answer. A refused CONNECT has no `SocketID`, and its two hooks come one directly after the other.
@@ -233,7 +233,10 @@ answer. A refused CONNECT has no `SocketID`, and its two hooks come one directly
 **Dynamic namespaces.** With a rule of `Server.NamespaceFunc`, a CONNECT to a name that is not
 registered has a task as any other. `ConnectStart` is called before `Match`, with neither `SocketID`
 nor `Pattern`; what it returns is the context of `Match`, of the middleware and of `OnConnect`, and not
-of `Setup`, which can serve several clients. `ConnectEnd` has the `Pattern` once a rule has matched, and
+of `Setup`, which can serve several clients. `ConnectEnd` waits for a `Match` that still runs as for a
+middleware. It does not wait for `Setup` and the `AdapterFactory`: they create the namespace for every
+client, and go on when the CONNECT ends, so its time is not theirs and what they use cannot be freed in
+the hook. `ConnectEnd` has the `Pattern` once a rule has matched, and
 the `SocketID` once the namespace exists. Its error matches `ErrUnknownNamespace` for every CONNECT that
 ended before a rule had matched, for example with `context.DeadlineExceeded` too, and for one that found
 `DynamicNamespace.Max` reached. When `Setup` or the `AdapterFactory` failed, it is their error. No hook
@@ -453,7 +456,9 @@ events included, except:
 
 - the CONNECT of a client that has more than the name of its namespace and the comma behind it: the
   rest is its credentials;
-- in both directions, every packet of a namespace in `Options.PreviewExclude`;
+- in both directions, every packet of a namespace in `Options.PreviewExclude`, which has names and
+  no `Pattern` of a rule: the namespaces that a rule creates are excluded by an
+  `Options.Engine.PayloadRedactor` only, which returns nothing for them;
 - an envelope whose namespace cannot be told because its header is malformed or has no comma
   behind the name, or whose name has a brace, as in the answer to a CONNECT without that comma;
 - an attachment whose envelope is not shown. It is a packet of its own without a namespace and goes

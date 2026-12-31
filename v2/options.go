@@ -26,7 +26,9 @@ import (
 // PreviewExclude, attachments included. The payloads of all other events are shown. An
 // Engine.PayloadRedactor gets every packet and can show less of these, not more.
 //
-// PreviewExclude has namespace names in the form that Server.Namespace takes. It does not hide
+// PreviewExclude has namespace names in the form that Server.Namespace takes, and no
+// DynamicNamespace.Pattern. To leave out the namespaces that a rule creates, whose names are not known
+// before, set an Engine.PayloadRedactor that returns nothing for them. PreviewExclude does not hide
 // the names of events in the records and hooks of this package.
 //
 // Logger receives the records of the server and of its Engine.IO server, sessions and

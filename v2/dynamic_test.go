@@ -438,6 +438,82 @@ func TestDynamicNamespaces(t *testing.T) {
 		require.Zero(t, f.counted("p"))
 	})
 
+	// A client that leaves out the comma has its credentials in the name. Nobody gets them when the
+	// namespace was not created, in the text of the error either, however the name is matched.
+	t.Run("credentials in the name", func(t *testing.T) {
+		const packet, shown = `0/room/1{"token":"SECRET"}`, `/room/1{...`
+		failure := errors.New("down")
+		for name, fail := range map[string]struct{ setup, factory func() error }{
+			"Setup":   {setup: func() error { return failure }},
+			"factory": {factory: func() error { return failure }},
+		} {
+			serve := func(t *testing.T, before func()) (*fixture, *observer) {
+				o := &observer{}
+				opts := Options{ConnectTimeout: time.Hour, Adapter: func(ctx context.Context, n *Namespace) (Adapter, error) {
+					if fail.factory != nil {
+						before()
+						return nil, fail.factory()
+					}
+					return MemoryAdapter(ctx, n)
+				}}
+				o.watch(&opts)
+				f := start(t, opts)
+				f.rule(DynamicNamespace{Pattern: "p", Match: under("/room/"), Setup: func(context.Context, *Namespace) error {
+					if fail.setup != nil {
+						before()
+						return fail.setup()
+					}
+					return nil
+				}})
+				return f, o
+			}
+			records := []string{`WARN socketio: unhandled error nsp=` + shown + ` err=socketio: namespace "` + shown + `": down`}
+
+			t.Run(name, func(t *testing.T) {
+				f, o := serve(t, func() {})
+				p := f.dial(nil)
+				p.send(packet)
+				require.Equal(t, `4/room/1{"token":"SECRET"},`+internalError, p.next())
+				f.settled(f.session(p.conn.ID()))
+				require.Equal(t, records, f.log.all())
+				require.Equal(t, []string{shown + ` pattern="" socket=false`}, o.infos("ConnectStart"))
+				require.Equal(t, []string{shown + ` pattern="p" socket=false socketio: namespace "` + shown + `": down`}, o.infos("ConnectEnd"))
+				require.ErrorIs(t, of[error](o.find("ConnectEnd")[0]), failure)
+			})
+			t.Run(name+" without a CONNECT", func(t *testing.T) {
+				entered, release := make(chan struct{}), make(chan struct{})
+				f, _ := serve(t, func() { close(entered); <-release })
+				p := f.dial(nil)
+				p.send(packet)
+				receive(t, entered)
+				f.session(p.conn.ID()).end(reasonTransportClose)
+				receive(t, f.srv.userCode.returned())
+				close(release)
+				require.Eventually(t, func() bool { return len(f.log.all()) > 0 }, waitFor, time.Millisecond)
+				require.Equal(t, records, f.log.all())
+			})
+		}
+
+		// Shutdown returns the error of an adapter that came too late.
+		t.Run("late adapter", func(t *testing.T) {
+			entered, release := make(chan struct{}), make(chan struct{})
+			a := &watchedAdapter{closing: func() error { return failure }}
+			f := start(t, Options{ConnectTimeout: time.Hour, Adapter: func(ctx context.Context, n *Namespace) (Adapter, error) {
+				close(entered)
+				<-release
+				return a.factory(ctx, n)
+			}})
+			f.rule(DynamicNamespace{Pattern: "p", Match: under("/room/")})
+			p := f.dial(nil)
+			p.send(packet)
+			receive(t, entered)
+			f.srv.begin()
+			close(release)
+			require.EqualError(t, f.srv.Shutdown(bg), `socketio: namespace "`+shown+`": close adapter: down`)
+			f.srv.closeErrs = nil // for the cleanup
+		})
+	})
+
 	t.Run("Max", func(t *testing.T) {
 		const places = 10
 		f := start(t, Options{})

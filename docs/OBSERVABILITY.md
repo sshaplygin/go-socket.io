@@ -355,8 +355,10 @@ adapter gets the context that `BroadcastStart` returned, with its deadline.
 all. A client chooses the names of the events that it sends and of the namespace of a CONNECT, and
 such a name can be as long as `Options.MaxEventBytes` permits. A CONNECT without the comma behind the
 name, such as `0/admin{"token":"T"}`, asks for a namespace that does not exist and whose name has the
-payload in it: the hooks and the records have such a name up to the first brace, here `/admin{...`. The
-name of a namespace that a rule has created is whole there: `Match` has accepted it.
+payload in it: the hooks and the records have such a name up to the first brace, here `/admin{...`, in
+the text that the server gives an error too. What the error of `Setup` or of the `AdapterFactory` says
+is not changed, so leave the name out of it. The name of a namespace that a rule has created is whole
+there: `Match` has accepted it.
 An error can quote the payload of a client: that of a payload that does not decode, whose value the
 records leave out, and the `AckError` with which a client answered `EmitWithAck`. Its code and message are
 text of the client, and the records have them.

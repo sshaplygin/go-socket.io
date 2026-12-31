@@ -10,6 +10,9 @@ are recorded in Git commits and PRs; see the [contribution policy](../CONTRIBUTI
 
 ### Added
 
+- `_examples/client` (roadmap 2.5D) joins the chat of another example with package `client`: it reconnects,
+  prints a rejection and ends on SIGINT and SIGTERM. `TestFrameworkSmoke` in `_examples/smoke` logs in to
+  the chat on `net/http`, gin, echo, iris and GoFrame with the Go client over websocket, in `make examples`.
 - `TestGoClientNodeServer`, the Go client against `socket.io` 4.8.4 over polling and websocket, in `make
   conformance` (roadmap 2.3C, stage C4); a runnable example of package `client`; the records of the client
   in docs/OBSERVABILITY.md, with tests of their level, their logger and their content.
@@ -46,8 +49,7 @@ are recorded in Git commits and PRs; see the [contribution policy](../CONTRIBUTI
   `gin-gonic`, `go-echo`, `graceful-shutdown`, `iris` and `pprof` use the v2 API, and their page
   `socket.io-client` 4.8.4. `_examples/gradual-migration` serves the clients of v1 and v2 on one URL.
   `make examples` tests them with `socket.io-client` 4, the last one also with 2.5.0; it needs Node and
-  `make examples-deps`. `_examples/client` and the two Redis examples do not build: they wait for the Go
-  client and the Redis adapter.
+  `make examples-deps`. The two Redis examples do not build: they wait for the Redis adapter.
 - The migration guide from v1, [docs/MIGRATION.md](../docs/MIGRATION.md) (roadmap 2.5D): the v2 form of
   each v1 declaration with the category of `socketio-migrate`, the upgrade of the wire protocol and of the
   JavaScript clients, the behaviour that changes although the code compiles, the features that v2 does not

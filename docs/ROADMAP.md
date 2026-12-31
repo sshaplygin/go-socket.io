@@ -202,8 +202,7 @@ with the first 2.2 PR, which created `adapter/codec`, `sio5-codec` was absorbed 
 The v2 API contract is independent of v1. Carry applicable regression scenarios
 into v2 fixtures. Engine.IO/parser packages remain buildable during runtime work.
 The v2 application examples are built and tested by `make examples` (2.5D); the Redis examples,
-which are written against the v1 API and do not build, are covered by 4b, and `_examples/client`
-by 2.3C.
+which are written against the v1 API and do not build, are covered by 4b.
 
 Implement the v2 generic API skeleton on Go 1.26, the v2 minimum, before runtime dispatch.
 Positive compile fixtures cover server and client registration,
@@ -2361,7 +2360,7 @@ Update the links in `engineio/README.md` and the import paths of `contrib/otel` 
 `adapters/*`. The examples use `socket.io-client@4` and the
 generic API, with pinned maintained framework versions compatible with Go 1.26, the v2 minimum.
 `make examples` starts each chat example, uses it with that client under Node and ends it with SIGTERM.
-`_examples/client` waits for 2.3C, and the Redis examples for 4b.
+`_examples/client` joins their chat with the Go client. The Redis examples wait for 4b.
 
 `docs/MIGRATION.md` owns the v1-to-v2 facts; 2.5M diagnostics and the v2 godoc link to
 its anchors. Besides the two items above it covers:
@@ -2448,7 +2447,7 @@ recorded; `docs/V2_PROTOCOL.md` lists every unimplemented item; the stage 2.4 Do
 the commit to be tagged. Router integration: the `examples` CI job starts `_examples/default-http`,
 `gin-gonic`, `go-echo`, `iris` and `gf`, and `TestFrameworkSmoke` in `_examples/smoke`
 (own `go.mod`) completes a websocket handshake and an `add user` event answered by `login` through
-each with the Go client, after 2.3C; a test in `engineio` with a `ResponseWriter` that hides `http.Hijacker`
+each with the Go client; a test in `engineio` with a `ResponseWriter` that hides `http.Hijacker`
 gets HTTP 501. Links: `pkg.go.dev/github.com/sshaplygin/go-socket.io/v2` renders the
 module (the tagged version at tag time), and the grep below has no active v2 code/module imports of the old
 path; historical v1 decisions, migration examples and changelog entries are allowed:

@@ -1,27 +1,39 @@
+// Command dockerize-default-http is the chat on net/http in a Docker image.
 package main
 
 import (
-	"log"
+	"context"
+	"errors"
+	"flag"
 	"net/http"
+	"os"
+	"os/signal"
+	"syscall"
 
 	socketio "github.com/sshaplygin/go-socket.io/v2"
 )
 
 func main() {
-	server := socketio.NewServer(nil)
+	addr := flag.String("addr", ":8000", "address of the server")
+	flag.Parse()
+	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+	defer stop()
+	if err := run(ctx, *addr); err != nil {
+		panic(err)
+	}
+}
 
-	registerChat(server)
+func run(ctx context.Context, addr string) error {
+	srv, err := socketio.NewServer(socketio.Options{})
+	if err != nil {
+		return err
+	}
+	if err := registerChat(ctx, srv); err != nil {
+		return errors.Join(err, srv.Close())
+	}
 
-	go func() {
-		if err := server.Serve(); err != nil {
-			log.Fatalf("socketio listen error: %s\n", err)
-		}
-	}()
-	defer server.Close()
-
-	http.Handle("/socket.io/", server)
-	http.Handle("/", http.FileServer(http.Dir("../asset")))
-
-	log.Println("Serving at localhost:8000...")
-	log.Fatal(http.ListenAndServe(":8000", nil))
+	mux := http.NewServeMux()
+	mux.Handle("/socket.io/", srv)
+	mux.Handle("/", http.FileServer(http.Dir("../asset")))
+	return serve(ctx, srv, &http.Server{Addr: addr, Handler: mux})
 }

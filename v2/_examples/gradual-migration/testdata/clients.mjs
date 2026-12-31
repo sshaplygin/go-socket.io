@@ -2,6 +2,7 @@
 import assert from "node:assert/strict";
 import io2 from "socket.io-client-2";
 import { io as io4 } from "socket.io-client-4";
+import { SilentClient } from "../../polling.mjs";
 
 const url = process.argv[2];
 const clients = [];
@@ -57,7 +58,13 @@ console.log(`${clients.length} clients got each of ${clients.length + 2} message
 const status = await (await fetch(url + "/status")).json();
 assert.deepEqual(status, { v1: 3, v2: 3, online: 6 });
 
+// This client has not fetched its message when the shutdown begins, which the end of another one shows. HTTP
+// has to serve until it is fetched.
+const silent = await SilentClient.connect(url);
+await say(clients[0], "unread");
 const ends = clients.map((client) => new Promise((done) => client.socket.on("disconnect", done)));
 console.log("waiting for the shutdown");
+await Promise.race(ends);
+assert.match((await silent.poll())[0], /^42\["message",\{.*"text":"unread"\}\]$/);
 for (const [i, end] of ends.entries()) console.log(`${clients[i].name}: ${await end}`);
 process.exit();

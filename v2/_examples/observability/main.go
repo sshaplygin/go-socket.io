@@ -116,6 +116,7 @@ func serve(ctx context.Context, logs io.Writer, listeners []net.Listener) (err e
 
 	var sockets []*socketio.Server
 	var servers []*http.Server
+	var loggers []*slog.Logger
 	for _, l := range listeners {
 		// Without SOCKETIO_LOG_LEVEL the level is INFO.
 		log := slog.New(otelsocketio.NewSlogHandler(slog.NewJSONHandler(logs, &slog.HandlerOptions{ReplaceAttr: logger.ReplaceAttr}))).
@@ -132,6 +133,7 @@ func serve(ctx context.Context, logs io.Writer, listeners []net.Listener) (err e
 			_, _ = w.Write(page)
 		})
 		sockets = append(sockets, io)
+		loggers = append(loggers, log)
 		servers = append(servers, &http.Server{
 			Handler: mux, ReadHeaderTimeout: 5 * time.Second, ErrorLog: slog.NewLogLogger(log.Handler(), slog.LevelWarn),
 		})
@@ -146,12 +148,25 @@ func serve(ctx context.Context, logs io.Writer, listeners []net.Listener) (err e
 	case err = <-failed:
 	}
 
-	end, cancel := context.WithTimeout(context.Background(), 10*time.Second)
-	defer cancel()
 	// First Socket.IO, whose websocket connections http.Server does not close, and last the
 	// providers, which get the spans and metrics of the end of the sessions.
+	drain, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+	for i := range sockets {
+		drainErr := sockets[i].Shutdown(drain)
+		if errors.Is(drainErr, context.DeadlineExceeded) {
+			// The usual cause is a client over polling that is gone and fetches no message any more. The
+			// server is closed all the same.
+			loggers[i].Warn("chat: shutdown: messages were discarded", "err", drainErr)
+			drainErr = nil
+		}
+		err = errors.Join(err, drainErr)
+	}
+	// http.Server waits 5 s for a connection that has sent no request yet.
+	end, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
 	for i := range servers {
-		err = errors.Join(err, sockets[i].Shutdown(end), servers[i].Shutdown(end))
+		err = errors.Join(err, servers[i].Shutdown(end))
 	}
 	return errors.Join(err, tracers.Shutdown(end), meters.Shutdown(end))
 }
@@ -194,7 +209,8 @@ func newChat(ctx context.Context, log *slog.Logger, tracers trace.TracerProvider
 			_, save := tracer.Start(ctx, "chat.save") // a database would be here
 			save.End()
 			log.InfoContext(ctx, "chat: message", "from", m.From)
-			result, err := posted.EmitTo(ctx, n.To().Except(s.ID()), m)
+			// ctx ends when s leaves, and the others get the message all the same.
+			result, err := posted.EmitTo(context.WithoutCancel(ctx), n.To().Except(s.ID()), m)
 			return receipt{Recipients: result.LocalRecipients}, err
 		}),
 	)

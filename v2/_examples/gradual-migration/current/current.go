@@ -34,7 +34,8 @@ func New(ctx context.Context, c *chat.Chat) (*Server, error) {
 	nsp, err := srv.Namespace(ctx, "/")
 	if err == nil {
 		err = message.Handle(nsp, func(ctx context.Context, s *socketio.Socket, text string) (chat.Receipt, error) {
-			c.Post(ctx, chat.Message{From: string(s.ID()), Text: text})
+			// ctx ends when s leaves, and the others get the message all the same.
+			c.Post(context.WithoutCancel(ctx), chat.Message{From: string(s.ID()), Text: text})
 			return chat.Receipt{Server: "v2", Online: c.Online()}, nil
 		})
 	}

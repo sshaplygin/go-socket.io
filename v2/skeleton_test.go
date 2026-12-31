@@ -96,6 +96,15 @@ func TestNormalizeValidatesEngineOptions(t *testing.T) {
 			t.Fatalf("accepted engine preview limit %d", limit)
 		}
 	}
+	// Every limit of the Engine.IO server.
+	for _, negative := range []engineio.Options{
+		{PingInterval: -1}, {PingTimeout: -1}, {UpgradeTimeout: -1}, {MaxPayload: -1}, {WriteTimeout: -1},
+	} {
+		if srv, err := sio.NewServer(sio.Options{Engine: negative}); err == nil {
+			_ = srv.Close()
+			t.Errorf("accepted negative engine options: %+v", negative)
+		}
+	}
 	got, err := (sio.Options{}).Normalize()
 	if err != nil || got.Logger != nil || got.Hooks != nil || got.Adapter != nil {
 		t.Fatalf("Normalize resolved an observer or adapter field: %+v %v", got, err)

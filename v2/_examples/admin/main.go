@@ -103,10 +103,20 @@ func serve(ctx context.Context, logs io.Writer, l net.Listener, c config) error 
 	case <-ctx.Done():
 	case err = <-failed:
 	}
-	end, cancel := context.WithTimeout(context.Background(), 5*time.Second)
-	defer cancel()
 	// Socket.IO first: http.Server does not close its websocket connections.
-	return errors.Join(err, srv.Shutdown(end), instrumentation.Close(), h.Shutdown(end))
+	drain, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	drainErr := srv.Shutdown(drain)
+	if errors.Is(drainErr, context.DeadlineExceeded) {
+		// The usual cause is a client over polling that is gone and fetches no message any more. The
+		// server is closed all the same.
+		log.Warn("shutdown: messages were discarded", "err", drainErr)
+		drainErr = nil
+	}
+	// http.Server waits 5 s for a connection that has sent no request yet.
+	end, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+	return errors.Join(err, drainErr, instrumentation.Close(), h.Shutdown(end))
 }
 
 func newServer(ctx context.Context, log *slog.Logger, c config) (*socketio.Server, *admin.Admin, error) {
@@ -173,7 +183,8 @@ func handle(ctx context.Context, srv *socketio.Server) error {
 			if m.Room != "" {
 				to = n.To(m.Room)
 			}
-			_, err := chat.EmitTo(ctx, to, m)
+			// ctx ends when s leaves, and the others get the message all the same.
+			_, err := chat.EmitTo(context.WithoutCancel(ctx), to, m)
 			return err
 		}),
 		join.Handle(n, func(_ context.Context, s *socketio.Socket, room string) error { return s.Join(socketio.Room(room)) }),

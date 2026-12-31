@@ -1,6 +1,8 @@
 # V2 protocol implementation
 
-These notes concern the independent `v2/` module.
+These notes concern the independent `v2/` module. [Not implemented](#not-implemented) lists what the
+module leaves out. For an application that moves from v1, [MIGRATION.md](MIGRATION.md) has the changes of
+the API, the behaviour and the clients.
 
 ## Implemented: Engine.IO protocol v4
 
@@ -719,8 +721,24 @@ Socket.IO v4 → v5:
 | Binary attachments | placeholder objects | unchanged |
 | Connection state recovery | none | `pid`/`offset` in CONNECT; out of scope, answered without recovery |
 
-Not planned: EIO=3 in v2, permessage-deflate, connection state recovery. WebTransport and
-WebSocket over HTTP/2 are not implemented; they are planned in
-[ROADMAP.md](ROADMAP.md#stage-7-additional-engineio-transports). Socket.IO packets use the
-JSON text envelope (with binary attachments); the opt-in MessagePack parser of Node's
-`socket.io-msgpack-parser` is planned in [ROADMAP.md](ROADMAP.md#23m-opt-in-messagepack-parser).
+## Not implemented
+
+Parts of the protocols and of the Node server 4.8.4 that the v2 module does not have.
+
+| Item | Here | State |
+| --- | --- | --- |
+| Engine.IO 3 (`EIO=3`, `allowEIO3`) | HTTP 400 with code 5 | out of scope; one process can run a v1 server beside a v2 one, see [MIGRATION.md](MIGRATION.md#gradual-migration) |
+| JSONP polling (the `j` parameter), `b64` | the parameters are ignored | out of scope |
+| Connection state recovery (`pid`, `offset`) | a CONNECT with them is answered without recovery | out of scope |
+| WebSocket compression, `perMessageDeflate` | the server refuses the extension by leaving it out of its answer | no stage; not in `v2.0.0` |
+| HTTP compression of polling responses, `httpCompression` | responses are not compressed | no stage; not in `v2.0.0` |
+| The `compress` flag of one emit | none | no stage; not in `v2.0.0` |
+| The `io` cookie, `cookie` | no cookie is set | no stage; not in `v2.0.0` |
+| `allowUpgrades: false` | no option; a server with one transport in `engineio.Options.Transports` offers no upgrade | no stage |
+| WebTransport, WebSocket over HTTP/2 | `transport=webtransport` gets HTTP 400 with code 0 | planned: [ROADMAP.md](ROADMAP.md#stage-7-additional-engineio-transports) |
+| `socket.io-msgpack-parser` | packets use the JSON text envelope with binary attachments | planned, opt-in: [ROADMAP.md](ROADMAP.md#23m-opt-in-messagepack-parser) |
+| Adapters for several servers, `serverSideEmit` to them | the in-memory adapter reaches one server; `ServerSideEmit` has no peer | planned: [ROADMAP.md](ROADMAP.md#stage-4b-independent-adapters-redis-and-nats) |
+| Acknowledgements of a broadcast, `io.timeout(ms).emit(event, callback)` | none; ask each socket with `EmitWithAck` | no stage |
+| Middleware for each event, `socket.use` | none | no stage |
+| The client bundle at `/socket.io/socket.io.js`, `serveClient` | not served | no stage |
+| The Go client for Socket.IO 5 | `HandleClient` returns `ErrNotImplemented` | planned: [ROADMAP.md](ROADMAP.md#23-socketio-v5-and-the-generic-api) |

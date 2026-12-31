@@ -13,6 +13,9 @@
 // on a ClientRegistration; the module has no client yet that implements it (roadmap 2.3C). The
 // v1 server, with the reflection based API, is the repository-root module
 // github.com/sshaplygin/go-socket.io.
+//
+// To move an application from v1 to this module, see the migration guide,
+// https://github.com/sshaplygin/go-socket.io/blob/master/docs/MIGRATION.md.
 package socketio
 
 import (

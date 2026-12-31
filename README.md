@@ -19,13 +19,14 @@ follow the [migration guide](docs/V1.md#migrating-from-googolleego-socketio).
 | Server | Socket.IO protocol | Engine.IO protocol | JavaScript client |
 | --- | --- | --- | --- |
 | v1 (this module, repository root) | v4 | v3 | `socket.io-client` 1.x and 2.x |
-| v2 (in development in [`v2/`](v2/README.md), no events yet) | v5 | v4 | `socket.io-client` 3.x and 4.x |
+| v2 (in development in [`v2/`](v2/README.md)) | v5 | v4 | `socket.io-client` 3.x and 4.x |
 
 The client versions and the reference server that the v1 interoperability checks use
 are listed in [docs/PARITY.md](docs/PARITY.md).
 V1 protocol details and deviations: [docs/PROTOCOL.md](docs/PROTOCOL.md). The parts of
 the socket.io 2.x JavaScript API without a counterpart, or with a different one, are
 listed in [docs/V1.md](docs/V1.md#differences-from-the-socketio-2x-javascript-api).
+To move an application to v2, see the [migration guide](docs/MIGRATION.md).
 
 ## Install
 

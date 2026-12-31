@@ -352,6 +352,7 @@ func TestVolatile(t *testing.T) {
 		require.NoError(t, q.push(group{size: 1}))
 		q.seal()
 		require.ErrorIs(t, q.push(group{volatile: true}), ErrSocketClosed, "a drain is no drop")
+		q = newOutbound(1, 1)
 		q.close()
 		require.ErrorIs(t, q.push(group{volatile: true, size: 2}), ErrSocketClosed, "a closed queue is no drop")
 	})

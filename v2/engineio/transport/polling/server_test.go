@@ -219,21 +219,37 @@ func (b *endlessBody) Read([]byte) (int, error) {
 }
 
 // TestServerPostBodyFollowsReadDeadline: the read of a body that is in progress ends at the read
-// deadline that the connection then has, not at the one of its start.
+// deadline that the connection then has, not at the one of its start, also when the connection has
+// served a POST before.
 func TestServerPostBodyFollowsReadDeadline(t *testing.T) {
 	for _, tc := range []struct {
-		name string
-		move time.Duration // of the deadline, 100 ms after the start; the first one is at 200 ms
-		want time.Duration
+		name  string
+		posts int           // before the one whose body does not end
+		move  time.Duration // of the deadline, 100 ms after the start; the first one is at 200 ms
+		want  time.Duration
 	}{
-		{"not moved", 0, 200 * time.Millisecond},
-		{"later", 700 * time.Millisecond, 700 * time.Millisecond},
+		{"not moved", 0, 0, 200 * time.Millisecond},
+		{"later", 0, 700 * time.Millisecond, 700 * time.Millisecond},
+		{"not moved, after another POST", 1, 0, 200 * time.Millisecond},
+		{"later, after two others", 2, 700 * time.Millisecond, 700 * time.Millisecond},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			synctest.Test(t, func(t *testing.T) {
 				conn := handshakeConn()
 				start := time.Now()
 				require.NoError(t, conn.SetReadDeadline(start.Add(200*time.Millisecond)))
+				for range tc.posts {
+					go func() {
+						if _, _, r, err := conn.NextReader(); err == nil {
+							_ = r.Close()
+						}
+					}()
+					r := pollRequest(http.MethodPost)
+					r.Body = io.NopCloser(strings.NewReader("4a"))
+					first := httptest.NewRecorder()
+					conn.ServeHTTP(first, r)
+					require.Equal(t, http.StatusOK, first.Code)
+				}
 				rec := httptest.NewRecorder()
 				body := &endlessBody{ResponseWriter: rec, expired: time.NewTimer(time.Hour)}
 				r := pollRequest(http.MethodPost)

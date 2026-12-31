@@ -1,0 +1,17 @@
+# The backend of the traces: the server sends OTLP over HTTP to the collector, which passes it on to
+# Jaeger. COLLECTOR_PORT and JAEGER_PORT move the two ports of the host.
+name: go-socket-io-observability
+services:
+  collector:
+    image: otel/opentelemetry-collector:0.167.0
+    command: ["--config=/etc/collector.yaml"]
+    volumes:
+      - ./collector.yaml:/etc/collector.yaml:ro
+    ports:
+      - "127.0.0.1:${COLLECTOR_PORT:-4318}:4318"
+    depends_on:
+      - jaeger
+  jaeger:
+    image: jaegertracing/jaeger:2.23.0
+    ports:
+      - "127.0.0.1:${JAEGER_PORT:-16686}:16686" # the UI and its API

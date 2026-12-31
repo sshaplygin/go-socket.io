@@ -23,6 +23,8 @@ internal tests live beside the implementation they verify.
 | `.github/benchmarks/` | Benchmark comparison and reporting |
 | `.github/stress/` | Summary of the `go test -json` stream of the stress runs under load |
 | `v2/` | Independent API and runtime work; contracts in `docs/API.md` |
+| `v2/contrib/otel/` | OpenTelemetry traces and metrics of a v2 server; its own module |
+| `v2/_examples/observability/` | Chat on the v2 API with a collector, Jaeger and `/metrics`; its own module |
 
 ## Commands
 
@@ -74,11 +76,12 @@ gate fails under wasm. `bench-browser` runs `BenchmarkBrowserConnect` of
 and failure checks. Both targets also fail when `--- FAIL` appears anywhere in the output,
 because `go test` exits 0 when a benchmark fails in a repetition after the first.
 For v2, use `make -C v2 <target>`; `graph`, `freeze` and `fixtures` check its API
-contract, and `experiments` lints and tests its standalone modules. `conformance` runs the
+contract, and `experiments` and `contrib` lint and test its standalone modules. `conformance` runs the
 official Engine.IO v4 and Socket.IO v5 test suites and cases of `socket.io-client` 4 against the
 v2 server under Node, and compares the handshake of a socket with that of `socket.io` 4, after
-`conformance-deps` has installed the pinned npm packages. The v2
-examples do not build: its `examples` target compares their shared files.
+`conformance-deps` has installed the pinned npm packages. `examples`
+lints and tests `v2/_examples/observability` and compares the shared files of the other v2 examples,
+which do not build.
 
 ### Interoperability
 
@@ -105,7 +108,11 @@ Unix socket; see [_examples/README.md](_examples/README.md).
 Pull requests select affected packages and their reverse dependencies on Linux
 and run the conformance build tag when selected. The classifier also lists the
 packages for `GOOS=js GOARCH=wasm` and with the `browsertest` tag; those listings
-never add a package to the native test jobs. `conformance_v2` selects the `conformance-v2`
+never add a package to the native test jobs. `contrib_v2` selects the `contrib-v2` job
+(`make -C v2 contrib` on Linux, part of `ci-ok`) on a full run, for every change under
+`v2/contrib/` except Markdown and for a change of the code of a v2 package, against which these modules
+build. The same changes, and those of `v2/_examples/`, set `examples_v2` for the `examples-v2` job
+(`make -C v2 examples`). `conformance_v2` selects the `conformance-v2`
 job (`make -C v2 conformance` on Linux, part of `ci-ok`) on a full run and when a change
 reaches `v2/internal/conformance`, which imports the v2 root package and `v2/engineio`. `browser_v1` selects the `test-v1-browser`
 job (`make test-browser BROWSER_COUNT=3` on Linux, Go stable, part of `ci-ok`, then
@@ -175,8 +182,8 @@ workflow exercises the report action with the collected benchmark samples.
   examples and README snippets never terminate the process: no `log.Fatal*`,
   `log.Panic*` or `os.Exit`; a failing example `main` panics with the error
   (`panic(err)`). golangci-lint (forbidigo) enforces this in the default-build files of
-  the packages that `make lint` and `make -C v2 lint` lint; `v2/_examples`,
-  `v2/engineio/_examples` and the other gaps listed in W73 of
+  the packages that `make lint`, `make -C v2 lint` and `make -C v2 examples` lint; the v2
+  examples written against the v1 API, `v2/engineio/_examples` and the other gaps listed in W73 of
   [docs/V1_RELEASE_REVIEW.md](docs/V1_RELEASE_REVIEW.md#w73-forbid-fatal-exits-by-lint)
   are not covered. The exceptions are the `.github` CI tools, which report through
   their exit status, and `os.Exit` in the `TestMain` functions that set a test binary's
@@ -220,7 +227,7 @@ Each fact has one owner; other documents link to it.
 | `CLAUDE.md` | Development commands and repository conventions |
 | `v2/README.md`, `docs/V2_PROTOCOL.md` | V2 status and protocol behavior |
 | `docs/API.md` | V2 API inventory and compile fixtures |
-| `docs/OBSERVABILITY.md` | V2 hooks: contract, results and reasons, record keys, payload previews |
+| `docs/OBSERVABILITY.md` | V2 hooks: contract, results and reasons, record keys, payload previews, OpenTelemetry spans and instruments |
 | `docs/ADMIN_UI.md` | V2 contract with the Socket.IO Admin UI: events, features, modes, security, buffering, API of stage 5L-B |
 | `docs/ROADMAP.md` | Future v2 work and its acceptance criteria |
 | `v2/CHANGELOG.md` | V2 changes |

@@ -209,7 +209,11 @@ type endlessBody struct {
 }
 
 func (b *endlessBody) SetReadDeadline(d time.Time) error {
-	b.expired.Reset(time.Until(d))
+	if d.IsZero() {
+		b.expired.Stop()
+	} else {
+		b.expired.Reset(time.Until(d))
+	}
 	return nil
 }
 
@@ -292,6 +296,7 @@ func TestServerPostTimerFiresLate(t *testing.T) {
 	r.Body = io.NopCloser(strings.NewReader("4a"))
 	conn.ServeHTTP(w, r)
 	require.Equal(t, http.StatusOK, w.Code)
+	w.set = 0
 	require.NoError(t, conn.SetReadDeadline(time.Now().Add(-time.Second)))
 	conn.body.Load().expire()
 	require.Zero(t, w.set)

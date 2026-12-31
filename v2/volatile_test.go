@@ -352,6 +352,21 @@ func TestVolatile(t *testing.T) {
 		require.NoError(t, q.push(group{size: 1}))
 		q.seal()
 		require.ErrorIs(t, q.push(group{volatile: true}), ErrSocketClosed, "a drain is no drop")
+		q.close()
+		require.ErrorIs(t, q.push(group{volatile: true, size: 2}), ErrSocketClosed, "a closed queue is no drop")
+	})
+
+	// It takes a place among the requests as any other, also when it would be dropped.
+	t.Run("too many requests", func(t *testing.T) {
+		f := start(t, Options{MaxPendingAcks: 1, AckTimeout: time.Hour})
+		f.namespace("/")
+		_, s := f.connectPoller()
+		done := make(chan error, 1)
+		go func() { done <- second(s.RequestAck(bg, event(`["ask"]`))) }()
+		f.queued(s.ses, 1)
+		require.ErrorIs(t, second(s.Volatile().RequestAck(bg, event(`["ask"]`))), ErrTooManyPendingAcks)
+		require.NoError(t, s.Disconnect())
+		require.ErrorIs(t, receive(t, done), ErrSocketClosed)
 	})
 
 	// Nothing is ready before the CONNECT ack.

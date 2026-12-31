@@ -84,11 +84,16 @@ func TestSlowHookSlowsWriters(t *testing.T) {
 		})
 	}
 	for i := range 5 {
-		go request(t, http.MethodPost, f.url+"/?EIO=4&transport=polling&sid="+conn.ID(), "4x", nil)
+		answered := make(chan struct{}) // the next POST before the answer to this one would end the session
+		go func() {
+			defer close(answered)
+			request(t, http.MethodPost, f.url+"/?EIO=4&transport=polling&sid="+conn.ID(), "4x", nil)
+		}()
 		_, r, err := conn.NextReader()
 		require.NoError(t, err)
 		require.Equal(t, int64(i+1), read.Load())
 		require.NoError(t, r.Close())
+		<-answered
 	}
 	wg.Wait()
 	require.Equal(t, int64(writers*batches*size), written.Load())

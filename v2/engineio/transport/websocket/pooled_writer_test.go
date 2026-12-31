@@ -122,3 +122,22 @@ func TestFailedWriterIsNotReused(t *testing.T) {
 		})
 	}
 }
+
+// TestWriterServesOneWrite: writes that are in progress at the same time on several connections come
+// from different buffers, also after a write whose writer has gone back to the pool.
+func TestWriterServesOneWrite(t *testing.T) {
+	for _, clientSide := range []bool{false, true} {
+		t.Run(fmt.Sprintf("client %v", clientSide), func(t *testing.T) {
+			for range 50 {
+				require.NoError(t, writeText(t, defaultConn(t, &bufferConn{}, clientSide), pooledMessage))
+				used := map[*byte]bool{}
+				for _, end := range buffersInUse(t, clientSide, 4) {
+					if used[end] {
+						t.Fatal("two connections write from one buffer")
+					}
+					used[end] = true
+				}
+			}
+		})
+	}
+}

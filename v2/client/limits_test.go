@@ -385,6 +385,9 @@ func TestClientBlocked(t *testing.T) {
 		f.cl.OnConnect(func(_ context.Context, cl *Client) error { calls <- "connect"; <-leave; return nil })
 		for i := range 4 {
 			p := f.connect(fmt.Sprint("id", i))
+			if i == 0 {
+				calls.expect(t, "connect") // a connection that ends before that can go without
+			}
 			p.send(`2["e",` + fmt.Sprint(i) + `]`)
 			f.synced(p)
 			p.ends("1")
@@ -398,7 +401,7 @@ func TestClientBlocked(t *testing.T) {
 		require.EqualError(t, receive(t, result), "no")
 		f.connect("last")
 		close(leave)
-		calls.expect(t, "connect", "event 0 done", "disconnect: "+serverDisconnect, "connect")
+		calls.expect(t, "event 0 done", "disconnect: "+serverDisconnect, "connect")
 		require.NoError(t, f.cl.Close())
 		calls.expect(t, "disconnect: "+clientDisconnect)
 		f.rested(calls)

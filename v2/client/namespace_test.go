@@ -322,7 +322,7 @@ func lastEnds(t *testing.T, tr transport.Transport) {
 				require.Equal(t, "0/c,", p.next())
 				require.NoError(t, sockets[1].Disconnect())
 				require.Equal(t, "1/b,", p.next())
-				p.send(`4/c,{"message":"no"}`)
+				p.ends(`4/c,{"message":"no"}`)
 				require.EqualError(t, receive(t, result), "no")
 			} else {
 				require.NoError(t, sockets[1].Disconnect())
@@ -332,7 +332,7 @@ func lastEnds(t *testing.T, tr transport.Transport) {
 					require.NoError(t, c.Disconnect())
 					require.Equal(t, "1/c,", p.next())
 				} else {
-					p.send("1/c,")
+					p.ends("1/c,")
 				}
 			}
 			require.Equal(t, "closed", p.next())

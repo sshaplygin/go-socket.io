@@ -313,12 +313,14 @@ func TestReconnectBudget(t *testing.T) {
 			_, err := f.cl.RequestAck(bg, event(`["three"]`))
 			require.ErrorIs(t, err, socketio.ErrWriteBufferFull)
 		}
-		f.drop(f.connect("a"))
+		p := f.connect("a")
+		calls.expect(t, "connect") // a connection that ends before that can go without
+		f.drop(p)
 		require.NoError(t, f.cl.SendPacket(bg, event(`["one"]`)))
 		require.NoError(t, f.cl.SendPacket(bg, event(`["two"]`)))
 		full()
 		next <- struct{}{}
-		p := f.redialed()
+		p = f.redialed()
 		full()
 		f.drop(p) // before the ack
 		full()
@@ -330,7 +332,6 @@ func TestReconnectBudget(t *testing.T) {
 			f.synced(p)
 		}
 		require.Empty(t, f.log.all())
-		require.Equal(t, "connect", receive(t, calls))
 		require.Contains(t, receive(t, calls), "disconnect: transport")
 		calls.expect(t, "connect")
 	})
@@ -344,6 +345,7 @@ func TestReconnectBudget(t *testing.T) {
 		next := make(chan struct{})
 		f.cl.OnReconnectAttempt(func(int) { <-next })
 		p := f.connect("a")
+		calls.expect(t, "connect") // a connection that ends before that can go without
 		f.queued(0)
 		reopen := g.shut()
 		require.NoError(t, f.cl.SendPacket(bg, event(`["lost"]`)))
@@ -354,7 +356,7 @@ func TestReconnectBudget(t *testing.T) {
 		reopen()
 		p = f.reconnected("b")
 		require.Equal(t, `2["held"]`, p.next())
-		calls.expect(t, "connect", "disconnect: write buffer full", "connect")
+		calls.expect(t, "disconnect: write buffer full", "connect")
 		f.logged("WARN socketio: unhandled error nsp=/ err=socketio: write buffer full")
 	})
 }
@@ -603,7 +605,9 @@ func TestReconnectLost(t *testing.T) {
 		t.Run("before the ack", func(t *testing.T) {
 			f := start(t, tr, engineio.Options{}, at(time.Millisecond))
 			calls, steps := f.watch(), f.observe()
-			f.drop(f.connect("a"))
+			first := f.connect("a")
+			calls.expect(t, "connect") // a connection that ends before that can go without
+			f.drop(first)
 			require.NoError(t, f.cl.SendPacket(bg, event(`["held"]`)))
 			for range 3 {
 				steps.expect(t, "attempt 1", "open 1")
@@ -615,7 +619,6 @@ func TestReconnectLost(t *testing.T) {
 			p := f.reconnected("b")
 			require.Equal(t, `2["held"]`, p.next())
 			f.synced(p)
-			calls.expect(t, "connect")
 			require.Contains(t, receive(t, calls), "disconnect: transport")
 			calls.expect(t, "connect")
 			f.rested(calls)
@@ -695,11 +698,13 @@ func TestReconnectLost(t *testing.T) {
 			f := start(t, tr, engineio.Options{}, at(time.Millisecond))
 			calls := f.watch()
 			p := f.connect("a")
+			calls.expect(t, "connect") // a connection that ends before that can go without
 			p.ends("nonsense")
 			require.Equal(t, "closed", p.next())
 			f.records(1) // before that of the next session
+			calls.expect(t, "disconnect: "+parseError)
 			p = f.reconnected("b")
-			calls.expect(t, "connect", "disconnect: "+parseError, "connect")
+			calls.expect(t, "connect")
 			started, leave := make(chan struct{}), make(chan struct{})
 			f.handle("block", func(context.Context, socketio.Endpoint, socketio.RawEvent) error { close(started); <-leave; return nil })
 			p.send(`2["block"]`)
@@ -989,10 +994,11 @@ func TestReconnectExit(t *testing.T) {
 		f.log.watch("socketio: packet dropped", runtime.Goexit)
 		calls := f.watch()
 		p := f.connect("a")
+		calls.expect(t, "connect") // a connection that ends before that can go without
 		p.ends("30[]")
 		require.Equal(t, "closed", p.next())
 		p = f.reconnected("b")
-		calls.expect(t, "connect", "disconnect: transport error", "connect")
+		calls.expect(t, "disconnect: transport error", "connect")
 		f.log.watch("", nil)
 		f.synced(p)
 	})

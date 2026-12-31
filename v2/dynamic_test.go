@@ -312,14 +312,18 @@ func TestDynamicNamespaces(t *testing.T) {
 			require.NoError(t, NewAckEvent[struct{}, string]("ask").Handle(n, func(context.Context, *Socket, struct{}) (string, error) { return "yes", nil }))
 			f.rule(d)
 			p := f.poller()
-			p.post("40", "40/x,")
+			p.post("40")
+			ackedID(t, "40", p.poll()[0]) // an event before it is dropped
+			f.idle()
+			p.post("40/x,")
 			require.Eventually(t, func() bool { return len(entered) > 0 || len(o.find("ConnectEnd")) == 2 }, waitFor, time.Millisecond)
 			if len(entered) == 0 {
 				return false // the deadline came before Setup
 			}
 			p.post(`420["ask"]`)
 			var got []string
-			for pings := 0; pings < 5 || len(got) < 3; {
+			for pings, limit := 0, time.Now().Add(waitFor); pings < 5 || len(got) < 2; {
+				require.True(t, time.Now().Before(limit), "%d pings, %q", pings, got)
 				for _, m := range p.raw() {
 					if m == "2" {
 						pings++

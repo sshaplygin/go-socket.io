@@ -25,13 +25,14 @@ import (
 // waitStep is what the client of a pongWaitCase does at a time.
 type waitStep struct {
 	at   time.Duration // from the ping timer of the first PING
-	text string        // packets, several of them separated as in a polling body; or probe or upgrade
+	text string        // packets, several of them separated as in a polling body; or probe, upgrade or wrong
 	end  time.Duration // when positive, only the first two bytes are sent at `at` and the rest then
 }
 
 const (
 	probe   = "probe"
 	upgrade = "upgrade" // UPGRADE on the connection of the probe; the client goes on there
+	wrong   = "wrong"   // a message instead of UPGRADE, which ends the upgrade
 )
 
 // pongWaitCase is a session whose clock starts when the server is to send the first PING.
@@ -50,7 +51,8 @@ type pongWaitCase struct {
 const ms = time.Millisecond
 
 // pongWaitCases have the PingTimeout of 400 ms. Unless a case says so, engine.io 6.6.13 with the same
-// options and client ends the session at the same time and sends its PINGs then.
+// options and the same raw client, which has no timer of its own, was measured to end the session at
+// the same time and to send its PINGs then.
 var pongWaitCases = []pongWaitCase{
 	{name: "silence", closed: 400 * ms},
 	{name: "PONG", steps: []waitStep{{at: 100 * ms, text: "3"}}, pings: []time.Duration{400 * ms}, closed: 800 * ms},
@@ -62,8 +64,11 @@ var pongWaitCases = []pongWaitCase{
 	{name: "two messages, PONG in time for the second only", closed: 600 * ms,
 		steps: []waitStep{{at: 200 * ms, text: "4a"}, {at: 500 * ms, text: "4b"}, {at: 700 * ms, text: "3"}}},
 	{name: "message after the timeout", steps: []waitStep{{at: 500 * ms, text: "4a"}}, closed: 400 * ms},
+	// The timeout and the message come at the same moment, in either order; the Node server is not measured.
 	{name: "message at the timeout", steps: []waitStep{{at: 400 * ms, text: "4a"}}, closed: 400 * ms, or: 800 * ms},
 	{name: "message before the PING", steps: []waitStep{{at: -50 * ms, text: "4a"}}, closed: 400 * ms},
+	{name: "message before the PING and one after it", closed: 700 * ms,
+		steps: []waitStep{{at: -50 * ms, text: "4a"}, {at: 300 * ms, text: "4b"}}},
 	{name: "message that ends in time", steps: []waitStep{{at: 100 * ms, text: "4abcdef", end: 300 * ms}},
 		closed: 700 * ms},
 	{name: "message that ends after the timeout", steps: []waitStep{{at: 100 * ms, text: "4abcdef", end: 500 * ms}},
@@ -75,8 +80,13 @@ var pongWaitCases = []pongWaitCase{
 	{name: "UPGRADE without an upgrade", steps: []waitStep{{at: 300 * ms, text: "5"}}, closed: 700 * ms},
 	{name: "binary message", steps: []waitStep{{at: 300 * ms, text: "bAAAA"}}, closed: 700 * ms},
 	{name: "client PING", steps: []waitStep{{at: 300 * ms, text: "2"}}, closed: 300 * ms, reason: "transport error"},
+	// The Node server ignores CLOSE on websocket, and the reason of an invalid packet is parse error there.
+	{name: "CLOSE", steps: []waitStep{{at: 300 * ms, text: "1"}}, closed: 300 * ms, reason: "transport close"},
+	{name: "invalid packet", steps: []waitStep{{at: 300 * ms, text: "x"}}, closed: 300 * ms, reason: "transport error"},
 	{name: "message between PONG and PING", steps: []waitStep{{at: 100 * ms, text: "3"}, {at: 250 * ms, text: "4a"}},
 		pings: []time.Duration{400 * ms}, closed: 800 * ms},
+	{name: "message between PONG and PING, and one after the PING", pings: []time.Duration{400 * ms}, closed: 900 * ms,
+		steps: []waitStep{{at: 100 * ms, text: "3"}, {at: 250 * ms, text: "4a"}, {at: 500 * ms, text: "4b"}}},
 	{name: "each PING has its message", pings: []time.Duration{500 * ms}, closed: 1200 * ms,
 		steps: []waitStep{{at: 100 * ms, text: "4a"}, {at: 200 * ms, text: "3"}, {at: 800 * ms, text: "4b"}}},
 	// The Node server sends the next PING pingInterval after the second PONG, at 550 ms.
@@ -98,17 +108,30 @@ var pollingWaitCases = []pongWaitCase{
 	// client has not got.
 	{name: "no poll, PONGs", noPoll: true, steps: []waitStep{{at: 200 * ms, text: "3"}, {at: 350 * ms, text: "3"}},
 		closed: 400 * ms},
+	// The Node server takes the PONG for the PING that waits, and so sends another one at 400 ms.
+	{name: "no poll, PONG and message", noPoll: true, closed: 700 * ms,
+		steps: []waitStep{{at: 100 * ms, text: "3"}, {at: 300 * ms, text: "4a"}}},
 	{name: "probe only", steps: []waitStep{{at: 100 * ms, text: probe}}, closed: 400 * ms},
+	{name: "upgrade that fails", steps: []waitStep{{at: 100 * ms, text: probe}, {at: 300 * ms, text: wrong}}, closed: 400 * ms},
+	{name: "upgrade before the PING", interval: 600 * ms, closed: 400 * ms,
+		steps: []waitStep{{at: -550 * ms, text: probe}, {at: -500 * ms, text: upgrade}}},
 	{name: "upgrade, late PONG", pings: []time.Duration{800 * ms}, closed: 1200 * ms,
 		steps: []waitStep{{at: 100 * ms, text: probe}, {at: 300 * ms, text: upgrade}, {at: 500 * ms, text: "3"}}},
 	// The client has paused polling when the PING is due, so it gets it after UPGRADE.
 	{name: "PING after the upgrade", first: 300 * ms, pings: []time.Duration{900 * ms}, closed: 1300 * ms,
 		steps: []waitStep{{at: -50 * ms, text: probe}, {at: 300 * ms, text: upgrade}, {at: 600 * ms, text: "3"}}},
-	// In the other cases with an upgrade the Node server waits for the PONG without a bound.
-	{name: "upgrade, silence", closed: 700 * ms,
-		steps: []waitStep{{at: 100 * ms, text: probe}, {at: 300 * ms, text: upgrade}}},
+	{name: "upgrade, message, late PONG", pings: []time.Duration{1200 * ms}, closed: 1600 * ms,
+		steps: []waitStep{{at: 100 * ms, text: probe}, {at: 300 * ms, text: upgrade}, {at: 600 * ms, text: "4a"}, {at: 900 * ms, text: "3"}}},
 	{name: "message, upgrade, late PONG", pings: []time.Duration{1100 * ms}, closed: 1500 * ms,
 		steps: []waitStep{{at: 100 * ms, text: probe}, {at: 200 * ms, text: "4a"}, {at: 500 * ms, text: upgrade}, {at: 800 * ms, text: "3"}}},
+	// The Node server keeps the sessions of the cases below: after an upgrade it waits for the PONG
+	// without a bound.
+	{name: "upgrade, silence", closed: 700 * ms,
+		steps: []waitStep{{at: 100 * ms, text: probe}, {at: 300 * ms, text: upgrade}}},
+	{name: "PING after the upgrade, silence", first: 300 * ms, closed: 700 * ms,
+		steps: []waitStep{{at: -50 * ms, text: probe}, {at: 300 * ms, text: upgrade}}},
+	{name: "upgrade, message, silence", closed: 1000 * ms,
+		steps: []waitStep{{at: 100 * ms, text: probe}, {at: 300 * ms, text: upgrade}, {at: 600 * ms, text: "4a"}}},
 	{name: "messages and an upgrade, no PONG", closed: 1000 * ms,
 		steps: []waitStep{{at: 100 * ms, text: probe}, {at: 300 * ms, text: "4a"}, {at: 600 * ms, text: upgrade}, {at: 900 * ms, text: "4b"}}},
 }
@@ -325,7 +348,10 @@ func (p *pipePeer) dialWS() {
 
 // do ignores errors: a case can send to a session that has ended.
 func (p *pipePeer) do(step waitStep) {
-	pause := max(0, step.end-step.at)
+	var pause time.Duration
+	if step.end > 0 {
+		pause = step.end - step.at
+	}
 	switch {
 	case step.text == probe:
 		p.dialWS()
@@ -333,6 +359,8 @@ func (p *pipePeer) do(step waitStep) {
 	case step.text == upgrade:
 		p.polling = false
 		_ = ws.WriteFrame(p.conn, ws.MaskFrame(ws.NewTextFrame([]byte("5"))))
+	case step.text == wrong:
+		_ = ws.WriteFrame(p.conn, ws.MaskFrame(ws.NewTextFrame([]byte("4x"))))
 	case p.polling:
 		_, _ = p.request(http.MethodPost, step.text, pause)
 	case pause > 0:

@@ -1,7 +1,9 @@
 package session
 
 import (
+	"log/slog"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/stretchr/testify/require"
@@ -9,6 +11,7 @@ import (
 	"github.com/sshaplygin/go-socket.io/v2/engineio/frame"
 	"github.com/sshaplygin/go-socket.io/v2/engineio/internal/logtest"
 	"github.com/sshaplygin/go-socket.io/v2/engineio/packet"
+	"github.com/sshaplygin/go-socket.io/v2/engineio/transport"
 )
 
 // TestSessionHeartbeatSetsNoWriteDeadline: the heartbeat moves the read deadline of the
@@ -24,6 +27,43 @@ func TestSessionHeartbeatSetsNoWriteDeadline(t *testing.T) {
 	require.Equal(t, packet.PING, conn.receive(t).pt)
 	require.NotZero(t, conn.deadline.Load(), "the read deadline is set")
 	require.Zero(t, conn.writeDeadlines.Load(), "write deadlines set")
+}
+
+// TestSessionDeadlineAfterRestart: when a packet or the switch of an upgrade starts the ping timeout
+// again, the read deadline is PingInterval after the new end of the timeout, on the connection that
+// the session then has. The clock is that of the bubble; a pause of the code moves both times.
+func TestSessionDeadlineAfterRestart(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		const interval, timeout, slack = 300 * time.Millisecond, 400 * time.Millisecond, 40 * time.Millisecond
+		conn, next := newPeerConn(), newPeerConn()
+		s, err := New(pausablePeer{conn}, "sid1", "polling", transport.ConnParameters{
+			PingInterval: interval, PingTimeout: timeout,
+		}, slog.New(logtest.NewRecorder()))
+		require.NoError(t, err)
+		require.NoError(t, s.InitSession())
+		errs := readUntilError(s)
+		defer func() { _, _ = s.Close(), <-errs }()
+		require.Equal(t, packet.OPEN, conn.receive(t).pt)
+		require.Equal(t, packet.PING, conn.receive(t).pt)
+		moved := func(c *peerConn) {
+			t.Helper()
+			left := time.Until(time.Unix(0, c.deadline.Load()))
+			require.InDelta(t, (interval + timeout).Milliseconds(), left.Milliseconds(), float64(slack/time.Millisecond))
+		}
+		moved(conn)
+		time.Sleep(timeout / 2)
+		conn.send(t, packet.MESSAGE)
+		conn.send(t, packet.MESSAGE) // taken when the reader is done with the first one
+		moved(conn)
+
+		done := make(chan struct{})
+		go func() { defer close(done); s.upgrading("websocket", next) }()
+		probe(t, next)
+		time.Sleep(timeout / 2) // after the session has sent its NOOP to the connection that it leaves
+		next.send(t, packet.UPGRADE)
+		<-done
+		moved(next)
+	})
 }
 
 // TestSessionDeadlineClassification: once the heartbeat's read deadline has passed while

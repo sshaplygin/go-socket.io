@@ -557,12 +557,14 @@ are recorded in Git commits and PRs; see the [contribution policy](../CONTRIBUTI
   polling transport. An OPTIONS request without `sid` is answered as a CORS
   preflight and opens no session; before, it created a session and called `ConnInitor`.
 - `engineio` runs the Engine.IO v4 heartbeat and upgrade (stage 2.1), as the Node server and
-  client do. The server sends `PING` `pingInterval` after the handshake and after each `PONG`
-  and closes a session with reason `ping timeout` when no `PONG` follows within `pingTimeout`;
-  it no longer answers a client `PING`, which now closes the session with reason
-  `transport error` (`invalid heartbeat direction`). The transport read deadline is
-  `pingInterval + pingTimeout` from the last `PING` or `PONG` (the read and write deadlines
-  were `pingTimeout` from the last client `PING`); writes are bounded by `WriteTimeout`,
+  client do. The server sends `PING` `pingInterval` after the handshake and after each `PONG` that
+  answers one, and closes a session with reason `ping timeout` when no `PONG` follows within
+  `pingTimeout`; the first other packet that it takes in that time starts `pingTimeout` again, once for
+  each `PING`, and so does the switch of an upgrade. It no longer answers a client `PING`, which now
+  closes the session with reason `transport error` (`invalid heartbeat direction`). The transport read deadline is
+  `pingInterval + pingTimeout` from the last `PING`, the last `PONG` or the last new start of
+  `pingTimeout`; a polling POST body keeps the one that the session had when the POST began (the read
+  and write deadlines were `pingTimeout` from the last client `PING`); writes are bounded by `WriteTimeout`,
   below. The `engineio/client` dialer answers each server `PING` with `PONG` from
   `NextReader`, sends none, and closes when no `PING` arrives within
   `pingInterval + pingTimeout`; `NextReader` then fails with `ping timeout: ...`. Its ping

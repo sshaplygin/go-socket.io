@@ -20,6 +20,20 @@ import (
 // serves the messages of 32755 to 65522 bytes of every connection of the process with it.
 const pooledMessage = 65532
 
+// bufferConn records the end of the buffer that the last write came from, fails the write with err
+// when it is set, and has no peer.
+type bufferConn struct {
+	sourceConn
+	err error
+	end *byte
+}
+
+func (c *bufferConn) Write(p []byte) (int, error) {
+	buf := p[:cap(p)]
+	c.end = &buf[len(buf)-1]
+	return len(p), c.err
+}
+
 // defaultConn returns a connection on raw with the buffer sizes and the limit of Default.
 func defaultConn(t *testing.T, raw net.Conn, clientSide bool) *conn {
 	t.Helper()
@@ -66,6 +80,25 @@ func TestFailedWriteStaysOnItsConnection(t *testing.T) {
 					require.NoError(t, far.Close())
 					require.NoError(t, err, "a message of %d bytes on a healthy connection", size)
 					require.Equal(t, size, got, "bytes that the peer read")
+				}
+			}
+		})
+	}
+}
+
+// TestFailedWriterIsNotReused: no connection gets the writer of a write that failed. Its buffer stands
+// for the writer, so the test does not need a library that keeps the error in a pooled writer. Several
+// rounds, for the reason above.
+func TestFailedWriterIsNotReused(t *testing.T) {
+	broken := errors.New("broken pipe of the first connection")
+	for _, clientSide := range []bool{false, true} {
+		t.Run(fmt.Sprintf("client %v", clientSide), func(t *testing.T) {
+			for range 50 {
+				failing, healthy := &bufferConn{err: broken}, &bufferConn{}
+				require.ErrorIs(t, writeText(t, defaultConn(t, failing, clientSide), pooledMessage), broken)
+				require.NoError(t, writeText(t, defaultConn(t, healthy, clientSide), 40000))
+				if failing.end == nil || failing.end == healthy.end {
+					t.Fatal("a connection writes with the writer whose write has failed on another one")
 				}
 			}
 		})

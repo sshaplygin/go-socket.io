@@ -13,8 +13,9 @@ are recorded in Git commits and PRs; see the [contribution policy](../CONTRIBUTI
 - `polling.Transport.RequestBodyTimeout` (roadmap 2.4) limits how long the body of a polling POST can take
   to arrive, as `httpRequestBodyTimeout` of the Node server. **It is on by default, with 30 s**: a body that
   is not complete then is answered with HTTP 408, and its session closes with reason `transport error`.
-  Before, only `MaxPayload` and the ping timeout bounded an upload, so with the default heartbeat one
-  could take from 60 s to 80 s. A negative value turns the limit off;
+  Before, only `MaxPayload` and the ping timeout bounded an upload: with the default heartbeat it could
+  take 60 s after a `PING`, and up to 80 s when it began right after `OPEN` or a `PONG`. A negative value
+  turns the limit off;
   [V2_PROTOCOL.md](../docs/V2_PROTOCOL.md) has the options for that.
 - Dynamic namespaces (roadmap 2.3F, F3). `Server.NamespaceFunc` registers a rule, `DynamicNamespace`,
   for names that the application has not created, as `io.of(regexp)` and `io.of(function)` of Node and

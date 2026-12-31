@@ -22,7 +22,7 @@ func WriteTimeout(d time.Duration) time.Duration {
 // BoundBody sets the read deadline of r, whose handler returns before the end of the body, to d or, when
 // it is earlier, to that of http.Server.ReadTimeout. Over HTTP/1.1 net/http reads up to 256 KiB of the
 // rest after the handler has returned and before the answer leaves, so without a read deadline a
-// client that stops sending holds its connection. The caller has not written the answer yet.
+// client that stops sending holds its connection. The caller has not flushed an answer yet.
 // replaced is when the caller replaced the deadline of ReadTimeout; the zero time means that it is
 // in force. A zero d is no deadline. BoundBody does nothing to a request without a body, and to a
 // ResponseWriter that does not support SetReadDeadline, where the deadline of ReadTimeout is in force.

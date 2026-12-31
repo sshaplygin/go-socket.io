@@ -305,7 +305,8 @@ server->>server: close old conn
   full and a poll response in progress is written. If the session closes meanwhile, the upgrade ends
   with it; the ping timeout bounds an application that does not read. A POST whose body is not
   complete when `UPGRADE` arrives is not waited for: its packets are dropped and it gets HTTP 400
-  when it ends, or HTTP 408 (*Time of a polling POST body*, above), where the Node server destroys the request. `engine.io-client` sends `UPGRADE` only
+  when it ends, or HTTP 408 (*Time of a polling POST body*, above), where the Node server destroys the
+  request. `engine.io-client` sends `UPGRADE` only
   after the answers to its POSTs.
 
   If the session closes during the upgrade (for example on a ping timeout), it ends at once with its

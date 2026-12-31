@@ -558,6 +558,10 @@ with `sid`, the Engine.IO session ID that the server has too, and with `nsp` whe
 that was tried, whose error `Connect` or `OnReconnectError` gets, and at WARN for one before it. The start and the end of a connection
 have no record; `OnConnect` and `OnDisconnect` tell them.
 
+The record of a session that the client ended is written after that end: `OnDisconnect` can run before
+it, and `Close` does not wait for it. A rejection whose callbacks have not started when the server
+acknowledges the next attempt has neither a call of `OnError` nor a record.
+
 No record has the payload of `WithAuth`, a header, the user information or the query of the address, a value of
 an event or of an acknowledgement, or the data of a rejection. What the texts of the server can bring into
 `err` is in the documentation of package `logger`.

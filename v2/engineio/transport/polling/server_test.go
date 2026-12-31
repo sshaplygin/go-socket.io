@@ -280,25 +280,41 @@ type deadlineWriter struct {
 
 func (w *deadlineWriter) SetReadDeadline(time.Time) error { w.set++; return nil }
 
-// TestServerPostTimerFiresLate: the timer of a body that fires when its request has ended, here by
-// hand, leaves the ResponseWriter alone, which belongs to net/http again.
+// TestServerPostTimerFiresLate: the timer of a body that fires, here by hand, when the body has been read
+// or its request has ended leaves the ResponseWriter alone: net/http reads the connection again.
 func TestServerPostTimerFiresLate(t *testing.T) {
-	conn := handshakeConn()
-	defer func() { _ = conn.Close() }()
-	require.NoError(t, conn.SetReadDeadline(time.Now().Add(time.Hour)))
-	go func() {
-		if _, _, r, err := conn.NextReader(); err == nil {
-			_ = r.Close()
+	synctest.Test(t, func(t *testing.T) {
+		conn := handshakeConn()
+		defer func() { _ = conn.Close() }()
+		var bound *bodyBound // that of the connection, once the first POST has made it
+		for range 2 {
+			deadline := time.Now().Add(time.Hour)
+			require.NoError(t, conn.SetReadDeadline(deadline))
+			w := &deadlineWriter{ResponseRecorder: httptest.NewRecorder()}
+			late := func() {
+				t.Helper()
+				require.False(t, bound.timer.Stop(), "the timer runs on")
+				w.set = 0
+				require.NoError(t, conn.SetReadDeadline(time.Now().Add(-time.Second)))
+				bound.expire()
+				require.Zero(t, w.set)
+				require.NoError(t, conn.SetReadDeadline(deadline))
+			}
+			r := pollRequest(http.MethodPost)
+			r.Body = io.NopCloser(strings.NewReader("4a"))
+			served := make(chan struct{})
+			go func() { defer close(served); conn.ServeHTTP(w, r) }()
+			synctest.Wait() // the packet waits for the reader
+			if bound != nil {
+				late()
+			}
+			_, _, packet, err := conn.NextReader()
+			require.NoError(t, err)
+			require.NoError(t, packet.Close())
+			<-served
+			require.Equal(t, http.StatusOK, w.Code)
+			bound = conn.body.Load()
+			late()
 		}
-	}()
-	w := &deadlineWriter{ResponseRecorder: httptest.NewRecorder()}
-	r := pollRequest(http.MethodPost)
-	r.Body = io.NopCloser(strings.NewReader("4a"))
-	conn.ServeHTTP(w, r)
-	require.Equal(t, http.StatusOK, w.Code)
-	require.False(t, conn.body.Load().timer.Stop(), "the timer runs on")
-	w.set = 0
-	require.NoError(t, conn.SetReadDeadline(time.Now().Add(-time.Second)))
-	conn.body.Load().expire()
-	require.Zero(t, w.set)
+	})
 }

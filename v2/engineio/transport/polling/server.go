@@ -29,12 +29,20 @@ var errPollOverlap = errors.New("overlap from client")
 // and among them can be the PONG that the session waits for.
 var errPostOverlap = errors.New("data request overlap from client")
 
+// errBodyTimeout ends the session of a client whose POST body is not complete within
+// Transport.RequestBodyTimeout. The text is that of the Node server.
+var errBodyTimeout = errors.New("http request timeout")
+
+// defaultRequestBodyTimeout is the httpRequestBodyTimeout of the Node server.
+const defaultRequestBodyTimeout = 30 * time.Second
+
 type serverConn struct {
 	*payload.Payload
 	transport    *Transport
 	log          *slog.Logger // of the server; logger.Log until internal.SetLogger
 	maxPayload   int
 	writeTimeout time.Duration // zero means no bound
+	bodyTimeout  time.Duration // zero means no bound
 	// writeDeadline is the UnixNano of the deadline of SetWriteDeadline; zero means none.
 	writeDeadline atomic.Int64
 
@@ -64,6 +72,11 @@ func newServerConn(t *Transport, r *http.Request) *serverConn {
 		maxPayload = payload.DefaultMaxPayload
 	}
 
+	bodyTimeout := t.RequestBodyTimeout
+	if bodyTimeout == 0 {
+		bodyTimeout = defaultRequestBodyTimeout
+	}
+
 	// A response is not limited: maxPayload bounds what the server accepts. The
 	// Go client reads a response under its own Transport.MaxPayload.
 	return &serverConn{
@@ -72,6 +85,7 @@ func newServerConn(t *Transport, r *http.Request) *serverConn {
 		log:          logger.Log,
 		maxPayload:   maxPayload,
 		writeTimeout: internal.WriteTimeout(t.WriteTimeout),
+		bodyTimeout:  max(bodyTimeout, 0),
 		remoteHeader: r.Header,
 		localAddr:    Addr{r.Host},
 		remoteAddr:   Addr{r.RemoteAddr},
@@ -296,7 +310,8 @@ func (c *serverConn) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	}
 }
 
-// feedBody feeds the body of r to the payload, under the bound of bodyBound.
+// feedBody feeds the body of r to the payload, under the bound of bodyBound. The error of a body that
+// RequestBodyTimeout has ended is errBodyTimeout, whatever has become of the session meanwhile.
 func (c *serverConn) feedBody(w http.ResponseWriter, r *http.Request) error {
 	b := c.body.Swap(nil) // nil at the first POST, and at one that overlaps another
 	if b == nil {
@@ -307,12 +322,30 @@ func (c *serverConn) feedBody(w http.ResponseWriter, r *http.Request) error {
 		b.end()
 		c.body.Store(b)
 	}()
-	return c.Payload.FeedIn(b)
+	err := c.Payload.FeedIn(b)
+	if err != nil && b.isLate() {
+		return errBodyTimeout
+	}
+	return err
+}
+
+// readBound returns when the read of a body that began at the given time ends: at the read deadline of
+// the session or, when that is earlier, which late reports, RequestBodyTimeout after its beginning. The
+// zero time means no bound.
+func (c *serverConn) readBound(began time.Time) (d time.Time, late bool) {
+	d = c.Payload.ReadDeadline()
+	if c.bodyTimeout > 0 {
+		if end := began.Add(c.bodyTimeout); d.IsZero() || end.Before(d) {
+			return end, true
+		}
+	}
+	return d, false
 }
 
 // refuseBody bounds what net/http reads of the body of a request that is answered without it.
 func (c *serverConn) refuseBody(w http.ResponseWriter, r *http.Request) {
-	c.deadlineFailed(r, internal.BoundBody(w, r, time.Time{}, c.Payload.ReadDeadline()))
+	d, _ := c.readBound(time.Now())
+	c.deadlineFailed(r, internal.BoundBody(w, r, time.Time{}, d))
 }
 
 func (c *serverConn) deadlineFailed(r *http.Request, err error) {
@@ -321,16 +354,16 @@ func (c *serverConn) deadlineFailed(r *http.Request, err error) {
 	}
 }
 
-// bodyBound is the body of a POST whose read ends at the read deadline of the session, also when that
-// moves meanwhile. The first Read takes the deadline of http.Server.ReadTimeout from the request, and a
-// timer fails the read when the deadline of the session has passed. A request whose body has not been
+// bodyBound is the body of a POST whose read ends at serverConn.readBound, also when the read deadline of
+// the session moves meanwhile. The first Read takes the deadline of http.Server.ReadTimeout from the
+// request, and a timer fails the read when the bound has passed. A request whose body has not been
 // read to its end gets a deadline again before its handler returns, because net/http reads on
-// (internal.BoundBody). Without a deadline of the session, or with a ResponseWriter that does not
-// support SetReadDeadline, that of ReadTimeout stays in force, and is the only bound.
+// (internal.BoundBody). Without a bound, or with a ResponseWriter that does not support
+// SetReadDeadline, that of ReadTimeout stays in force, and is the only one.
 //
-// A connection uses one bodyBound, and its timer, for all its POSTs. The timer looks at the deadline
-// that the session has when it fires, so one that fires late, for a request that has ended, does no
-// harm to the next one.
+// A connection uses one bodyBound, and its timer, for all its POSTs. The timer looks at the bound that
+// the body has when it fires, so one that fires late, for a request that has ended, does no harm to
+// the next one.
 type bodyBound struct {
 	conn *serverConn
 
@@ -339,10 +372,11 @@ type bodyBound struct {
 	r       *http.Request
 	started bool      // Read has been called
 	whole   bool      // Read has returned the end of the body
-	since   time.Time // when the deadline of ReadTimeout was replaced; zero when it is in force
+	since   time.Time // when the read began and the deadline of ReadTimeout was replaced; else zero
 
 	mu      sync.Mutex
 	reading bool        // the timer bounds the read
+	late    bool        // RequestBodyTimeout has ended the read
 	timer   *time.Timer // calls expire; nil before the first read
 }
 
@@ -356,12 +390,21 @@ func (b *bodyBound) Read(p []byte) (int, error) {
 	if err == io.EOF {
 		b.whole = true
 		b.stop() // from now on net/http reads the connection, to see that the client leaves
+	} else if err != nil && b.isLate() {
+		err = errBodyTimeout // the session ends because of it, not of the deadline that has failed the read
 	}
 	return n, err
 }
 
+func (b *bodyBound) isLate() bool {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	return b.late
+}
+
 func (b *bodyBound) start() {
-	if b.conn.Payload.ReadDeadline().IsZero() {
+	since := time.Now()
+	if d, _ := b.conn.readBound(since); d.IsZero() {
 		return
 	}
 	err := http.NewResponseController(b.w).SetReadDeadline(time.Time{})
@@ -369,7 +412,7 @@ func (b *bodyBound) start() {
 	if errors.Is(err, http.ErrNotSupported) {
 		return
 	}
-	b.since = time.Now()
+	b.since = since
 	b.mu.Lock()
 	b.reading = true
 	b.mu.Unlock()
@@ -390,12 +433,17 @@ func (b *bodyBound) stop() {
 func (b *bodyBound) end() {
 	b.stop()
 	if !b.whole {
-		b.conn.deadlineFailed(b.r, internal.BoundBody(b.w, b.r, b.since, b.conn.Payload.ReadDeadline()))
+		began := b.since
+		if began.IsZero() {
+			began = time.Now()
+		}
+		d, _ := b.conn.readBound(began)
+		b.conn.deadlineFailed(b.r, internal.BoundBody(b.w, b.r, b.since, d))
 	}
-	b.w, b.r, b.started, b.whole, b.since = nil, nil, false, false, time.Time{}
+	b.w, b.r, b.started, b.whole, b.since, b.late = nil, nil, false, false, time.Time{}, false
 }
 
-// expire fails the read if its deadline has passed, and sets the timer to the deadline otherwise.
+// expire fails the read if its bound has passed, and sets the timer to the bound otherwise.
 func (b *bodyBound) expire() {
 	if r, err := b.check(); err != nil {
 		b.conn.deadlineFailed(r, err)
@@ -408,10 +456,11 @@ func (b *bodyBound) check() (*http.Request, error) {
 	if !b.reading {
 		return nil, nil
 	}
-	left := time.Until(b.conn.Payload.ReadDeadline())
+	d, late := b.conn.readBound(b.since)
+	left := time.Until(d)
 	switch {
 	case left <= 0:
-		b.reading = false
+		b.reading, b.late = false, late
 		// A deadline in the past fails the read at once, as progressWriter fails a write.
 		return b.r, http.NewResponseController(b.w).SetReadDeadline(time.Unix(1, 0))
 	case b.timer == nil:
@@ -487,10 +536,13 @@ func (c *serverConn) flushReason() string {
 	return internal.RejectFlushAgain
 }
 
-// postStatus maps an error of FeedIn to the status of the POST it answers.
+// postStatus maps an error of feedBody to the status of the POST it answers.
 func postStatus(err error) int {
-	if errors.Is(err, payload.ErrTooLarge) {
+	switch {
+	case errors.Is(err, payload.ErrTooLarge):
 		return http.StatusRequestEntityTooLarge
+	case errors.Is(err, errBodyTimeout):
+		return http.StatusRequestTimeout
 	}
 	return http.StatusBadRequest
 }

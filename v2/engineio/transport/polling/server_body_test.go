@@ -3,6 +3,7 @@ package polling
 import (
 	"bufio"
 	"context"
+	"fmt"
 	"io"
 	"net"
 	"net/http"
@@ -52,7 +53,12 @@ func servePipe(t *testing.T, h http.Handler, readTimeout time.Duration) pipeServ
 	t.Cleanup(func() {
 		close(ln)
 		<-served
-		require.NoError(t, web.Shutdown(context.Background()))
+		ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+		defer cancel()
+		if err := web.Shutdown(ctx); err != nil {
+			t.Errorf("a request remains: %v", err)
+			_ = web.Close()
+		}
 	})
 	return ln
 }
@@ -155,8 +161,7 @@ func TestServerUnfinishedPostEnds(t *testing.T) {
 						wg.Go(func() { time.Sleep(100 * time.Millisecond); tc.during(conn) })
 					}
 					c := ln.dial()
-					giveUp := time.AfterFunc(10*time.Second, func() { _ = c.Close() })
-					defer giveUp.Stop()
+					require.NoError(t, c.SetReadDeadline(start.Add(10*time.Second)))
 					status, err := postEnd(c, tc.head, tc.body)
 					ended := time.Since(start)
 					wg.Wait()
@@ -206,5 +211,147 @@ func TestServerRefusedPostKeepsConnection(t *testing.T) {
 		time.Sleep(time.Second)
 		write("cd")
 		require.Equal(t, "abcd", answer(http.StatusOK))
+	})
+}
+
+// TestServerRequestBodyTimeout: RequestBodyTimeout bounds the time of a body, however steadily it arrives,
+// beside the read deadline of the session, of which the earlier one ends the read. The body has one
+// byte every 50 ms; the test watches the connection. The answer to the timeout is that of the Node server.
+func TestServerRequestBodyTimeout(t *testing.T) {
+	const step, slack = 50 * time.Millisecond, 40
+	for _, tc := range []struct {
+		name     string
+		timeout  time.Duration
+		deadline time.Duration // of the session
+		moved    time.Duration // the deadline that the session has 100 ms after the start
+		bytes    int
+		readTime time.Duration // http.Server.ReadTimeout
+		head     string
+		closed   bool // the session closes 100 ms after the start
+		paused   bool // an upgrade pauses the connection 100 ms after the start
+
+		ends   time.Duration // the connection, or the answer when the body is complete
+		status int
+	}{
+		{name: "still arriving", timeout: 300 * time.Millisecond, deadline: time.Hour, bytes: 1000,
+			ends: 300 * time.Millisecond, status: http.StatusRequestTimeout},
+		{name: "still arriving, longer than ReadTimeout", timeout: 300 * time.Millisecond, deadline: time.Hour, bytes: 1000,
+			readTime: 100 * time.Millisecond, ends: 300 * time.Millisecond, status: http.StatusRequestTimeout},
+		{name: "complete just before it", timeout: 300 * time.Millisecond, deadline: time.Hour, bytes: 6,
+			ends: 250 * time.Millisecond, status: http.StatusOK},
+		{name: "no timeout", timeout: -1, deadline: 40 * time.Second, bytes: 10000, // longer than the default
+			ends: 40 * time.Second, status: http.StatusBadRequest},
+		{name: "default", deadline: time.Hour, bytes: 10000, ends: 30 * time.Second, status: http.StatusRequestTimeout},
+		{name: "deadline first", timeout: 400 * time.Millisecond, deadline: 200 * time.Millisecond, bytes: 1000,
+			ends: 200 * time.Millisecond, status: http.StatusBadRequest},
+		{name: "deadline first, moved but still first", timeout: 400 * time.Millisecond, deadline: 200 * time.Millisecond,
+			moved: 300 * time.Millisecond, bytes: 1000, ends: 300 * time.Millisecond, status: http.StatusBadRequest},
+		{name: "deadline first, moved behind the timeout", timeout: 400 * time.Millisecond, deadline: 200 * time.Millisecond,
+			moved: 700 * time.Millisecond, bytes: 1000, ends: 400 * time.Millisecond, status: http.StatusRequestTimeout},
+		{name: "timeout first, deadline moved", timeout: 300 * time.Millisecond, deadline: 400 * time.Millisecond,
+			moved: 700 * time.Millisecond, bytes: 1000, ends: 300 * time.Millisecond, status: http.StatusRequestTimeout},
+		{name: "refused", timeout: 300 * time.Millisecond, deadline: time.Hour, bytes: 1000,
+			head: "Content-Type: application/octet-stream\r\n", ends: 300 * time.Millisecond, status: http.StatusBadRequest},
+		{name: "refused, no timeout", timeout: -1, deadline: 600 * time.Millisecond, bytes: 1000,
+			head: "Content-Type: application/octet-stream\r\n", ends: 600 * time.Millisecond, status: http.StatusBadRequest},
+		{name: "session closed", timeout: 300 * time.Millisecond, deadline: time.Hour, bytes: 1000, closed: true,
+			ends: 300 * time.Millisecond, status: http.StatusRequestTimeout},
+		{name: "paused by an upgrade", timeout: 300 * time.Millisecond, deadline: time.Hour, bytes: 1000, paused: true,
+			ends: 300 * time.Millisecond, status: http.StatusRequestTimeout},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				conn := newServerConn(&Transport{RequestBodyTimeout: tc.timeout}, httptest.NewRequest(http.MethodGet, "/", nil))
+				defer func() { _ = conn.Close() }()
+				handled := make(chan time.Time, 1)
+				ln := servePipe(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+					conn.ServeHTTP(w, r)
+					handled <- time.Now()
+				}), tc.readTime)
+				start := time.Now()
+				require.NoError(t, conn.SetReadDeadline(start.Add(tc.deadline)))
+				var got string
+				var failure error
+				var wg sync.WaitGroup
+				wg.Go(func() {
+					for {
+						_, _, r, err := conn.NextReader()
+						if err != nil {
+							failure = err
+							return
+						}
+						data, _ := io.ReadAll(r)
+						got = string(data)
+						_ = r.Close()
+					}
+				})
+				c := ln.dial()
+				defer func() { _ = c.Close() }()
+				require.NoError(t, c.SetReadDeadline(start.Add(time.Minute)))
+				body := "4" + strings.Repeat("a", tc.bytes-1)
+				wg.Go(func() {
+					_, err := fmt.Fprintf(c, "POST / HTTP/1.1\r\nHost: x\r\n%sContent-Length: %d\r\n\r\n%s", tc.head, tc.bytes, body[:1])
+					for i := 1; i < tc.bytes && err == nil; i++ {
+						time.Sleep(step)
+						_, err = io.WriteString(c, body[i:i+1])
+					}
+				})
+				wg.Go(func() {
+					time.Sleep(100 * time.Millisecond)
+					if tc.moved > 0 {
+						_ = conn.SetReadDeadline(start.Add(tc.moved))
+					}
+					if tc.closed {
+						_ = conn.Close()
+					}
+					if tc.paused {
+						conn.Pause()
+					}
+				})
+				answers := bufio.NewReader(c)
+				resp, err := http.ReadResponse(answers, nil)
+				require.NoError(t, err)
+				_, err = io.Copy(io.Discard, resp.Body)
+				require.NoError(t, err)
+				if tc.status != http.StatusOK {
+					_, err = io.Copy(io.Discard, answers)
+					require.NoError(t, err, "the end of the connection")
+				}
+				require.InDelta(t, tc.ends.Milliseconds(), time.Since(start).Milliseconds(), slack)
+				require.Equal(t, tc.status, resp.StatusCode)
+				if tc.head == "" { // a refused body is read by net/http, after the handler
+					require.InDelta(t, tc.ends.Milliseconds(), (<-handled).Sub(start).Milliseconds(), slack)
+				}
+				ended := conn.Closed() && !tc.closed
+				_, _ = conn.Close(), c.Close()
+				wg.Wait()
+				require.Equal(t, tc.status != http.StatusOK && tc.head == "" && !tc.closed && !tc.paused, ended, "the session")
+				if tc.status == http.StatusOK {
+					require.Equal(t, body[1:], got)
+				} else if ended && tc.status == http.StatusRequestTimeout {
+					require.ErrorIs(t, failure, errBodyTimeout)
+				}
+			})
+		})
+	}
+}
+
+// TestServerRequestBodyTimeoutPlainWriter: a ResponseWriter that does not support SetReadDeadline leaves
+// http.Server.ReadTimeout in force, which then is the only bound.
+func TestServerRequestBodyTimeoutPlainWriter(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		conn := newServerConn(&Transport{RequestBodyTimeout: 100 * time.Millisecond}, httptest.NewRequest(http.MethodGet, "/", nil))
+		defer func() { _ = conn.Close() }()
+		ln := servePipe(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			conn.ServeHTTP(plainWriter{w}, r)
+		}), 300*time.Millisecond)
+		start := time.Now()
+		require.NoError(t, conn.SetReadDeadline(start.Add(time.Hour)))
+		c := ln.dial()
+		require.NoError(t, c.SetReadDeadline(start.Add(10*time.Second)))
+		status, err := postEnd(c, "Content-Length: 50", "4a")
+		require.NoError(t, err)
+		require.Equal(t, http.StatusBadRequest, status)
+		require.InDelta(t, 300, time.Since(start).Milliseconds(), 40)
 	})
 }

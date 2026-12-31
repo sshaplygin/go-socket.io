@@ -15,6 +15,9 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"github.com/sshaplygin/go-socket.io/v2/engineio"
+	"github.com/sshaplygin/go-socket.io/v2/engineio/transport"
+	"github.com/sshaplygin/go-socket.io/v2/engineio/transport/polling"
+	"github.com/sshaplygin/go-socket.io/v2/engineio/transport/websocket"
 )
 
 // TestPollingUpload: a POST whose body arrives slowly, on the clock of the bubble, with a PingInterval
@@ -28,6 +31,7 @@ func TestPollingUpload(t *testing.T) {
 		name        string
 		init        time.Duration // how long ConnInitor runs, before OPEN
 		readTimeout time.Duration // of the http.Server; the client does not poll then, because it ends polls too
+		timeout     time.Duration // RequestBodyTimeout; 30 s when zero
 		start       time.Duration // of the POST, which has one byte at once
 		every       time.Duration // between the other bytes
 		bytes       int
@@ -47,6 +51,10 @@ func TestPollingUpload(t *testing.T) {
 			delivered: 200 * ms, handled: 200 * ms, pings: []time.Duration{0, 600 * ms}, closed: 1000 * ms, reason: "ping timeout"},
 		{name: "alive, longer than ReadTimeout", readTimeout: 200 * ms, start: 100 * ms, every: 25 * ms, bytes: 11,
 			delivered: 350 * ms, handled: 350 * ms, closed: 750 * ms, reason: "ping timeout"},
+		{name: "longer than RequestBodyTimeout", timeout: 200 * ms, start: 100 * ms, every: 50 * ms, bytes: 1000,
+			handled: 300 * ms, pings: []time.Duration{0}, closed: 300 * ms, reason: "transport error"},
+		{name: "without an end, no RequestBodyTimeout", timeout: -1, start: -50 * ms, every: 10 * ms, bytes: 1000,
+			handled: 700 * ms, pings: []time.Duration{0}, closed: 400 * ms, reason: "ping timeout"},
 		{name: "PONG beside it", start: 100 * ms, every: 50 * ms, bytes: 1000, pong: 200 * ms,
 			handled: 700 * ms, pings: []time.Duration{0}, closed: 200 * ms, reason: "transport error"},
 		{name: "without an end", start: -50 * ms, every: 10 * ms, bytes: 1000,
@@ -61,9 +69,12 @@ func TestPollingUpload(t *testing.T) {
 					text string
 				}
 				handled, closed, messages := make(chan event, 1), make(chan event, 1), make(chan event, 1)
+				var failure error // of the session, before closed
 				srv := engineio.NewServer(&engineio.Options{PingInterval: 300 * ms, PingTimeout: 400 * ms,
+					Transports: []transport.Transport{&polling.Transport{RequestBodyTimeout: tc.timeout}, websocket.Default},
 					ConnInitor: func(*http.Request, engineio.Conn) { time.Sleep(tc.init) }, Hooks: &engineio.Hooks{
-						SessionClose: func(_ context.Context, _ engineio.SessionInfo, r engineio.CloseReason, _ error, _ time.Duration) {
+						SessionClose: func(_ context.Context, _ engineio.SessionInfo, r engineio.CloseReason, err error, _ time.Duration) {
+							failure = err
 							closed <- event{time.Now(), string(r)}
 						},
 					}})
@@ -136,6 +147,10 @@ func TestPollingUpload(t *testing.T) {
 				require.Equal(t, tc.reason, end.text)
 				near("end of the handler", tc.handled, receive(t, handled, "end of the handler").at)
 				status := "400 Bad Request"
+				if tc.timeout > 0 {
+					status = "408 Request Timeout"
+					require.ErrorContains(t, failure, "http request timeout")
+				}
 				if tc.delivered > 0 {
 					status = "200 OK"
 					m := receive(t, messages, "message")

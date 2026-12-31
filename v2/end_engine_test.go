@@ -367,6 +367,41 @@ func TestShutdownCountsHandshakes(t *testing.T) {
 	})
 }
 
+// TestShutdownClosesAdaptersLast: Shutdown closes the adapters after the wait for the handshakes
+// and sessions of Engine.IO, so the code of the application that runs in a handshake finds its
+// adapter open.
+func TestShutdownClosesAdaptersLast(t *testing.T) {
+	h := newHold(t)
+	defer h.open()
+	var returned atomic.Bool
+	closed := make(chan bool, 1) // whether the RequestChecker had returned
+	a := &watchedAdapter{closing: func() error { closed <- returned.Load(); return nil }}
+	opts := Options{Adapter: a.factory}
+	opts.Engine.RequestChecker = func(*http.Request) (http.Header, error) {
+		_ = h.run(bg, nil)
+		returned.Store(true)
+		return nil, nil
+	}
+	f := start(t, opts)
+	f.namespace("/")
+	answered := make(chan struct{})
+	go func() {
+		defer close(answered)
+		f.handshake("?EIO=4&transport=polling")
+	}()
+	t.Cleanup(func() { <-answered }) // the helper writes to the output of the test
+	receive(t, h.entered)
+
+	result := make(chan error, 1)
+	go func() { result <- f.srv.Shutdown(bg) }()
+	// Every earlier wait of this Shutdown ends at once: it has come to the handshake.
+	f.waitStack("[select", "v2.(*Server).Shutdown(", "v2.wait(")
+	require.Empty(t, closed, "the adapter is closed while a handshake runs")
+	h.open()
+	require.NoError(t, receive(t, result))
+	require.True(t, receive(t, closed), "the adapter was closed before the RequestChecker returned")
+}
+
 // TestShutdownLateSession: two sessions that Engine.IO has opened and the server has not accepted
 // before its end. accept gets the first one and closes it, the close of the Engine.IO server finds
 // the other one in its buffer. Shutdown waits for the hook and the record of the close of both, with

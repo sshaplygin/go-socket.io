@@ -1,0 +1,47 @@
+<!doctype html>
+<html lang="en">
+<meta charset="utf-8">
+<title>go-socket.io v2: Admin UI</title>
+<style>
+  body { font: 16px/1.5 system-ui, sans-serif; max-width: 40rem; margin: 2rem auto; padding: 0 1rem; }
+  form { display: flex; gap: .5rem; margin: .5rem 0; }
+  input { flex: 1; font: inherit; }
+</style>
+<h1>Rooms</h1>
+<p>Open the page in two tabs, and the Admin UI beside them. State: <output id="state">connecting</output></p>
+<form>
+  <input id="room" aria-label="Room" placeholder="Room; empty is everybody" autocomplete="off">
+  <button type="button" id="join">Join</button>
+  <button type="button" id="leave">Leave</button>
+</form>
+<form id="chat">
+  <input id="text" aria-label="Message" placeholder="Message" autocomplete="off">
+  <button>Send</button>
+  <button type="button" id="upload">Send bytes</button>
+</form>
+<ul id="messages"></ul>
+<script src="https://cdn.jsdelivr.net/npm/socket.io-client@4.8.4/dist/socket.io.min.js"
+        integrity="sha384-fBrXvbDtHoeKWJ/hcA6M+YGueiDW+h45I7V6F2kD1S8bOkrF9rZYPLVkCR6BLR/1"
+        crossorigin="anonymous"></script>
+<script>
+  const $ = (id) => document.getElementById(id);
+  const name = "guest-" + Math.random().toString(36).slice(2, 6);
+  const socket = io({ auth: { name } });
+  const show = (text) => $("messages").append(Object.assign(document.createElement("li"), { textContent: text }));
+
+  socket.on("connect", () => { $("state").value = "connected as " + name + ", socket " + socket.id; });
+  socket.on("connect_error", (err) => { $("state").value = "refused: " + err.message; });
+  socket.on("disconnect", (reason) => { $("state").value = "disconnected: " + reason; });
+  socket.on("message", ({ from, room, text }) => show(from + (room ? " in " + room : "") + ": " + text));
+
+  for (const event of ["join", "leave"]) {
+    $(event).addEventListener("click", () => { if ($("room").value) socket.emit(event, $("room").value); });
+  }
+  $("chat").addEventListener("submit", (event) => {
+    event.preventDefault();
+    socket.emit("message", { room: $("room").value, text: $("text").value });
+    $("text").value = "";
+  });
+  $("upload").addEventListener("click", () => socket.emit("upload", crypto.getRandomValues(new Uint8Array(16))));
+</script>
+</html>

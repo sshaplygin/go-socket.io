@@ -35,7 +35,9 @@ Hooks for metrics and traces, log records and payload previews:
 [docs/OBSERVABILITY.md](../docs/OBSERVABILITY.md). [contrib/otel](contrib/otel/README.md)
 connects the hooks to OpenTelemetry, and the example
 [_examples/observability](_examples/observability/README.md) shows it with Jaeger and Prometheus
-metrics.
+metrics. [contrib/admin](contrib/admin/README.md) connects a server to the official Socket.IO Admin
+UI, as in the example [_examples/admin](_examples/admin/README.md); its contract is
+[docs/ADMIN_UI.md](../docs/ADMIN_UI.md).
 
 ## Install
 

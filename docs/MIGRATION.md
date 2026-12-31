@@ -866,11 +866,12 @@ What the client gets:
   `OnConnect` of `/` that rejected it kept it out of all other namespaces. In v2 a client can connect to
   `/admin` without `/`. Register the check of the credentials on every namespace, or on none but
   `engineio.Options.RequestChecker`.
-- **`RequestChecker` runs for every HTTP request.** V1 called it once for a session, for the request that
-  opens it. V2 calls it also for each poll and POST, for the websocket of an upgrade and for the CORS preflight
-  of a browser, which has neither cookies nor your headers. A request for which it returns an error gets
-  HTTP 403 without the headers that it returned with that error; v1 sent them with its 403. Every other
-  answer has the headers. So a check that counts, limits or accepts a ticket once refuses its own clients.
+- **`RequestChecker` runs for every request, not for every session.** V1 called it once for a session, for the
+  request that opens it. V2 calls it also for each poll and POST, for the websocket of an upgrade and for the
+  CORS preflight of a browser, which has neither cookies nor your headers. Only a request that the server
+  refuses before, for its `EIO`, for its `transport` or because the server is closed, does not reach it. A request
+  for which it returns an error gets HTTP 403 without the headers that it returned with that error; v1 sent
+  them with its 403. When it returns no error, the answer has the headers. So a check that counts, limits or accepts a ticket once refuses its own clients.
   Apply such a check only to the request that opens a session: its method is not `OPTIONS`, and its `sid` is
   missing or empty. Compare the value, because a request with `sid=` has the parameter and opens a session
   all the same:

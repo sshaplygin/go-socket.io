@@ -10,6 +10,15 @@ are recorded in Git commits and PRs; see the [contribution policy](../CONTRIBUTI
 
 ### Added
 
+- `HandleClient` of `Event` and `AckEvent` works (roadmap 2.3C, stage C1): it registers a typed handler
+  on a `ClientRegistration` and answers the events of the server with the conventions of `Handle`.
+  Before, it returned `ErrNotImplemented`, which no operation returns any more.
+- `client.Dialer.DialContext` and `websocket.Transport.DialContext` (roadmap 2.3C, stage C1): a context
+  that ends stops a dial at once, in the TCP connect, the CONNECT to a proxy, the handshake or the wait
+  for `OPEN`. The dialer returns also when a transport takes no context, whose late connection it closes,
+  and takes a transport that ends its goroutine for a failed one.
+- `client.SessionState` (roadmap 2.3C, stage C1), an optional interface that the connections of
+  `client.Dialer` implement: the first cause of the end of the session and the `pingTimeout` of the server.
 - `_examples/admin`, the tests of `contrib/admin` with the official Admin UI 0.5.1 in a headless Chrome
   (`make admin-browser`) and `BenchmarkAdmin` (roadmap stage 5, B5). The example has a server, a page with
   rooms and the unchanged UI in Docker Compose.

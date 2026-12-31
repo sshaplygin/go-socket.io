@@ -3,15 +3,15 @@
 The declarations of roadmap stage 2.0: the method-signature inventory and the
 package graph that parallel work (2.1 to 2.4) builds against. The G2 gate (ROADMAP wave
 2A) froze them; [Frozen contract](#frozen-contract) records what is frozen and what is
-explicitly not. Operations that need the runtime return `socketio.ErrNotImplemented`
-until their stage lands. Implemented are `RedactHandshake` (2.2), the creation and the end
+explicitly not. No operation returns `socketio.ErrNotImplemented` any more. Implemented are
+`RedactHandshake` (2.2), the creation and the end
 of namespaces (2.3S, stage S0N: `NewServer`, `Server.Namespace`, `Server.Shutdown`,
 `Server.Close`), the sessions (2.3S,
 stage S1a: `Server.ServeHTTP`, `Socket.Context`, `Socket.Connected`, `Socket.SendPacket` and
 `Socket.Disconnect`), the CONNECT task (2.3S, stage SC: `Namespace.Use`, `Auth`,
 `Namespace.OnConnect` and `Namespace.OnDisconnect`) and the events, acknowledgements, rooms
-and broadcasts of the server (2.3S, stage S1b: the methods of `Event` and `AckEvent` except
-`HandleClient`, `Namespace.OnRaw`, `Socket.RequestAck`, `Socket.Join`, `Socket.Leave` and
+and broadcasts of the server (2.3S, stage S1b: the methods of `Event` and `AckEvent`, `HandleClient`
+by stage C1 of 2.3C, `Namespace.OnRaw`, `Socket.RequestAck`, `Socket.Join`, `Socket.Leave` and
 `Namespace.LocalSockets`), the state of a socket (2.3S, stage S3: `Socket.Handshake`,
 `Socket.RemoteHeader`, `Socket.RemoteAddr`, `Socket.LocalAddr`, `Socket.URL`, `Socket.Rooms`,
 `Socket.LeaveAll`, `Socket.To`, `SetData`, `Data`, `Namespace.RoomLen`, `Namespace.Sockets`), the
@@ -153,7 +153,7 @@ from the declaration, and `make graph` checks the package graph.
 | `options.go` | `AdapterMessage` | `{Namespace, Kind string; Bytes int}` |
 | `options.go` | result values | `EventResultOK`, `EventResultError`, `EventResultNoHandler`, `EventResultDecodeError`, `EventResultClosed`; `ConnectResultOK`, `ConnectResultError`, `ConnectResultUnknownNamespace`; `AckResultOK`, `AckResultTimeout`, `AckResultClosed`, `AckResultCanceled`, `AckResultError`; `AdapterMessageBroadcast`, `AdapterMessageRequest`, `AdapterMessageResponse`; `AdapterResultOK`, `AdapterResultError` (2.4S) |
 | `options.go` | disconnect reasons | `DisconnectReasonTransportClose`, `DisconnectReasonTransportError`, `DisconnectReasonPingTimeout`, `DisconnectReasonParseError`, `DisconnectReasonShutdown`, `DisconnectReasonClientDisconnect`, `DisconnectReasonServerDisconnect`, `DisconnectReasonConnectTimeout`, `DisconnectReasonWriteBufferFull`, `DisconnectReasonHandlerQueueFull` (2.4S) |
-| `errors.go` | `ErrNotImplemented` | returned by every skeleton operation that needs the runtime |
+| `errors.go` | `ErrNotImplemented` | marks an operation whose runtime does not exist; no operation of the package returns it |
 | `errors.go` | runtime errors | `ErrNamespaceClosed`, `ErrAckTimeout`, `ErrWriteBufferFull`, `ErrSocketClosed`, `ErrTooManyPendingAcks`, `ErrMessageTooLarge`, `ErrTooManyAttachments`, `ErrAckIDExhausted`, `ErrUnknownNamespace` (2.4S; for `Hooks.ConnectEnd` only); match with `errors.Is` |
 | `errors.go` | `AckError` | `{Code, Message string}`; the pointer is an error, match with `errors.As` |
 | `errors.go` | `AckError.Error` | `(*AckError) Error() string` |
@@ -201,6 +201,9 @@ Additions only; nothing existing changed.
 | `engineio/transport/polling/transport.go` | `Transport` fields | `WriteTimeout time.Duration` (2.1; bounds a server response body write, zero means 10 s, a negative value means no bound); `DisableCORS bool` (2.1; no `Access-Control-*` header on any polling response) |
 | `engineio/transport/websocket/transport.go` | `Transport` fields | `WriteTimeout time.Duration` (2.1; bounds each message write on both sides, the pong or close frame that answers the peer's and the 101 response, zero means 10 s, a negative value means no bound) |
 | `engineio/client/dialer.go` | `Dialer` fields | `HandshakeTimeout time.Duration` (2.1; bounds each transport tried, zero means 10 s, a negative value means no bound); `Logger *slog.Logger` (2D; the logger of the dials and of the clients they return, nil means `logger.Log`) |
+| `engineio/client/dialer.go` | `Dialer.DialContext` | `(*Dialer) DialContext(ctx context.Context, urlStr string, requestHeader http.Header) (engineio.Conn, error)` (2.3C; the end of `ctx` ends the dial at once, also of a transport that takes no context, whose late connection is closed); `Dial` is `DialContext` with `context.Background()` |
+| `engineio/transport/websocket/transport.go` | `Transport.DialContext` | `(*Transport) DialContext(ctx context.Context, u *url.URL, requestHeader http.Header) (transport.Conn, error)` (2.3C; `ctx` ends the TCP connect, the CONNECT to a proxy and the handshake); `Dial` is `DialContext` with `context.Background()` |
+| `engineio/client/client.go` | `SessionState` | optional interface of an `engineio.Conn`, which the connections of `Dialer` implement: `CloseReason() string`; `PingTimeout() time.Duration` (2.3C) |
 | `engineio/client/client.go` | `SessionCloser` | optional interface of a client's `transport.Conn`: `CloseSession() error` (2.1; closes the connection and tells the server that the session ends, as polling does with `CLOSE`; `Close` of the client calls it; the godoc states the duties of an implementation) |
 | `parser/value.go` | `Arguments` | `{Values []json.RawMessage; Attachments [][]byte}`; borrowed when passed, owned when returned |
 | `parser/value.go` | `Packet` | `{Type Type; Namespace string; ID *uint64; Data json.RawMessage; Attachments [][]byte}` |
@@ -336,7 +339,6 @@ defined by the stage named; all are additions to the frozen declarations.
 | Delivery of a received `ServerSideEmit` to application handlers, and acknowledgements of server-side emits | 4b, additively |
 | Further broadcast flags: compress, timeout | a later stage, additive |
 | The v1 features required by M3 ([ROADMAP 2.3F](ROADMAP.md#23f-v1-features-required-by-m3)): `Socket.LastRooms`; `Socket.Volatile`, `BroadcastOperator.Volatile`, `BroadcastFlags.Volatile`, `VolatileDeliverer`, `ErrVolatileDropped`; `DynamicNamespace`, `Server.NamespaceFunc`, `Server.DynamicNamespaces`, `Namespace.Pattern`, `ObserveNamespaceRemoved`, the `Pattern` field of `SocketInfo`, `BroadcastInfo` and `AdapterMessage`; in `client/`, `Client.Socket`, `Client.Volatile` and `Socket` | 2.3F |
-| The runtime of `Event.HandleClient` and `AckEvent.HandleClient` | 2.3C |
 | `client/`, with the v1 names of ROADMAP 2.3 *v1 continuity*: `New`, the v1 `With*` options except `WithPerMessageDeflate`, with `WithAuth` and the reconnection options, `Client.Connect`, `Client.Close`, `Client.ID`, `Client.Connected`, `Client.OnConnect`, `Client.OnDisconnect`, `Client.OnError` and the reconnect callbacks; `*Client` implements `ClientRegistration` | 2.3C |
 | The root additions of the Admin UI, all declared: the declarations of `observer.go`, `commands.go` and `MemoryAdapter`, and `Socket.Snapshot`; `docs/ADMIN_UI.md`, written by 5L-A, owns their contract | 5L-B (B1 to B3) |
 | The legacy fields of `engineio.Options` outside the two above, including `WriteBufferSize` | 2.1 |
@@ -362,9 +364,10 @@ with `GOTOOLCHAIN=local`.
 socketio (.)  ──> engineio ──> engineio/{frame,packet,payload,session,transport/...,internal}
      │                 └─────> logger
      └──────────> parser ──> standard library only
+socketio (.) ──> internal/sio ──> parser, engineio/payload
 adapter/codec ──> parser, github.com/vmihailenco/msgpack/v5 (never socketio)
 internal/fixtures/{positive,externaladapter,clientstub} ──> socketio, parser
-internal/fixtures/positive ──> engineio, engineio/{client,frame,packet,payload,session,transport}
+internal/fixtures/positive ──> engineio, engineio/{client,frame,packet,payload,session,transport,transport/websocket}
 logger ──> standard library only
 socketio (.), engineio ──> internal/eio ──> standard library only
 ```
@@ -394,7 +397,11 @@ packages that do not exist yet):
 - `internal/eio` imports nothing of this module. It holds what the root uses of its Engine.IO
   server without exporting it: the channel that tells `Server.Shutdown` that Engine.IO has no
   handshake and no session left whose hooks or records run. `engineio` sets it and the root reads
-  it.
+  it;
+- `internal/sio` imports only `parser` and `engineio/payload`, and only the root and `client/` import
+  it. It holds what the client uses of the root without exporting it: the outbound queue, the
+  encoding of a message within its limits, the answer to an event, and the form of an error for
+  the log. The root sets it (`client.go`) and `client/` reads it.
 
 Command: `make graph` (runs `go test -count=1 -run '^(TestPackageGraph|TestForbiddenEdge)$' .`; set
 `SOCKETIO_PRINT_GRAPH=1` and `-v` to print every edge).
@@ -404,7 +411,8 @@ Command: `make graph` (runs `go test -count=1 -run '^(TestPackageGraph|TestForbi
 `internal/fixtures/positive` (server and client registration, connection callbacks, emit, ack, room
 broadcast, `Args2`, binary data, the creating call with `ctx` and an `AdapterFactory`
 taking `ctx`, both hook structs, hook chaining, option composition, `Server` as an `http.Handler`,
-`engineio.Lifecycle`, `engineio.BatchWriter` and `client.SessionCloser`) must compile. Each directory of
+`engineio.Lifecycle`, `engineio.BatchWriter`, `client.SessionCloser`, `client.SessionState` and both
+`DialContext`) must compile. Each directory of
 `testdata/negative` must fail with every fragment of its `diagnostic.txt` inside its
 `invalid.go`: wrong handler argument or return, ack request, result or return type,
 emitted or broadcast payload, `Args2` order, auth handler, client handler, adapter

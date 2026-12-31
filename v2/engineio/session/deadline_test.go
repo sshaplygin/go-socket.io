@@ -42,7 +42,7 @@ func TestSessionDeadlineAfterRestart(t *testing.T) {
 		require.NoError(t, err)
 		require.NoError(t, s.InitSession())
 		errs := readUntilError(s)
-		defer func() { _ = s.Close(); <-errs }()
+		defer func() { _, _ = s.Close(), <-errs }()
 		require.Equal(t, packet.OPEN, conn.receive(t).pt)
 		require.Equal(t, packet.PING, conn.receive(t).pt)
 		moved := func(c *peerConn) {

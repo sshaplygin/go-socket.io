@@ -552,14 +552,18 @@ func (s *Server) begin() (open []*session, dropped <-chan struct{}) {
 // waiting further, so an Adapter.Close, a hook or a log handler that blocks does not hold it.
 // Every socket has ended by then. That Adapter.Close goes on, and a later Shutdown
 // or Close waits for it and returns its error; a factory that returns later still has its
-// adapter closed. When nothing is queued, no creation and no callback is running and no
-// adapter of the application is left to close, a ctx that has ended is not an error, on a
-// repeated call either: a call with a ctx that has already ended starts to close the
-// connections and does not report that it has not waited for them and their hooks. Over polling
-// a queue is written when the client polls. Called from a
-// middleware, a callback, an event handler, one of these hooks, the RequestChecker of a handshake,
-// a ConnInitor or the log handler in the record of one of these hooks, Shutdown waits for that
-// function, so it returns when ctx ends.
+// adapter closed.
+//
+// A ctx that has ended is not an error when nothing is left that Shutdown would wait for, on a
+// repeated call either: nothing is queued, no creation and no removal of a namespace is in progress,
+// no CONNECT and none of the functions above is running, and no adapter of the application is left to
+// close. A CONNECT ends a moment after its client has the answer, and a removal takes a moment with the
+// in-memory adapter too, which has nothing to close. The connections are the exception: a call with a ctx that has already ended starts to close them and does not report
+// that it has not waited for them and their hooks.
+//
+// Over polling a queue is written when the client polls. Called from a middleware, a callback, an event
+// handler, one of these hooks, the RequestChecker of a handshake, a ConnInitor or the log handler in
+// the record of one of these hooks, Shutdown waits for that function, so it returns when ctx ends.
 //
 // A nil error means that the queues were written to the connections, not that the clients
 // have received them. Over websocket a close frame and a FIN follow the last message, and the

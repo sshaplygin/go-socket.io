@@ -157,6 +157,28 @@ func TestForgottenCommaLater(t *testing.T) {
 			require.ElementsMatch(t, tt.want, f.log.all()) // a task writes its record behind the answer
 		})
 	}
+
+	// The name is whole only once the namespace is registered, not while a rule creates it.
+	t.Run("EVENT during the creation", func(t *testing.T) {
+		f := start(t, Options{ConnectTimeout: time.Hour})
+		entered, release := make(chan struct{}), make(chan struct{})
+		f.rule(DynamicNamespace{Pattern: "p", Match: under("/room/"), Setup: func(ctx context.Context, _ *Namespace) error {
+			close(entered)
+			select {
+			case <-release:
+			case <-ctx.Done(): // the test has failed
+			}
+			return nil
+		}})
+		p := f.dial(nil)
+		p.send("0" + name)
+		receive(t, entered)
+		p.send(`2` + name + `,["e"]`)
+		require.Eventually(t, func() bool { return len(f.log.all()) > 0 }, waitFor, time.Millisecond)
+		require.Equal(t, []string{dropped + shown + " type=EVENT"}, f.log.all())
+		close(release)
+		ackedID(t, "0"+name+",", p.next())
+	})
 }
 
 // TestLeaveBurst: a client can leave more namespaces at once than may have a handler that runs on,

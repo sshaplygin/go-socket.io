@@ -596,8 +596,9 @@ failure, and any other answer for the result.
 
 ## Implemented in `v2/`: the Go client
 
-Package `v2/client`, stages C2 and C3 of 2.3C. Compared with the source of `socket.io-client` 4.8.4 on
-`engine.io-client` 6.6.9.
+Package `v2/client`, stages C2 to C4 of 2.3C. Compared with the source of `socket.io-client` 4.8.4 on
+`engine.io-client` 6.6.9, and tested against `socket.io` 4.8.4 over polling and websocket
+(`TestGoClientNodeServer`, part of `make -C v2 conformance`).
 
 - The client dials with the last transport of its list, websocket by default, and with the one before it
   when that fails. It has no upgrade. Then it sends the CONNECT of the namespace in the path of the
@@ -608,7 +609,9 @@ Package `v2/client`, stages C2 and C3 of 2.3C. Compared with the source of `sock
 - What is emitted before the ack waits and follows it in order, as in Node. A request for an
   acknowledgement that has ended before is not sent.
 - `Close` sends DISCONNECT behind what is queued and closes the session once this is written, over
-  polling with the Engine.IO CLOSE. A CONNECT without an answer gets no DISCONNECT.
+  polling with the Engine.IO CLOSE. A CONNECT without an answer gets no DISCONNECT. A Node server drops an
+  event that it reads together with the DISCONNECT, from its own client too: an application that needs its
+  last event handled there waits for an acknowledgement before `Close`.
 - Acknowledgement IDs start at 0 and go on across the connections of a client.
 - Events that arrive in front of a DISCONNECT, or before the session is lost, are handled before
   `OnDisconnect` runs, as in Node. `Close` discards those that wait.

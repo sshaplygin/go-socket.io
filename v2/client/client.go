@@ -112,7 +112,8 @@ func (c *Client) Connect(ctx context.Context) error { return c.base.connect(ctx)
 //
 // Close waits for nothing: the queue is written in the background, within WithCloseTimeout and
 // the ping timeout of the server, and OnDisconnect can run after the return. A program that exits
-// right after Close can lose its last messages; one that needs them there waits for an
+// right after Close can lose its last messages, and a Node server drops an event that arrives
+// together with the DISCONNECT. A program that needs its last event handled waits for an
 // acknowledgement first.
 //
 // It returns nil. On a client that has never connected, or that has ended, it has no effect.

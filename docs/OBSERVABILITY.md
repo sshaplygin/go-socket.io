@@ -514,6 +514,28 @@ that no caller gets, `socketio: handler error` at WARN for the error of an event
 DEBUG when `Namespace.OnError` gets the error, `socketio: packet dropped` and
 `socketio: session close failed` at DEBUG.
 
+### Records of the Go client
+
+The client, package `client`, has no hooks. It writes these records to the logger of `WithLogger`, each
+with `sid`, the Engine.IO session ID that the server has too, and with `nsp` when the namespace is known:
+
+| Message | Level | More keys | When |
+| --- | --- | --- | --- |
+| `socketio: handler error` | WARN, DEBUG with `OnError` | `event`, `err` | the handler of an event returned an error |
+| `socketio: unhandled error` | WARN, DEBUG with `OnError` | `err` | an event has no handler or does not decode, its result cannot be sent, or `OnConnect` returned an error |
+| `socketio: unhandled error` | WARN, DEBUG with `OnError` or when a call of `Connect` returns it | `err`, the message without the data | the server rejected the client |
+| `socketio: unhandled error` | WARN | `err` | the client ended the session: a malformed packet, a full queue, a message that the transport refuses; or the server sent DISCONNECT in place of the ack of a reconnection |
+| `socketio: packet dropped` | DEBUG | `type` | a packet that nobody waits for, such as a late acknowledgement |
+
+"With `OnError`" means that a callback of `Client.OnError` gets the error. A dial that fails is an
+`engineio: transport dial failed` with `transport` and `err`: at DEBUG for the last transport of the list
+that was tried, whose error `Connect` or `OnReconnectError` gets, and at WARN for one before it. The start and the end of a connection
+have no record; `OnConnect` and `OnDisconnect` tell them.
+
+No record has the payload of `WithAuth`, a header, the user information or the query of the address, a value of
+an event or of an acknowledgement, or the data of a rejection. What the texts of the server can bring into
+`err` is in the documentation of package `logger`.
+
 ## OpenTelemetry
 
 The module `github.com/sshaplygin/go-socket.io/v2/contrib/otel/v2`, package `otelsocketio`, has the

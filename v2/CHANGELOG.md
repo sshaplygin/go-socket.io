@@ -10,6 +10,15 @@ are recorded in Git commits and PRs; see the [contribution policy](../CONTRIBUTI
 
 ### Added
 
+- `TestGoClientNodeServer`, the Go client against `socket.io` 4.8.4 over polling and websocket, in `make
+  conformance` (roadmap 2.3C, stage C4); a runnable example of package `client`; the records of the client
+  in docs/OBSERVABILITY.md, with tests of their level, their logger and their content.
+- `BenchmarkConnect` and `BenchmarkClientEventDispatch` of package `client`. Medians of 6: a new client that
+  connects and gets one answer takes 0.10 ms over websocket and 0.19 ms over polling; with 500 events emitted
+  before `Connect` 4.5 ms and 16.5 ms, because the client sends each event over polling in a POST of its own.
+  Over a network each of these POSTs takes a round trip. An event with its handler and its answer takes 8.7 us,
+  13.0 KiB and 111 allocations, most of them for JSON. Connections in memory or none, the server included in
+  the first four. Apple M1 Max, macOS (Darwin 25.6.0), GOMAXPROCS 10, 0.3 s for each sample.
 - The Go client reconnects after the loss of a session (roadmap 2.3C, stage C3), with the options, defaults
   and callbacks of v1: `WithReconnection` (on), `WithReconnectionAttempts` (no limit), `WithReconnectionDelay`
   (1 s), `WithReconnectionDelayMax` (5 s), `WithRandomizationFactor` (0.5), `OnReconnectAttempt`,

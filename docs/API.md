@@ -19,8 +19,9 @@ errors of the application (2.3S, stage S2: `Namespace.OnError`, `AckError`, `Con
 `PlainAck` of both descriptors), the close of a connection by the application (2.3S, stage S4:
 `Socket.Close` and `Server.Count`), the commands of the Admin UI (5L-B, stage B2:
 `Namespace.Commands`, `BroadcastOperator.SendPacket` and `Socket.Flush`), the factory of the
-in-memory adapter (5L-B, stage B3: `MemoryAdapter`) and the observation of the server (5L-B,
-stage B1: `Server.Observe`, `Server.Snapshot`, `Server.Namespaces` and `Socket.Snapshot`).
+in-memory adapter (5L-B, stage B3: `MemoryAdapter`), the observation of the server (5L-B,
+stage B1: `Server.Observe`, `Server.Snapshot`, `Server.Namespaces` and `Socket.Snapshot`) and the
+rooms of an ended socket (2.3F, stage F1: `Socket.LastRooms`).
 Behaviour is specified in
 [ROADMAP.md](ROADMAP.md) (sections 2.0 to 2.4) and, once it exists, in the godoc of each
 declaration. This file lists signatures and does not restate behaviour. A signature
@@ -121,6 +122,7 @@ from the declaration, and `make graph` checks the package graph.
 | `socket.go` | `Socket.Join` | `(*Socket) Join(...Room) error` |
 | `socket.go` | `Socket.Leave` | `(*Socket) Leave(...Room) error` |
 | `rooms.go` | `Socket.Rooms` | `(*Socket) Rooms() []Room` |
+| `rooms.go` | `Socket.LastRooms` | `(*Socket) LastRooms() []Room`; of an ended socket, nil before (2.3F) |
 | `rooms.go` | `Socket.LeaveAll` | `(*Socket) LeaveAll() error`; keeps the room of the socket ID |
 | `rooms.go` | `Socket.To` | `(*Socket) To(...Room) BroadcastOperator`; without the socket itself |
 | `handshake.go` | `Socket.Handshake` | `(*Socket) Handshake() Handshake`; a copy, not redacted |
@@ -335,7 +337,7 @@ defined by the stage named; all are additions to the frozen declarations.
 | --- | --- |
 | Delivery of a received `ServerSideEmit` to application handlers, and acknowledgements of server-side emits | 4b, additively |
 | Further broadcast flags: compress, timeout | a later stage, additive |
-| The v1 features required by M3 ([ROADMAP 2.3F](ROADMAP.md#23f-v1-features-required-by-m3)): `Socket.LastRooms`; `Socket.Volatile`, `BroadcastOperator.Volatile`, `BroadcastFlags.Volatile`, `VolatileDeliverer`, `ErrVolatileDropped`; `DynamicNamespace`, `Server.NamespaceFunc`, `Server.DynamicNamespaces`, `Namespace.Pattern`, `ObserveNamespaceRemoved`, the `Pattern` field of `SocketInfo`, `BroadcastInfo` and `AdapterMessage`; in `client/`, `Client.Socket`, `Client.Volatile` and `Socket` | 2.3F |
+| The v1 features required by M3 ([ROADMAP 2.3F](ROADMAP.md#23f-v1-features-required-by-m3)) that have no declaration yet: `Socket.Volatile`, `BroadcastOperator.Volatile`, `BroadcastFlags.Volatile`, `VolatileDeliverer`, `ErrVolatileDropped`; `DynamicNamespace`, `Server.NamespaceFunc`, `Server.DynamicNamespaces`, `Namespace.Pattern`, `ObserveNamespaceRemoved`, the `Pattern` field of `SocketInfo`, `BroadcastInfo` and `AdapterMessage`; in `client/`, `Client.Socket`, `Client.Volatile` and `Socket` | 2.3F |
 | The runtime of `Event.HandleClient` and `AckEvent.HandleClient` | 2.3C |
 | `client/`, with the v1 names of ROADMAP 2.3 *v1 continuity*: `New`, the v1 `With*` options except `WithPerMessageDeflate`, with `WithAuth` and the reconnection options, `Client.Connect`, `Client.Close`, `Client.OnConnect`, `Client.OnDisconnect`, `Client.OnError` and the reconnect callbacks; `*Client` implements `ClientRegistration` | 2.3C |
 | The root additions of the Admin UI, all declared: the declarations of `observer.go`, `commands.go` and `MemoryAdapter`, and `Socket.Snapshot`; `docs/ADMIN_UI.md`, written by 5L-A, owns their contract | 5L-B (B1 to B3) |

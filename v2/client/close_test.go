@@ -63,6 +63,26 @@ func TestClientClose(t *testing.T) {
 		return f, p
 	}
 
+	// The server has disconnected the client, whose handler holds up the events of before: Close
+	// discards them too, and OnDisconnect still runs.
+	t.Run("ended client", func(t *testing.T) {
+		f := start(t, nil, engineio.Options{})
+		calls := f.watch()
+		leave := f.blocks("block")
+		p := f.connect("a")
+		calls.expect(t, "connect")
+		p.send(`2["block"]`)
+		p.send(`2["e",1]`)
+		p.send(`2["e",2]`)
+		p.ends("1")
+		require.Eventually(t, func() bool { return !f.cl.Connected() }, waitFor, time.Millisecond)
+		require.NoError(t, f.cl.Close())
+		close(leave)
+		calls.expect(t, "disconnect: "+serverDisconnect)
+		f.rested(calls)
+		f.ended()
+	})
+
 	// The Close of a connection waits for the network, and no method of the client waits for it.
 	t.Run("connection whose Close blocks", func(t *testing.T) {
 		stuck := &stuckClose{Transport: websocket.Default, entered: make(chan struct{}, 8), leave: make(chan struct{})}

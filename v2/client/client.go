@@ -121,8 +121,11 @@ func (c *Client) Connect(ctx context.Context) error { return c.base.Connect(ctx)
 // Once a namespace has had a Connect, Close also ends the sockets that have had none: what was emitted
 // for them is discarded, and a pending EmitWithAck returns.
 //
-// It returns nil. It has no effect on a client without any Connect, and no other one on a client that
-// has ended.
+// On a client that has ended, Close has these effects only: it discards the events that have not
+// started, also those that arrived before a DISCONNECT of the server or the loss of the session, and it
+// ends the sockets that have had no Connect.
+//
+// It returns nil. It has no effect on a client without any Connect.
 func (c *Client) Close() error {
 	c.mu.Lock()
 	defer c.mu.Unlock()
@@ -132,6 +135,7 @@ func (c *Client) Close() error {
 	}
 	c.shut(socketio.ErrSocketClosed, socketio.DisconnectReasonClientDisconnect, true)
 	for s := c.base; s != nil && begun; s = s.after {
+		s.discardAll()                            // also of a socket that had ended before
 		s.end(socketio.ErrSocketClosed, "", true) // no effect on those that shut has ended
 	}
 	return nil

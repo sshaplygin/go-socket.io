@@ -141,7 +141,9 @@ and requests no acknowledgement; the result of a command is visible through live
   arguments of `join`, `leave` and `_disconnect` are ignored. An acknowledgement, when
   requested, is not sent.
 - *Namespace.* `nsp` selects a registered namespace, and one without the leading slash gets it, as
-  in Node; a command creates none, because the application declares its namespaces. `join`, `leave` and `_disconnect` work on the admin
+  in Node; a command creates none, because the application declares its namespaces or the rules for
+  them. A dynamic namespace (ROADMAP 2.3F) that a command has selected is permanent from then on,
+  because the module gets it with `Server.Namespace`. `join`, `leave` and `_disconnect` work on the admin
   namespace too. `emit` does not: the module alone sends the events of its namespace.
 - *Time.* The commands of one admin client run one after another. Each has a context of its
   own with `CommandTimeout`, which does not end with the socket of the admin, so a client may
@@ -616,8 +618,7 @@ The **synchronization boundary** is one read-write lock of the server. Every cha
 observed state holds it for reading, from the change to the return of the observer callbacks;
 `Snapshot`, `Observe` and `stop` hold it for writing. The rules for the root:
 
-- Observed state is the set of namespaces (ROADMAP 2.3F adds their removal, with the kind
-  `ObserveNamespaceRemoved`), the set and state of sockets, room membership and
+- Observed state is the set of namespaces, the set and state of sockets, room membership and
   `SetData`. Each change happens under the boundary and, for one socket, also under its own
   lock, in the one function that ROADMAP 2.3 gives it (*Membership and data have one path*),
   so the changes of a socket are ordered. Emitting and dispatching do not take the boundary.
@@ -642,6 +643,11 @@ observed state holds it for reading, from the change to the return of the observ
   ROADMAP 2.2 that this method neither blocks nor calls `LocalSockets`.
 - The creation of a namespace is reported before a CONNECT or a caller of `Server.Namespace` finds
   the namespace. One that fails, or that shutdown overtakes, is not reported.
+- The removal of an idle dynamic namespace is one read section: the server decides it and takes the
+  namespace out of its set under the registry lock, and reports `ObserveNamespaceRemoved`. All its
+  sockets have been reported as ended before. The next creation of the name waits for that report,
+  so its own comes later. The adapter is closed outside the boundary. The end of the server removes no
+  namespace.
 - A socket is in a snapshot, and its connection is reported, once its CONNECT packet is
   queued, and before a `Socket.Flush` that waited for that packet returns. Before that nothing about it is reported, so a rejected CONNECT is never seen; the
   report of the connection has the rooms it joined until then.
@@ -771,6 +777,7 @@ const (
 	ObserveDataUpdated
 	ObserveEventReceived
 	ObserveEventSent
+	ObserveNamespaceRemoved // a dynamic namespace; it has a watermark
 )
 
 // Observation is one change or event. Observers ignore kinds they do not know.
@@ -778,8 +785,8 @@ type Observation struct {
 	Kind      ObservationKind
 	Watermark Watermark // of a state change; zero for the two event kinds
 	Time      time.Time
-	Info      SocketInfo // only Namespace is set for ObserveNamespaceCreated
-	Socket    *Socket    // nil for ObserveNamespaceCreated
+	Info      SocketInfo // only Namespace and Pattern are set for the two kinds of a namespace
+	Socket    *Socket    // nil for these two
 	// Rooms are the rooms of the socket when it connected or ended, in no particular order; owned
 	// by the observer. They are not reported as joined or left.
 	Rooms  []Room

@@ -181,17 +181,19 @@ func (n *Namespace) ready() error {
 	switch {
 	case n == nil || n.srv == nil:
 		return ErrNamespaceClosed
-	case !n.registered.Load():
-		return errNotRegistered
+	case n.registered.Load():
+		return nil
+	case n.removed.Load():
+		return ErrNamespaceClosed
 	}
-	return nil
+	return errNotRegistered
 }
 
 // broadcast sends p, the event called name, through the adapter. The namespace is ready. checked
 // tells that p has an encoding within the limits.
 func (b BroadcastOperator) broadcast(ctx context.Context, name string, p parser.Packet, checked bool) (result BroadcastResult, err error) {
 	hooks := b.nsp.srv.hooks
-	info := BroadcastInfo{Namespace: b.nsp.name, Event: name, Rooms: b.rooms, Except: b.except, Local: b.local}
+	info := BroadcastInfo{Namespace: b.nsp.name, Pattern: b.nsp.Pattern(), Event: name, Rooms: b.rooms, Except: b.except, Local: b.local}
 	ctx = hooks.BroadcastStart(ctx, info)
 	err = errAdapterExited // unless Broadcast returns
 	defer func() { hooks.BroadcastEnd(ctx, info, result, err) }()

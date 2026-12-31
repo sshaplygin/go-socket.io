@@ -45,6 +45,11 @@ const (
 	// broadcast. A volatile one that was dropped is not reported. What was sent before the CONNECT
 	// ack is reported with the ack, behind ObserveSocketConnected.
 	ObserveEventSent
+	// ObserveNamespaceRemoved: a namespace that a rule of Server.NamespaceFunc had created is no longer
+	// registered, because it was idle. It has a watermark, comes after every observation of a socket of
+	// the namespace and before the one that a new namespace of that name is created. The end of the server
+	// removes none.
+	ObserveNamespaceRemoved
 )
 
 // Observation is one change or event. Observers ignore kinds they do not know.
@@ -52,8 +57,8 @@ type Observation struct {
 	Kind      ObservationKind
 	Watermark Watermark // of a state change; zero for the two event kinds
 	Time      time.Time
-	Info      SocketInfo // only Namespace is set for ObserveNamespaceCreated
-	Socket    *Socket    // nil for ObserveNamespaceCreated
+	Info      SocketInfo // only Namespace and Pattern are set for the two kinds of a namespace
+	Socket    *Socket    // nil for these two
 	// Rooms are the rooms of the socket when it connected or ended, in no particular order; owned
 	// by the observer. They are not reported as joined or left.
 	Rooms  []Room

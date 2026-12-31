@@ -65,10 +65,11 @@ const (
 // draining.
 //
 // Lock order: Socket.mu, then either session.mu and under it, one at a time, outbound.mu,
-// userCode.mu and Namespace.mu, or Server.changes.boundary and under it, one at a time, the locks of an adapter, of an Observer,
-// Namespace.mu and Server.mu. The last two are also taken without the boundary, and nothing is
-// locked under them. Nothing of the application runs under these locks, except the four adapter
-// methods that the Adapter documentation names and Observer.Notify.
+// userCode.mu, Namespace.mu and, for a dynamic namespace, Server.mu, or Server.changes.boundary and
+// under it, one at a time, the locks of an adapter, of an Observer, Namespace.mu and Server.mu. The
+// last two are also taken without the boundary, and nothing is locked under them, except userCode.mu
+// under Server.mu. Nothing of the application runs under these locks, except the four adapter methods
+// that the Adapter documentation names and Observer.Notify.
 //
 // A log handler, also in LoggingHooks, and the WriteBufferFull hook of a session that has ended are
 // the only code of the application that runs on the reader. A log handler that blocks delays the
@@ -89,11 +90,12 @@ type session struct {
 	farewells bool               // Socket.Close ends the session: each connected socket gets a DISCONNECT
 	limit     *time.Timer        // of the drain of Socket.Close, nil for any other end
 	sockets   map[string]*Socket // by namespace, from the start of the CONNECT task; a socket leaves once it has ended
+	searches  map[string]*search // of the CONNECT tasks that have no namespace yet, by the name; nil before the first
 
 	// The CONNECT tasks (session.connect).
 	waiting   []*waitingConnect    // in the order of arrival, at most maxWaiting
 	tasks     map[*Socket]struct{} // at most Options.MaxConcurrentConnects
-	authBytes int                  // of waiting and of the pending sockets, at most Options.HandlerQueueBytes
+	authBytes int                  // of waiting and of the pending sockets, and unregistered names; at most HandlerQueueBytes
 
 	// Goroutines that run code of the application and that nothing else bounds. One counts from its
 	// start on, not from the go statement: what a client sends at once can come to more of them than
@@ -244,7 +246,10 @@ func (ses *session) endSockets() {
 	ses.mu.Lock()
 	reason, farewells := ses.reason, ses.farewells
 	for len(ses.waiting) > 0 {
-		ses.dequeue(len(ses.waiting) - 1)
+		ses.withdraw(len(ses.waiting) - 1)
+	}
+	for _, q := range ses.searches {
+		ses.endSearch(q, reason, nil)
 	}
 	open := make([]*Socket, 0, len(ses.sockets))
 	for _, s := range ses.sockets {
@@ -458,16 +463,20 @@ func (ses *session) handle(p parser.Packet) error {
 }
 
 // receiver returns the state of the session and the socket of the namespace of p, or that the
-// CONNECT for this namespace waits. A DISCONNECT ends one that waits in the same step, so the
-// CONNECT is either ended here or a socket that the caller ends.
+// CONNECT for this namespace waits, for its slot or for its namespace. A DISCONNECT ends such a one in
+// the same step, so the CONNECT is either ended here or a socket that the caller ends.
 func (ses *session) receiver(p parser.Packet) (state sessionState, s *Socket, waits bool) {
 	ses.mu.Lock()
 	defer ses.mu.Unlock()
-	s, place := ses.lookup(p.Namespace)
-	if place >= 0 && p.Type == parser.Disconnect {
-		ses.dequeue(place)
+	s, q, place := ses.lookup(p.Namespace)
+	if p.Type == parser.Disconnect {
+		if place >= 0 {
+			ses.withdraw(place)
+		} else if q != nil {
+			ses.endSearch(q, reasonClientDisconnect, nil)
+		}
 	}
-	return ses.state, s, place >= 0
+	return ses.state, s, q != nil || place >= 0
 }
 
 // endReason returns the reason for which the session has begun to end, or "".

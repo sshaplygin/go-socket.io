@@ -364,9 +364,10 @@ is in [its README](../v2/internal/conformance/testdata/socket.io-protocol/README
 
 - A CONNECT to a namespace that the application has created is answered
   `0<namespace>,{"sid":"..."}` with an ID of its own, once the middleware and `OnConnect` have
-  accepted it. The middleware gets its payload, `auth` in Node. A CONNECT
-  to another name is answered with CONNECT_ERROR `{"message":"Invalid namespace"}`, as by
-  Node.
+  accepted it. The middleware gets its payload, `auth` in Node. A CONNECT to another name creates the
+  namespace when a rule of `Server.NamespaceFunc` matches the name, as `io.of(regexp)` and
+  `io.of(function)` do, and is answered with CONNECT_ERROR `{"message":"Invalid namespace"}`
+  otherwise, as by Node.
 - An error of a middleware or of `OnConnect` is answered with CONNECT_ERROR
   `{"message":"<text of the error>"}`, and one that is a `ConnectError` also with its `data`,
   which the client reads as `err.data`, as that of an `Error` in Node.
@@ -537,6 +538,23 @@ Differences from the Node server:
     kept and never called, or with `timeout()` it gets the timeout error.
   - A message that does not fit in the outbound queue beside the reservations of the CONNECTs that
     run is dropped. Node has no such limit.
+- The rules for dynamic namespaces are asked in the order of their registration on both servers, a
+  namespace that exists wins, and `Match` does not run for it. The differences:
+  - The namespace of a rule, a child, is removed when no client has used it for
+    `DynamicNamespace.Idle` (1 min). Node keeps it, or with `cleanupEmptyChildNamespaces` removes it
+    in the moment in which the last client leaves. The adapter forgets its rooms with it.
+  - A rule has at most `DynamicNamespace.Max` (1000) children at a time. A CONNECT for one more gets
+    `Invalid namespace`. Node has no limit.
+  - `Match` gets the whole handshake with `auth`, where the function of Node gets the name and `auth`.
+    It and `Setup` count in `Options.ConnectTimeout`, whose end gives `context deadline exceeded`; a
+    function of Node that never calls back leaves the client without an answer.
+  - `Setup`, which Node does not have, can fail. The client then gets CONNECT_ERROR
+    `{"message":"internal error"}`, and the next CONNECT tries again. In Node the middleware and the
+    `connection` handler of the parent are copied to the child.
+  - `Server.Namespace` with a name that no client has asked for creates an ordinary namespace, also
+    when a rule matches the name. `io.of(name)` of Node creates a child of the first matching RegExp.
+  - Node sends to the children of a rule with `io.of(regexp).emit()`; here that is a loop over
+    `Server.DynamicNamespaces`.
 - A client over polling that has sent a CONNECT and has not read its answer when the server
   closes the session, and has no poll waiting, gets `connect_error` `xhr poll error` before
   `disconnect`: its next poll fails, and its socket is not connected yet. A poll that waits

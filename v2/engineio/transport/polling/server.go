@@ -295,16 +295,13 @@ func (c *serverConn) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 }
 
 // feedBody feeds the body of r to the payload. The read deadline of the session bounds the read, also
-// when it moves meanwhile, and replaces that of http.Server.ReadTimeout. A ResponseWriter that does
-// not support SetReadDeadline leaves the read unbounded.
+// when it moves meanwhile. A ResponseWriter that does not support SetReadDeadline leaves the read
+// unbounded.
 func (c *serverConn) feedBody(w http.ResponseWriter, r *http.Request) error {
 	b := c.body.Swap(nil) // nil at the first POST, and at one that overlaps another
 	if b == nil {
 		b = &bodyBound{conn: c}
 		b.timer = time.AfterFunc(math.MaxInt64, b.expire)
-	}
-	if !c.Payload.ReadDeadline().IsZero() {
-		b.failed(r.Context(), http.NewResponseController(w).SetReadDeadline(time.Time{}))
 	}
 	b.set(w, r)
 	b.expire()
@@ -336,10 +333,8 @@ func (b *bodyBound) set(w http.ResponseWriter, r *http.Request) {
 }
 
 // expire fails the read if its deadline has passed, and sets the timer to the deadline otherwise.
-func (b *bodyBound) expire() { b.failed(b.check()) }
-
-func (b *bodyBound) failed(ctx context.Context, err error) {
-	if err != nil && !errors.Is(err, http.ErrNotSupported) {
+func (b *bodyBound) expire() {
+	if ctx, err := b.check(); err != nil && !errors.Is(err, http.ErrNotSupported) {
 		b.conn.log.DebugContext(ctx, "engineio: set body read deadline failed", "err", err)
 	}
 }

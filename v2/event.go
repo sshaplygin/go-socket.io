@@ -151,15 +151,15 @@ func (e Event[T]) HandleClient(c ClientRegistration, h func(context.Context, End
 
 // Emit sends v to one endpoint. It encodes and copies v before it returns, so a later change
 // of v does not change the message. A nil error means that the event is queued, not that the
-// peer has received it. The other errors are those of the encoding and of SendPacket of the
-// endpoint (Socket.SendPacket).
+// peer has received it, nor, on Socket.Volatile, that it was queued. The other errors are those of
+// the encoding and of SendPacket of the endpoint (Socket.SendPacket).
 func (e Event[T]) Emit(ctx context.Context, to Endpoint, v T) error {
 	p, err := eventPacket(e.name, v, endpointLimits)
 	if err != nil {
 		return err
 	}
-	if s, ok := to.(*Socket); ok {
-		return s.emit(ctx, e.name, p)
+	if s, volatile, ok := localEndpoint(to); ok {
+		return s.emit(ctx, e.name, p, volatile)
 	}
 	return to.SendPacket(ctx, p)
 }
@@ -296,8 +296,8 @@ func (e AckEvent[T, R]) EmitWithAck(ctx context.Context, to Endpoint, v T) (resu
 		}
 		return err
 	}
-	if s, ok := to.(*Socket); ok {
-		err = s.ask(ctx, e.name, p, decode) // its hooks also get a failure in the answer
+	if s, volatile, ok := localEndpoint(to); ok {
+		err = s.ask(ctx, e.name, p, volatile, decode) // its hooks also get a failure in the answer
 		return result, err
 	}
 	args, err := to.RequestAck(ctx, p)

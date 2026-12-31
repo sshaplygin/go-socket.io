@@ -1,0 +1,40 @@
+// Package rooms has the operations with rooms and IDs.
+package rooms
+
+import (
+	"fmt"
+
+	socketio "github.com/sshaplygin/go-socket.io/v2" // want `#imports`
+)
+
+const (
+	lobby              = "lobby"
+	typedLobby  string = "typed"
+	lobbyPrefix        = lobby + ":"
+)
+
+func enter(s *socketio.Socket, game string) { // want `#conn`
+	_ = s.Join(lobby)                                                                                                 // want `Join takes values of type socketio.Room and returns an error, which v1 did not have .A, .*#rooms`
+	_ = s.Join("a", lobbyPrefix+"b", socketio.Room(game), socketio.Room(typedLobby), socketio.Room(lobbyPrefix+game)) // want `A, .*#rooms`
+	_ = s.Join(s.ID(), socketio.Room("user:"+string(s.ID())))                                                         // want `A, .*#rooms` `ID returns a socketio.SocketID`
+	_ = s.Join()                                                                                                      // want `A, .*#rooms`
+	if _ = s.Leave(socketio.Room(game)); s.Connected() {                                                              // want `A, .*#rooms`
+		defer s.Leave(lobby) // want `A, .*#rooms`
+	}
+	go s.Join(socketio.Room(game)) // want `A, .*#rooms`
+}
+
+func identify(s, other *socketio.Socket, names map[string]string) (string, error) { // want `#conn`
+	if string(s.ID()) == string(other.ID()) || string(s.ID()) == "none" { // want `#rooms` `#rooms` `#rooms`
+		return "", fmt.Errorf("no name for %s", string(s.ID())) // want `#rooms`
+	}
+	id := string(s.ID())                                            // want `#rooms`
+	return names[id] + string(other.ID()) + string(s.ID())[:4], nil // want `#rooms`
+}
+
+func selectRooms(nsp *socketio.Namespace, s *socketio.Socket, room string) { // want `#namespaces` `#conn`
+	one := nsp.To(lobby, socketio.Room(room))                // want `To takes values of type socketio.Room .A, .*#rooms`
+	two := nsp.To(lobby).Except(s.ID(), socketio.Room(room)) // want `To takes` `Except takes`
+	three := nsp.To().Except(s.ID())                         // want `Except takes`
+	fmt.Println(one, two, three, nsp.Name())
+}

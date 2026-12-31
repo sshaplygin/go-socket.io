@@ -1,0 +1,32 @@
+package adapter
+
+import (
+	socketio "github.com/sshaplygin/go-socket.io/v2" // want `#imports`
+
+	"example.com/app/adapter/hub"
+)
+
+type sender interface {
+	Send(...interface{})
+}
+
+type emitter interface {
+	To(...string) socketio.Emitter // want `the tool does not rewrite socketio.Emitter .C, `
+}
+
+func kept(s *socketio.Socket, w hub.Wire) { // want `#conn`
+	var _ sender = socketioMigrateSenderAdapter{socket: s, namespace: TODO_socketio_migrate_namespace} // want `the adapter socketioMigrateSenderAdapter does.*B, `
+	var _ emitter = s                                                                                  // want `does not implement emitter: write an adapter .C, .*#conn`
+	var _ interface{ Join(...string) } = s                                                             // want `write an adapter .C, `
+	if s, ok := w.(*socketio.Socket); ok {                                                             // want `A, .*#conn` `does not implement hub.Wire, whose value is no socket .C, `
+		s.Close()
+	}
+}
+
+// socketioMigrateSenderAdapter has the methods of sender on a *socketio.Socket.
+type socketioMigrateSenderAdapter struct {
+	socket    *socketio.Socket
+	namespace *socketio.Namespace
+}
+
+func (a socketioMigrateSenderAdapter) Send(...interface{}) { panic(TODO_socketio_migrate_conn_send) }

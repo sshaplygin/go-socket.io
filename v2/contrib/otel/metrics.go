@@ -1,6 +1,7 @@
 package otelsocketio
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"time"
@@ -121,7 +122,14 @@ func transport(name string) attribute.KeyValue {
 	return attribute.String("transport", name)
 }
 
-func nsp(name string) attribute.KeyValue { return attribute.String("nsp", name) }
+// nsp returns the attribute of a namespace. Clients choose the names of those that a rule of
+// Server.NamespaceFunc has created, so all of one rule share its pattern. No name is that of a CONNECT
+// for an unknown namespace whose answer did not fit.
+func nsp(name, pattern string) attribute.KeyValue {
+	return attribute.String("nsp", cmp.Or(pattern, name, unknown))
+}
+
+func nspOf(s socketio.SocketInfo) attribute.KeyValue { return nsp(s.Namespace, s.Pattern) }
 
 func (m *instruments) handshake(ctx context.Context, s engineio.SessionInfo, r engineio.HandshakeResult) {
 	if m == nil {
@@ -159,35 +167,35 @@ func (m *instruments) connect(ctx context.Context, s socketio.SocketInfo, err er
 	if m == nil {
 		return
 	}
-	name, result := s.Namespace, socketio.ConnectResultOK
+	name, result := nspOf(s), socketio.ConnectResultOK
 	switch {
 	case err == nil:
-		add(ctx, m.sockets, 1, nsp(name))
+		add(ctx, m.sockets, 1, name)
 	case errors.Is(err, socketio.ErrUnknownNamespace):
-		name, result = unknown, socketio.ConnectResultUnknownNamespace
+		name, result = nsp(unknown, ""), socketio.ConnectResultUnknownNamespace
 	default:
 		result = socketio.ConnectResultError
 	}
-	count(ctx, m.connects, nsp(name), attribute.String("result", result))
+	count(ctx, m.connects, name, attribute.String("result", result))
 }
 
-func (m *instruments) event(ctx context.Context, name, event string, r socketio.EventResult) {
+func (m *instruments) event(ctx context.Context, s socketio.SocketInfo, event string, r socketio.EventResult) {
 	if m == nil {
 		return
 	}
-	count(ctx, m.received, nsp(name), attribute.String("event", event), attribute.String("result", r.Result))
-	since(ctx, m.eventTime, r.Duration, nsp(name), attribute.String("event", event))
+	count(ctx, m.received, nspOf(s), attribute.String("event", event), attribute.String("result", r.Result))
+	since(ctx, m.eventTime, r.Duration, nspOf(s), attribute.String("event", event))
 }
 
-func (m *instruments) pendingAck(ctx context.Context, name string, n int64) {
+func (m *instruments) pendingAck(ctx context.Context, s socketio.SocketInfo, n int64) {
 	if m != nil {
-		add(ctx, m.acksPending, n, nsp(name))
+		add(ctx, m.acksPending, n, nspOf(s))
 	}
 }
 
-func (m *instruments) ack(ctx context.Context, name, event, result string, rtt time.Duration) {
+func (m *instruments) ack(ctx context.Context, s socketio.SocketInfo, event, result string, rtt time.Duration) {
 	if m != nil {
-		since(ctx, m.ackRTT, rtt, nsp(name), attribute.String("event", event), attribute.String("result", result))
+		since(ctx, m.ackRTT, rtt, nspOf(s), attribute.String("event", event), attribute.String("result", result))
 	}
 }
 
@@ -195,8 +203,8 @@ func (m *instruments) broadcast(ctx context.Context, i socketio.BroadcastInfo, r
 	if m == nil {
 		return
 	}
-	count(ctx, m.broadcasts, nsp(i.Namespace), attribute.Bool("local", i.Local))
-	sized(ctx, m.broadcastRecipients, r.LocalRecipients, nsp(i.Namespace))
+	count(ctx, m.broadcasts, nsp(i.Namespace, i.Pattern), attribute.Bool("local", i.Local))
+	sized(ctx, m.broadcastRecipients, r.LocalRecipients, nsp(i.Namespace, i.Pattern))
 }
 
 func (m *instruments) adapterMessage(ctx context.Context, dir engineio.Direction, msg socketio.AdapterMessage, err error) {
@@ -208,8 +216,8 @@ func (m *instruments) adapterMessage(ctx context.Context, dir engineio.Direction
 		result = socketio.AdapterResultError
 	}
 	direction := attribute.String("direction", dir.String())
-	count(ctx, m.adapterMessages, nsp(msg.Namespace), direction, attribute.String("kind", msg.Kind), attribute.String("result", result))
-	sized(ctx, m.adapterSize, msg.Bytes, nsp(msg.Namespace), direction)
+	count(ctx, m.adapterMessages, nsp(msg.Namespace, msg.Pattern), direction, attribute.String("kind", msg.Kind), attribute.String("result", result))
+	sized(ctx, m.adapterSize, msg.Bytes, nsp(msg.Namespace, msg.Pattern), direction)
 }
 
 // The hooks that have no span.
@@ -224,20 +232,16 @@ func (b *bridge) pongReceived(ctx context.Context, s engineio.SessionInfo, rtt t
 }
 
 func (b *bridge) disconnect(ctx context.Context, s socketio.SocketInfo, reason string, d time.Duration) {
-	add(ctx, b.metrics.sockets, -1, nsp(s.Namespace))
-	since(ctx, b.metrics.socketTime, d, nsp(s.Namespace), closeReason(reason))
+	add(ctx, b.metrics.sockets, -1, nspOf(s))
+	since(ctx, b.metrics.socketTime, d, nspOf(s), closeReason(reason))
 }
 
 func (b *bridge) messageQueued(ctx context.Context, e socketio.EmitInfo) {
-	count(ctx, b.metrics.sent, nsp(e.Socket.Namespace), attribute.String("event", b.sentEvent(e.Event)))
+	count(ctx, b.metrics.sent, nspOf(e.Socket), attribute.String("event", b.sentEvent(e.Event)))
 }
 
 func (b *bridge) writeBufferFull(ctx context.Context, s socketio.SocketInfo) {
-	name := s.Namespace
-	if name == "" { // the answer to a CONNECT for an unknown namespace did not fit
-		name = unknown
-	}
-	count(ctx, b.metrics.overflows, nsp(name))
+	count(ctx, b.metrics.overflows, nspOf(s))
 }
 
 // closeReason returns the attribute of the reason of a session or a socket. An application can

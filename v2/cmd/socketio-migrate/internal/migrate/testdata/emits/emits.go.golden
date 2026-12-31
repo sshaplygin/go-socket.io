@@ -1,0 +1,209 @@
+// Package emits has the ways to send an event.
+package emits
+
+import (
+	"context"
+	"net/http"
+	"time"
+
+	"github.com/sshaplygin/go-socket.io/parser"      // want `does not rewrite package parser of v1 .C, .*#imports`
+	socketio "github.com/sshaplygin/go-socket.io/v2" // want `#imports`
+)
+
+type message struct{ Text string }
+
+func values(s *socketio.Socket, m *message, list []interface{}, err error) { // want `#conn`
+	_ = socketio.NewEvent[struct{}]("none").Emit(s.Context(), s, struct{}{})                                                                                                                          // want `the emit becomes one of a descriptor with the type of the value .B, .*#events`
+	_ = socketio.NewEvent[string]("text").Emit(s.Context(), s, "a")                                                                                                                                   // want `#events`
+	_ = socketio.NewEvent[float64]("number").Emit(s.Context(), s, 1.5)                                                                                                                                // want `#events`
+	_ = socketio.NewEvent[*message]("pointer").Emit(s.Context(), s, m)                                                                                                                                // want `#events`
+	_ = socketio.NewEvent[socketio.Args2[string, time.Duration]]("two").Emit(s.Context(), s, socketio.Args2[string, time.Duration]{First: m.Text, Second: time.Second})                               // want `#events`
+	_ = socketio.NewEvent[socketio.Args2[http.Header, []*http.Cookie]]("header").Emit(s.Context(), s, socketio.Args2[http.Header, []*http.Cookie]{First: http.Header{}, Second: []*http.Cookie(nil)}) // want `#events`
+	_ = socketio.NewEvent[string]("message").Emit(s.Context(), s, "a")                                                                                                                                // want `#events`
+	_ = TODO_socketio_migrate_emit_args("three").Emit(s.Context(), s, 1, 2, 3)                                                                                                                        // want `more than two values .* .B, `
+	_ = TODO_socketio_migrate_emit_args("list").Emit(s.Context(), s, list...)                                                                                                                         // want `more than two values .* .B, `
+	_ = TODO_socketio_migrate_emit_interface("interface").Emit(s.Context(), s, err)                                                                                                                   // want `write the type of the value, .* .B, `
+	_ = TODO_socketio_migrate_emit_interface("null").Emit(s.Context(), s, nil)                                                                                                                        // want `write the type of the value, .* .B, `
+	defer socketio.NewEvent[string]("last").Emit(s.Context(), s, "a")                                                                                                                                 // want `#events`
+}
+
+func generic[T any](s *socketio.Socket, value T) {
+	_ = socketio.NewEvent[T]("value").Emit(s.Context(), s, value)
+} // want `#events` `#conn`
+
+// broadcasts has the errors that v1 returned.
+func broadcasts(ctx context.Context, server *socketio.Server, s *socketio.Socket, room string) error { // want `#conn`
+	_, _ = socketio.NewEvent[int]("discarded").EmitTo(ctx, s.To(socketio.Room(room)), 1)     // want `#rooms` `#events`
+	_, _ = socketio.NewEvent[int]("blank").EmitTo(ctx, s.To(socketio.Room(room), s.ID()), 1) // want `#rooms` `#events`
+	_, err := socketio.NewEvent[int]("assigned").EmitTo(ctx, s.To(), 1)                      // want `Broadcast becomes To without rooms .A, ` `#events`
+	if err != nil {
+		return err
+	}
+	if _, err := socketio.NewEvent[int]("checked").EmitTo(ctx, s.To(socketio.Room(room)).Except("a"), 1); err != nil { // want `#rooms` `#rooms` `#events`
+		return err
+	}
+	var _, last = socketio.NewEvent[int]("variable").EmitTo(ctx, s.To(socketio.Room(room)).Volatile(), 1) // want `#rooms` `#events`
+	go socketio.NewEvent[struct{}]("started").EmitTo(ctx, s.To(socketio.Room(room)).Local(), struct{}{})  // want `#rooms` `#events`
+	if last != nil {
+		return func() error {
+			_, err := socketio.NewEvent[int]("returned").EmitTo(ctx, s.To(socketio.Room(room)), 1)
+			return err
+		}() // want `#rooms` `#events`
+	}
+	nsp, err := server.Namespace(ctx, "/") // want `#namespaces`
+	if err != nil {
+		return err
+	}
+	_, _ = socketio.NewEvent[int]("all").EmitTo(ctx, nsp.To(), 1)                          // want `#events`
+	_, _ = socketio.NewEvent[int]("position").EmitTo(ctx, nsp.To().Volatile(), 1)          // want `Volatile belongs to the selection of a broadcast .A, ` `#events`
+	_, _ = socketio.NewEvent[int]("message").EmitTo(ctx, nsp.To().Local(), 1)              // want `Local belongs to .*A, ` `#events`
+	_, _ = socketio.NewEvent[string]("all").EmitTo(ctx, nsp.To(), "a")                     // want `#events`
+	_, _ = socketio.NewEvent[string]("some").EmitTo(ctx, nsp.To(socketio.Room(room)), "a") // want `#events`
+	nspNews, err := server.Namespace(ctx, "/news")
+	if err != nil {
+		return err
+	}
+	if !func() bool {
+		_, err := socketio.NewEvent[string]("some").EmitTo(ctx, nspNews.To("a"), "a")
+		return err == nil
+	}() { // want `the value is false for an error of the broadcast .B, ` `#namespaces`
+		return nil
+	}
+	return nil
+}
+
+func volatile(s *socketio.Socket) { // want `#conn`
+	_ = socketio.NewEvent[int]("position").Emit(s.Context(), s.Volatile(), 1) // want `#events`
+	_ = socketio.NewEvent[int]("position").Emit(s.Context(), s.Volatile(), 1) // want `#events`
+	v := s.Volatile()
+	if err := socketio.NewEvent[int]("position").Emit(context.Background(), v, 1); err != nil { // want `#events`
+		s.Close()
+	}
+	all := s.To("a").Volatile()                                                    // want `#rooms`
+	_, _ = socketio.NewEvent[int]("position").EmitTo(context.Background(), all, 1) // want `#events`
+	go func() {
+		result, err := socketio.NewAckEvent[int, string]("ask").PlainAck().EmitWithAck(context.Background(), v, 1)
+		if err != nil {
+			return
+		}
+		func(string) {}(result)
+	}() // want `#acks`
+}
+
+type session struct {
+	*socketio.Socket                  // want `#conn`
+	peer             *socketio.Socket // want `#conn`
+}
+
+func (s *session) send() {
+	_ = socketio.NewEvent[int]("embedded").Emit(s.Socket.Context(), s.Socket, 1) // want `#events`
+	_ = socketio.NewEvent[int]("field").Emit(s.Socket.Context(), s.Socket, 1)    // want `#conn` `#events`
+	_ = socketio.NewEvent[int]("peer").Emit(s.peer.Context(), s.peer, 1)         // want `#events`
+}
+
+// acks has the callbacks for an answer, which wait in a goroutine.
+func acks(ctx context.Context, s *session, conns []*socketio.Socket, answered func(int)) { // want `#conn`
+	go func(to *socketio.Socket) {
+		_, err := socketio.NewAckEvent[struct{}, struct{}]("none").PlainAck().EmitWithAck(ctx, to, struct{}{})
+		if err != nil {
+			return
+		}
+		func() {}()
+	}(s.peer) // want `waits for the acknowledgement in a goroutine, .* .B, .*#acks`
+	go func() {
+		result, err := socketio.NewAckEvent[string, string]("answer").PlainAck().EmitWithAck(ctx, s.Socket, "a")
+		if err != nil {
+			return
+		}
+		func(text string) { println(text) }(result)
+	}() // want `#acks`
+	count := 0
+	for i, conn := range conns {
+		go func(to *socketio.Socket, value int) {
+			result, err := socketio.NewAckEvent[int, int]("count").PlainAck().EmitWithAck(ctx, to, value)
+			if err != nil {
+				return
+			}
+			answered(result)
+		}(conn, i) // want `#acks`
+		go func(to *socketio.Socket, value socketio.Args2[int, int]) {
+			result2, err := socketio.NewAckEvent[socketio.Args2[int, int], socketio.Args2[int, *message]]("two").PlainAck().EmitWithAck(ctx, to, value)
+			if err != nil {
+				return
+			}
+			func(a int, b *message) { // want `#acks`
+				result := count
+				println(result, a, b.Text)
+			}(result2.First, result2.Second)
+		}(conn, socketio.Args2[int, int]{First: count, Second: i})
+		count++
+	}
+	go func(to *socketio.Socket, answered func(int)) {
+		result, err := TODO_socketio_migrate_emit_interface("made").PlainAck().EmitWithAck(ctx, to, nil)
+		if err != nil {
+			return
+		}
+		answered(result)
+	}(conns[0], handler("a")) // want `write the type of the value, .* .B, `
+}
+
+func handler(name string) func(int) { return func(int) {} }
+
+// contexts has every place of a context.
+func contexts(ctx context.Context, server *socketio.Server) error {
+	nsp, err := server.Namespace(ctx, "/")
+	if err != nil {
+		return err
+	}
+	if err := nsp.OnConnect(func(ctx context.Context, s *socketio.Socket) error { // want `#callbacks` `#namespaces` `#conn`
+		_ = socketio.NewEvent[int]("in the callback").Emit(ctx, s, 1) // want `#events`
+		go func() {
+			result, err := socketio.NewAckEvent[int, int]("asked").PlainAck().EmitWithAck(s.Context(), s, 1)
+			if err != nil {
+				return
+			}
+			func(int) { _ = socketio.NewEvent[int]("answered").Emit(s.Context(), s, 1) }(result)
+		}() // want `#acks` `#events`
+		go func() {
+			_ = socketio.NewEvent[int]("later").Emit(s.Context(), s, 1)           // want `#events`
+			_, _ = socketio.NewEvent[int]("later").EmitTo(s.Context(), s.To(), 1) // want `#rooms` `#events`
+		}()
+		return nil
+	}); err != nil {
+		return err
+	}
+	if err := socketio.NewEvent[struct{}]("event").PlainAck().Handle(nsp, func(ctx context.Context, s *socketio.Socket, _ struct{}) error { // want `#events` `#conn`
+		time.AfterFunc(time.Second, func() { _ = socketio.NewEvent[int]("later").Emit(ctx, s, 1) }) // want `#events`
+		run(func(ctx context.Context) { _ = socketio.NewEvent[int]("shadowed").Emit(ctx, s, 1) })   // want `#events`
+		return nil
+	}); err != nil {
+		return err
+	}
+	http.HandleFunc("/", func(w http.ResponseWriter, r *http.Request) {
+		_, _ = socketio.NewEvent[int]("request").EmitTo(ctx, nsp.To(), 1) // want `#events`
+	})
+	return nil
+}
+
+func run(func(context.Context)) {}
+
+func noContext(server *socketio.Server, s *socketio.Socket) error { // want `#conn`
+	_ = socketio.NewEvent[int]("socket").Emit(s.Context(), s, 1)                     // want `#events`
+	_, _ = socketio.NewEvent[int]("room").EmitTo(context.Background(), s.To("a"), 1) // want `#rooms` `#events`
+	nsp, err := server.Namespace(context.Background(), "/")
+	if err != nil {
+		return err
+	}
+	_, _ = socketio.NewEvent[int]("room").EmitTo(context.Background(), nsp.To("a"), 1) // want `#events` `#namespaces`
+	return nil
+}
+
+// kept has the emits that the tool does not rewrite.
+func kept(s *socketio.Socket, b parser.Buffer, values func() (string, int)) { // want `#conn`
+	s.Emit("file", b)                                                                               // want `the tool does not rewrite socketio.Conn.Emit .C, .*#mapping`
+	s.Emit("many", 1, func(a, b, c int) {})                                                         // want `Emit .C, `
+	s.Emit("connect")                                                                               // want `Emit .C, `
+	s.To("a").Emit("ask", func() {})                                                                // want `#rooms` `Emitter.Emit .C, `
+	_, _ = socketio.NewEvent[int]("position").EmitTo(context.Background(), s.Volatile().To("a"), 1) // want `Emitter.To .C, ` `#events`
+	_ = socketio.NewEvent[int]("plain").Emit(context.Background(), s.Compress(false), 1)            // want `Compress .C, ` `#events`
+}

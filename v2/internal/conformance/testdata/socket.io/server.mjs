@@ -9,23 +9,32 @@ const print = (line) => process.stdout.write(JSON.stringify(line) + "\n");
 const http = createServer();
 const io = new Server(http);
 
+// of returns io.of(name). A RegExp gets one parent namespace, where each io.of(regexp) makes another.
+const parents = new Map();
+function of(name) {
+  if (!(name instanceof RegExp)) return io.of(name);
+  if (!parents.has(String(name))) parents.set(String(name), io.of(name));
+  return parents.get(String(name));
+}
+
 // use registers a middleware, which rejects with the message or the Error it returns. Node gives
 // {} to the middleware of a client that sent no credentials, where Go gives nil.
 function use(name, middleware) {
-  io.of(name).use(async (socket, next) => {
+  of(name).use(async (socket, next) => {
     const { auth } = socket.handshake;
-    print({ nsp: name, socket: socket.id, event: ["middleware", ...(Object.keys(auth).length ? [JSON.stringify(auth)] : [])].join(" ") });
+    print({ nsp: socket.nsp.name, socket: socket.id, event: ["middleware", ...(Object.keys(auth).length ? [JSON.stringify(auth)] : [])].join(" ") });
     const rejection = await middleware(auth);
     next(typeof rejection === "string" && rejection ? new Error(rejection) : rejection || undefined);
   });
 }
 
-// track registers the callbacks that record the sockets of the namespaces.
+// track registers the callbacks that record the sockets of the namespaces. A name can be a RegExp, also
+// for use.
 function track(...names) {
   for (const name of names) {
-    io.of(name).on("connection", (socket) => {
-      print({ nsp: name, socket: socket.id, event: "connect" });
-      socket.on("disconnect", (reason) => print({ nsp: name, socket: socket.id, event: `disconnect ${reason}` }));
+    of(name).on("connection", (socket) => {
+      print({ nsp: socket.nsp.name, socket: socket.id, event: "connect" });
+      socket.on("disconnect", (reason) => print({ nsp: socket.nsp.name, socket: socket.id, event: `disconnect ${reason}` }));
     });
   }
 }

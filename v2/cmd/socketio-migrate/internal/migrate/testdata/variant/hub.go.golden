@@ -1,0 +1,17 @@
+// Package variant has a test in the package, so that the tool sees its files twice.
+package variant
+
+import (
+	"context"
+
+	socketio "github.com/sshaplygin/go-socket.io/v2" // want `#imports`
+)
+
+func enter(s *socketio.Socket, server *socketio.Server, room string) { // want `#conn`
+	_ = s.Join(socketio.Room(room)) // want `#rooms`
+	nsp, err := server.Namespace(context.Background(), "/")
+	if err != nil {
+		panic(err)
+	}
+	_ = nsp.Name() // want `#namespaces`
+}

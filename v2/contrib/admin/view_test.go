@@ -164,6 +164,29 @@ func TestViewFollows(t *testing.T) {
 	}
 }
 
+// TestViewNamespaces: the creation and the removal of a namespace, which have no socket, change no view,
+// neither during a synchronization nor after it.
+func TestViewNamespaces(t *testing.T) {
+	f := newFeed(Options{MaxSockets: 3, QueueRecords: 100, QueueBytes: 1 << 20})
+	changes := func(at socketio.Watermark) {
+		f.add(record{kind: socketio.ObserveNamespaceCreated, watermark: at, info: socketio.SocketInfo{Namespace: "/x"}})
+		f.add(record{kind: socketio.ObserveNamespaceRemoved, watermark: at + 1, info: socketio.SocketInfo{Namespace: "/x"}})
+	}
+	f.collect()
+	changes(1)
+	f.observe(connects, 4, "b1")
+	changes(5)
+	f.follow(f.snapshot(3, 0, "a1"))
+	f.shows(t, "a1", "b1")
+	equal(t, f.take(t), []string{"+b1 transport of b"})
+	changes(7)
+	f.shows(t, "a1", "b1")
+	equal(t, f.take(t), nil)
+	if f.truncated {
+		t.Error("the view is truncated")
+	}
+}
+
 func TestViewExclude(t *testing.T) {
 	f := newFeed(Options{MaxSockets: 10, QueueRecords: 100, QueueBytes: 1 << 20})
 	f.collect()

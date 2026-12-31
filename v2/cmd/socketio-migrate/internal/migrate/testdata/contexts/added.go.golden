@@ -1,0 +1,16 @@
+package contexts
+
+import (
+	context2 "context"
+
+	socketio "github.com/sshaplygin/go-socket.io/v2" // want `#imports`
+)
+
+func added(server *socketio.Server) error {
+	context, err := server.Namespace(context2.Background(), "/") // want `#namespaces`
+	if err != nil {
+		return err
+	}
+	_ = context.Name()
+	return nil
+}

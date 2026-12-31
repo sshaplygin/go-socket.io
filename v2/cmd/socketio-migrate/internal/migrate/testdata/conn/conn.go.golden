@@ -1,0 +1,73 @@
+// Package conn has the places of the type Conn.
+package conn
+
+import (
+	"fmt"
+	"io"
+	"sync"
+
+	socketio "github.com/sshaplygin/go-socket.io/v2" // want `#imports`
+)
+
+type hub struct {
+	mu    sync.Mutex
+	users map[*socketio.Socket]string // want `A, .*#conn`
+	last  **socketio.Socket           // want `A, .*#conn`
+}
+
+type player struct {
+	*socketio.Socket // want `A, .*#conn`
+	score            int
+}
+
+// Connection keeps its name.
+type Connection = *socketio.Socket // want `A, .*#conn`
+
+type aliased struct{ Connection }
+
+func (h *hub) add(s *socketio.Socket, name string) { // want `A, .*#conn`
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	h.users[s] = name
+	h.last = &s
+}
+
+func (h *hub) find(name string) (*socketio.Socket, bool) { // want `A, .*#conn`
+	for s, user := range h.users {
+		if user == name {
+			return s, true
+		}
+	}
+	return nil, false
+}
+
+func newPlayer(s *socketio.Socket) *player { // want `A, .*#conn`
+	p := &player{Socket: s} // want `the field of the embedded socketio.Conn becomes Socket`
+	_ = p.Disconnect()      // want `A, .*#conn`
+	defer p.Disconnect()
+	if p.Socket == nil || (aliased{s}).Connection == nil { // want `the field of the embedded`
+		return nil
+	}
+	return p
+}
+
+func inspect(v any) (io.Closer, string) {
+	switch v := v.(type) {
+	case *socketio.Socket: // want `A, .*#conn`
+		u := v.URL()
+		return v, fmt.Sprint(v.Connected(), u.Path, v.RemoteAddr(), v.LocalAddr(), v.RemoteHeader().Get("Host"), v.Handshake().Address)
+	}
+	s, _ := v.(*socketio.Socket)                        // want `A, .*#conn`
+	return (*socketio.Socket)(s), fmt.Sprint(s.Close()) // want `A, .*#conn`
+}
+
+func each(list []*socketio.Socket, visit func(*socketio.Socket) error) (err error) { // want `A, .*#conn` `A, .*#conn`
+	for _, s := range list {
+		if err = visit(s); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+var closeConn = (*socketio.Socket).Close // want `A, .*#conn`

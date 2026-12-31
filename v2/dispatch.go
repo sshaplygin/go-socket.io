@@ -156,8 +156,11 @@ func (s *Socket) next() (task, inbound) {
 	}
 	s.working, s.running = false, false
 	s.queue = nil
-	outlived, workers := s.outlived, s.workers()
+	outlived, workers, over := s.outlived, s.workers(), s.ended
 	s.mu.Unlock()
+	if over { // no worker starts again, and nothing of the application is left (connectTask.free)
+		s.nsp.srv.leave(s.nsp.child)
+	}
 	if outlived {
 		s.ses.workerReturned()
 	}

@@ -1,0 +1,9 @@
+// Package users returns values of a v1 type.
+package users
+
+import socketio "github.com/sshaplygin/go-socket.io/v2" // want `the import path becomes`
+
+var byName map[string]*socketio.Socket // want `Conn becomes`
+
+// Find returns the socket of a user.
+func Find(name string) *socketio.Socket { return byName[name] } // want `Conn becomes`

@@ -20,8 +20,11 @@ errors of the application (2.3S, stage S2: `Namespace.OnError`, `AckError`, `Con
 `Socket.Close` and `Server.Count`), the commands of the Admin UI (5L-B, stage B2:
 `Namespace.Commands`, `BroadcastOperator.SendPacket` and `Socket.Flush`), the factory of the
 in-memory adapter (5L-B, stage B3: `MemoryAdapter`), the observation of the server (5L-B,
-stage B1: `Server.Observe`, `Server.Snapshot`, `Server.Namespaces` and `Socket.Snapshot`) and the
-Go client (2.3C, stages C2 and C3: package `client`).
+stage B1: `Server.Observe`, `Server.Snapshot`, `Server.Namespaces` and `Socket.Snapshot`), the
+rooms of an ended socket (2.3F, stage F1: `Socket.LastRooms`), volatile messages (2.3F, stage
+F2: `Socket.Volatile` and `BroadcastOperator.Volatile`), dynamic namespaces (2.3F, stage F3:
+`Server.NamespaceFunc`, `Server.DynamicNamespaces` and `Namespace.Pattern`) and the Go client
+(2.3C, stages C2 and C3: package `client`).
 Behaviour is specified in
 [ROADMAP.md](ROADMAP.md) (sections 2.0 to 2.4) and, once it exists, in the godoc of each
 declaration. This file lists signatures and does not restate behaviour. A signature
@@ -74,6 +77,10 @@ from the declaration, and `make graph` checks the package graph.
 | `server.go` | `Server.Count` | `(*Server) Count() int`; open Engine.IO sessions |
 | `server.go` | `Server.ServeHTTP` | `(*Server) ServeHTTP(http.ResponseWriter, *http.Request)`; implements `http.Handler`; the Engine.IO endpoint |
 | `server.go` | `Server` | server type |
+| `dynamic.go` | `DynamicNamespace` | `{Pattern string; Match func(ctx, name string, h Handshake) bool; Setup func(ctx, *Namespace) error; Max int; Idle time.Duration}`; the rule for the names that clients ask for (2.3F) |
+| `dynamic.go` | `Server.NamespaceFunc` | `(*Server) NamespaceFunc(DynamicNamespace) error` (2.3F) |
+| `dynamic.go` | `Server.DynamicNamespaces` | `(*Server) DynamicNamespaces(pattern string) []*Namespace`; those of one rule, sorted by name (2.3F) |
+| `dynamic.go` | `Namespace.Pattern` | `(*Namespace) Pattern() string`; of its rule, empty for one of the application (2.3F) |
 | `namespace.go` | `Namespace.Name` | `(*Namespace) Name() string` |
 | `namespace.go` | `Namespace.Use` | `(*Namespace) Use(Middleware) error` |
 | `namespace.go` | `Namespace.OnConnect` | `(*Namespace) OnConnect(func(ctx, *Socket) error) error`; one function per namespace |
@@ -99,7 +106,7 @@ from the declaration, and `make graph` checks the package graph.
 | `observer.go` | `Observer` | `{Notify func(Observation); Events bool}` |
 | `observer.go` | `Observation` | `{Kind ObservationKind; Watermark Watermark; Time time.Time; Info SocketInfo; Socket *Socket; Rooms []Room; Room Room; Reason string; Packet parser.Packet}` |
 | `observer.go` | `ObservationKind` | `type ObservationKind int`; constants below |
-| `observer.go` | `ObserveNamespaceCreated`, `ObserveSocketConnected`, `ObserveSocketDisconnected`, `ObserveRoomJoined`, `ObserveRoomLeft`, `ObserveDataUpdated`, `ObserveEventReceived`, `ObserveEventSent` | the kinds of `ObservationKind`; the last two only for `Observer.Events` |
+| `observer.go` | `ObserveNamespaceCreated`, `ObserveSocketConnected`, `ObserveSocketDisconnected`, `ObserveRoomJoined`, `ObserveRoomLeft`, `ObserveDataUpdated`, `ObserveEventReceived`, `ObserveEventSent`, `ObserveNamespaceRemoved` | the kinds of `ObservationKind`; the two of an event only for `Observer.Events`; `ObserveNamespaceRemoved` added by 2.3F |
 | `observer.go` | `Watermark` | `type Watermark uint64`; the order of the state changes of one `Server` |
 | `observer.go` | `Snapshot` | `{Watermark Watermark; Namespaces []NamespaceInfo; Sockets []SocketSnapshot}` |
 | `observer.go` | `SocketSnapshot` | `{Info SocketInfo; Socket *Socket; Rooms []Room}` |
@@ -108,9 +115,10 @@ from the declaration, and `make graph` checks the package graph.
 | `namespace.go` | `Middleware` | `func(ctx, *Socket, json.RawMessage) error` |
 | `namespace.go` | `Auth` | `Auth[T any](func(ctx, *Socket, T) error) Middleware`; nil for a nil function |
 | `namespace.go` | `BroadcastResult` | `{LocalRecipients int; Published bool}` |
-| `namespace.go` | `BroadcastOperator` | immutable selection; `Except(...Room) BroadcastOperator`, `Local() BroadcastOperator` |
+| `namespace.go` | `BroadcastOperator` | immutable selection; `Except(...Room) BroadcastOperator`, `Local() BroadcastOperator`, `Volatile() BroadcastOperator` |
 | `namespace.go` | `BroadcastOperator.Except` | `(BroadcastOperator) Except(...Room) BroadcastOperator` |
 | `namespace.go` | `BroadcastOperator.Local` | `(BroadcastOperator) Local() BroadcastOperator` |
+| `namespace.go` | `BroadcastOperator.Volatile` | `(BroadcastOperator) Volatile() BroadcastOperator`; sets `BroadcastFlags.Volatile` (2.3F) |
 | `socket.go` | `Socket` | implements `Endpoint` |
 | `socket.go` | `Socket.ID` | `(*Socket) ID() SocketID` |
 | `socket.go` | `Socket.Context` | `(*Socket) Context() context.Context`; the lifecycle context |
@@ -119,9 +127,11 @@ from the declaration, and `make graph` checks the package graph.
 | `socket.go` | `Socket.Close` | `(*Socket) Close() error`; the whole connection, after the queued messages |
 | `socket.go` | `Socket.SendPacket` | `(*Socket) SendPacket(ctx, parser.Packet) error` |
 | `socket.go` | `Socket.RequestAck` | `(*Socket) RequestAck(ctx, parser.Packet) (parser.Arguments, error)` |
+| `socket.go` | `Socket.Volatile` | `(*Socket) Volatile() Endpoint`; drops a message for which the connection is not ready (2.3F) |
 | `socket.go` | `Socket.Join` | `(*Socket) Join(...Room) error` |
 | `socket.go` | `Socket.Leave` | `(*Socket) Leave(...Room) error` |
 | `rooms.go` | `Socket.Rooms` | `(*Socket) Rooms() []Room` |
+| `rooms.go` | `Socket.LastRooms` | `(*Socket) LastRooms() []Room`; of an ended socket, nil before (2.3F) |
 | `rooms.go` | `Socket.LeaveAll` | `(*Socket) LeaveAll() error`; keeps the room of the socket ID |
 | `rooms.go` | `Socket.To` | `(*Socket) To(...Room) BroadcastOperator`; without the socket itself |
 | `handshake.go` | `Socket.Handshake` | `(*Socket) Handshake() Handshake`; a copy, not redacted |
@@ -135,27 +145,28 @@ from the declaration, and `make graph` checks the package graph.
 | `socket.go` | `SocketID` | `type SocketID = Room`, so `nsp.To("room").Except(s.ID())` compiles |
 | `adapter.go` | `Adapter` | `AddAll(SocketID, []Room)`; `Del(SocketID, Room)`; `DelAll(SocketID)`; `Broadcast(ctx, parser.Packet, BroadcastOptions) (BroadcastResult, error)`; `Sockets(ctx, []Room) ([]SocketID, error)`; `SocketRooms(SocketID) []Room`; `FetchSockets(ctx, BroadcastOptions) ([]RemoteSocket, error)`; `ServerSideEmit(ctx, string, ...any) error`; `Close() error` |
 | `adapter.go` | `LocalSockets` | `Deliver(ctx, SocketID, parser.Packet) error`; `Snapshot(SocketID) (RemoteSocket, bool)` |
+| `adapter.go` | `VolatileDeliverer` | implemented by the value of `Namespace.LocalSockets`: `DeliverVolatile(ctx, SocketID, parser.Packet) (bool, error)`; false without an error for a dropped message (2.3F) |
 | `adapter.go` | `AdapterFactory` | `func(ctx, nsp *Namespace) (Adapter, error)` |
 | `adapter.go` | `BroadcastOptions` | `{Rooms, Except []Room; Flags BroadcastFlags}` |
 | `memory.go` | `MemoryAdapter` | `MemoryAdapter(ctx, *Namespace) (Adapter, error)`; the `AdapterFactory` of a nil `Options.Adapter` (added by 5L-B, stage B3) |
 | `adapter.go` | `RedactHandshake` | `RedactHandshake(json.RawMessage) (json.RawMessage, error)`; drops `auth` and the three headers (names compared without case), keeps every other member byte for byte; nil yields nil, a value that is not an object an error |
-| `adapter.go` | `BroadcastFlags` | `{Local bool}`; other flags are later additive fields, so literals use field names |
+| `adapter.go` | `BroadcastFlags` | `{Local, Volatile bool}` (`Volatile` added by 2.3F); other flags are later additive fields, so literals use field names |
 | `adapter.go` | `RemoteSocket` | `{ID SocketID; Rooms []Room; Handshake, Data json.RawMessage}`; `Handshake` omits `auth` and three headers only (see *Frozen at G2*), `Data` is nil or valid JSON |
 | `options.go` | `Options` | `{Logger *slog.Logger; Engine engineio.Options; Hooks *Hooks; Adapter AdapterFactory; AckTimeout time.Duration; OutboundQueueGroups, OutboundQueueBytes, HandlerQueueEvents, HandlerQueueBytes, MaxPendingAcks, MaxAttachments, MaxEventBytes, MaxConcurrentConnects int; AttachmentTimeout, ConnectTimeout time.Duration; PreviewExclude []string}`; defaults and units in the godoc; `PreviewExclude` in [OBSERVABILITY.md](OBSERVABILITY.md#previews-of-a-socketio-server) (2.4S) |
 | `options.go` | `Options.Normalize` | `(Options) Normalize() (Options, error)` |
 | `options.go` | `Hooks` | 16 fields, signatures below; behaviour in [OBSERVABILITY.md](OBSERVABILITY.md) (2.4S) |
 | `hooks.go` | `ChainHooks` | `ChainHooks(...*Hooks) *Hooks`; nil when no hook is set (2.4S) |
 | `hooks.go` | `LoggingHooks` | `LoggingHooks(*slog.Logger) *Hooks`; every field is set (2.4S) |
-| `options.go` | `SocketInfo` | `{SID, SocketID, Namespace string}` |
+| `options.go` | `SocketInfo` | `{SID, SocketID, Namespace, Pattern string}` (`Pattern` added by 2.3F) |
 | `options.go` | `EventInfo` | `{Socket SocketInfo; Event string; AckID uint64; NeedAck, HandlerFound bool}` |
 | `options.go` | `EventResult` | `{Result string; Err error; AckQueued bool; Duration time.Duration}` |
 | `options.go` | `EmitInfo` | `{Socket SocketInfo; Event string; AckID uint64}` |
-| `options.go` | `BroadcastInfo` | `{Namespace, Event string; Rooms, Except []Room; Local bool}` |
-| `options.go` | `AdapterMessage` | `{Namespace, Kind string; Bytes int}` |
+| `options.go` | `BroadcastInfo` | `{Namespace, Event string; Rooms, Except []Room; Local bool; Pattern string}` (`Pattern` added by 2.3F) |
+| `options.go` | `AdapterMessage` | `{Namespace, Kind string; Bytes int; Pattern string}` (`Pattern` added by 2.3F) |
 | `options.go` | result values | `EventResultOK`, `EventResultError`, `EventResultNoHandler`, `EventResultDecodeError`, `EventResultClosed`; `ConnectResultOK`, `ConnectResultError`, `ConnectResultUnknownNamespace`; `AckResultOK`, `AckResultTimeout`, `AckResultClosed`, `AckResultCanceled`, `AckResultError`; `AdapterMessageBroadcast`, `AdapterMessageRequest`, `AdapterMessageResponse`; `AdapterResultOK`, `AdapterResultError` (2.4S) |
 | `options.go` | disconnect reasons | `DisconnectReasonTransportClose`, `DisconnectReasonTransportError`, `DisconnectReasonPingTimeout`, `DisconnectReasonParseError`, `DisconnectReasonShutdown`, `DisconnectReasonClientDisconnect`, `DisconnectReasonServerDisconnect`, `DisconnectReasonConnectTimeout`, `DisconnectReasonWriteBufferFull`, `DisconnectReasonHandlerQueueFull` (2.4S) |
 | `errors.go` | `ErrNotImplemented` | marks an operation whose runtime does not exist; no operation of the package returns it |
-| `errors.go` | runtime errors | `ErrNamespaceClosed`, `ErrAckTimeout`, `ErrWriteBufferFull`, `ErrSocketClosed`, `ErrTooManyPendingAcks`, `ErrMessageTooLarge`, `ErrTooManyAttachments`, `ErrAckIDExhausted`, `ErrUnknownNamespace` (2.4S; for `Hooks.ConnectEnd` only); match with `errors.Is` |
+| `errors.go` | runtime errors | `ErrNamespaceClosed`, `ErrAckTimeout`, `ErrWriteBufferFull`, `ErrSocketClosed`, `ErrTooManyPendingAcks`, `ErrMessageTooLarge`, `ErrTooManyAttachments`, `ErrAckIDExhausted`, `ErrUnknownNamespace` (2.4S; for `Hooks.ConnectEnd` only), `ErrVolatileDropped` (2.3F); match with `errors.Is` |
 | `errors.go` | `AckError` | `{Code, Message string}`; the pointer is an error, match with `errors.As` |
 | `errors.go` | `AckError.Error` | `(*AckError) Error() string` |
 | `errors.go` | `ConnectError` | `{Message string; Data json.RawMessage}`; the pointer is an error, match with `errors.As` |
@@ -340,7 +351,7 @@ Every declaration in the inventory above is frozen as written, with these points
   helper is `RedactHandshake` in the root package (skeleton declared, body in 2.2): the
   root calls it for local snapshots and each adapter package for snapshots decoded from a
   peer; `adapter/codec` does not call it. `Data` is nil or valid JSON, with no binary values.
-- `BroadcastFlags`: `Local` only.
+- `BroadcastFlags`: `Local` only. 2.3F has added `Volatile`.
 - `Options` and its budget fields: the names and `Normalize`; zero selects the bounded
   default and a negative value is rejected.
 - `SocketID = Room`, an alias, so `nsp.To("room").Except(s.ID())` compiles.
@@ -365,7 +376,7 @@ defined by the stage named; all are additions to the frozen declarations.
 | --- | --- |
 | Delivery of a received `ServerSideEmit` to application handlers, and acknowledgements of server-side emits | 4b, additively |
 | Further broadcast flags: compress, timeout | a later stage, additive |
-| The v1 features required by M3 ([ROADMAP 2.3F](ROADMAP.md#23f-v1-features-required-by-m3)): `Socket.LastRooms`; `Socket.Volatile`, `BroadcastOperator.Volatile`, `BroadcastFlags.Volatile`, `VolatileDeliverer`, `ErrVolatileDropped`; `DynamicNamespace`, `Server.NamespaceFunc`, `Server.DynamicNamespaces`, `Namespace.Pattern`, `ObserveNamespaceRemoved`, the `Pattern` field of `SocketInfo`, `BroadcastInfo` and `AdapterMessage`; in `client/`, `Client.Socket`, `Client.Volatile` and `Socket` | 2.3F |
+| The v1 features required by M3 ([ROADMAP 2.3F](ROADMAP.md#23f-v1-features-required-by-m3)) that have no declaration yet, in `client/`: `Client.Socket`, `Client.Volatile` and `Socket` | 2.3F |
 | The root additions of the Admin UI, all declared: the declarations of `observer.go`, `commands.go` and `MemoryAdapter`, and `Socket.Snapshot`; `docs/ADMIN_UI.md`, written by 5L-A, owns their contract | 5L-B (B1 to B3) |
 | The legacy fields of `engineio.Options` outside the two above, including `WriteBufferSize` | 2.1 |
 | `parser.Format` with `FormatJSON` (the zero value) and `FormatMessagePack`, `parser.EncodeMessagePack` and `parser.DecodeMessagePack`; the field `Options.Parser` and the client option `WithParser` ([ROADMAP 2.3M](ROADMAP.md#23m-opt-in-messagepack-parser)) | 2.3M, after M3A |

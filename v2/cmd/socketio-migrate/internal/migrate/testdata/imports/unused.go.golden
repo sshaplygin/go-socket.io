@@ -1,0 +1,14 @@
+package imports
+
+import (
+	socketio "github.com/sshaplygin/go-socket.io/v2" // want `the import path becomes`
+)
+
+func quiet() (*socketio.Server, error) {
+	server, err := socketio.NewServer(socketio.Options{ // want `#options`
+	})
+	if err != nil {
+		return nil, err
+	}
+	return server, nil
+}

@@ -1,0 +1,48 @@
+// Package contexts has the sources of the context of a new parameter.
+package contexts
+
+import (
+	stdcontext "context"
+	"net/http"
+
+	socketio "github.com/sshaplygin/go-socket.io/v2" // want `#imports`
+)
+
+func parameter(ctx stdcontext.Context, server *socketio.Server) error {
+	nsp, err := server.Namespace(ctx, "/")
+	if err != nil {
+		return err
+	}
+	_ = nsp.Name() // want `#namespaces`
+	return nil
+}
+
+func none(server *socketio.Server) error {
+	nsp, err := server.Namespace(stdcontext.Background(), "/")
+	if err != nil {
+		return err
+	}
+	_ = nsp.Name() // want `#namespaces`
+	return nil
+}
+
+func unnamed(_ stdcontext.Context, server *socketio.Server) error {
+	nsp, err := server.Namespace(stdcontext.Background(), "/")
+	if err != nil {
+		return err
+	}
+	_ = nsp.Name() // want `#namespaces`
+	return nil
+}
+
+func enclosing(outer stdcontext.Context, server *socketio.Server) func(stdcontext.Context) error {
+	nsp, err := server.Namespace(outer, "/"+http.MethodGet)
+	if err != nil {
+		panic(err)
+	}
+	return func(inner stdcontext.Context) error {
+		chat := nsp // want `#namespaces`
+		_ = chat.Name()
+		return nil
+	}
+}

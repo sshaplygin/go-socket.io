@@ -1,0 +1,17 @@
+package variant_test
+
+import (
+	"testing"
+
+	socketio "github.com/sshaplygin/go-socket.io/v2" // want `#imports`
+)
+
+func TestServer(t *testing.T) {
+	server, err := socketio.NewServer(socketio.Options{})
+	if err != nil {
+		panic(err)
+	}
+	http(t, server) // want `#options` `#cors`
+}
+
+func http(t *testing.T, server *socketio.Server) { t.Log(server) }

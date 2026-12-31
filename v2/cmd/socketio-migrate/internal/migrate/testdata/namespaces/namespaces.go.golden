@@ -1,0 +1,157 @@
+// Package namespaces has the uses of Server.Of.
+package namespaces
+
+import (
+	"context"
+	"net/http"
+
+	socketio "github.com/sshaplygin/go-socket.io/v2" // want `#imports`
+)
+
+func define(server *socketio.Server) error {
+	chat, err := server.Namespace(context.Background(), "/chat") // want `Of becomes Server.Namespace, which takes a context and returns an error .A, .*#namespaces`
+	if err != nil {
+		return err
+	}
+	_ = chat.To("a") // want `#rooms`
+	_ = chat         // want `Of becomes the variable chat`
+	return nil
+}
+
+// handlers has uses in function literals only.
+func handlers(server *socketio.Server, mux *http.ServeMux) error {
+	nsp, err := server.Namespace(context.Background(), "/")
+	if err != nil {
+		return err
+	}
+	mux.HandleFunc("/a", func(w http.ResponseWriter, r *http.Request) {
+		_ = nsp.To("a") // want `Of becomes the variable nsp with the result of Server.Namespace` `#rooms`
+	})
+	mux.HandleFunc("/b", func(w http.ResponseWriter, r *http.Request) {
+		_ = nsp.To("b") // want `Of becomes the variable nsp` `#rooms`
+	})
+	return nil
+}
+
+func several(ctx context.Context, server *socketio.Server, admin bool) error {
+	nsp := "taken"
+	_ = nsp
+	nsp2, err := server.Namespace(ctx, "/")
+	if err != nil {
+		return err
+	}
+	_ = nsp2.To("a") // want `variable nsp2 ` `#rooms`
+	if admin {
+		// Only a server with an admin has this namespace.
+		nspAdminLogs, err := server.Namespace(ctx, "/admin/logs")
+		if err != nil {
+			return err
+		}
+		_ = nspAdminLogs.To("a") // want `variable nspAdminLogs ` `#rooms`
+		_ = nspAdminLogs.Name()  // want `variable nspAdminLogs`
+	}
+	return nil
+}
+
+func byName(server *socketio.Server, names []string, name string) error {
+	nsp, err := server.Namespace(context.Background(), name)
+	if err != nil {
+		return err
+	}
+	_ = nsp.To("a") // want `variable nsp ` `#rooms`
+	for _, name := range names {
+		nsp, err := server.Namespace(context.Background(), name) // want `Of becomes Server.Namespace`
+		if err != nil {
+			return err
+		}
+		_ = nsp.To("a") // want `#rooms`
+	}
+	return nil
+}
+
+func statement(server *socketio.Server) error {
+	if _, err := server.Namespace(context.Background(), "/one"); err != nil {
+		return err
+	} // want `Of becomes Server.Namespace`
+	nspTwo, err := server.Namespace(context.Background(), "/two")
+	if err != nil {
+		return err
+	}
+	_ = nspTwo        // want `Of becomes the variable`
+	_ = nspTwo.Name() // want `Of becomes the variable`
+	return nil
+}
+
+func cases(server *socketio.Server, kind int) error {
+	nsp, err := server.Namespace(context.Background(), "/")
+	if err != nil {
+		return err
+	}
+	switch kind {
+	case 1:
+		_ = nsp.Name() // want `Of becomes the variable`
+	case 2:
+		_ = nsp.Name() // want `Of becomes the variable`
+	}
+	return nil
+}
+
+type app struct {
+	server *socketio.Server
+	chat   *socketio.Namespace // want `#namespaces`
+}
+
+var global *socketio.Server
+
+// later must not read the server before the handler runs.
+func (a *app) later(mux *http.ServeMux) {
+	mux.HandleFunc("/a", func(w http.ResponseWriter, r *http.Request) {
+		nsp, err := a.server.Namespace(context.Background(), "/")
+		if err != nil {
+			panic(err)
+		}
+		_ = nsp.To("a") // want `B, .*#namespaces` `#rooms`
+	})
+	mux.HandleFunc("/b", func(w http.ResponseWriter, r *http.Request) {
+		nsp, err := global.Namespace(context.Background(), "/")
+		if err != nil {
+			panic(err)
+		}
+		_ = nsp.To("a") // want `B, .*#namespaces` `#rooms`
+	})
+}
+
+func (a *app) start() error {
+	var err error
+	a.server, err = socketio.NewServer(socketio.Options{}) // want `#options` `#cors`
+	if err != nil {
+		return err
+	}
+	a.chat, err = a.server.Namespace(context.Background(), "/chat") // want `Of becomes Server.Namespace`
+	if err != nil {
+		return err
+	}
+	nsp, err := a.server.Namespace(context.Background(), "/")
+	if err != nil {
+		return err
+	}
+	http.HandleFunc("/a", func(w http.ResponseWriter, r *http.Request) {
+		_ = nsp.Name() // want `Of becomes the variable`
+	})
+	return nil
+}
+
+func replaced(server, other *socketio.Server) error {
+	nsp, err := server.Namespace(context.Background(), "/")
+	if err != nil {
+		return err
+	}
+	_ = nsp.Name() // want `Of becomes Server.Namespace`
+	server = other
+	nsp2, err := server.Namespace(context.Background(), "/")
+	if err != nil {
+		return err
+	}
+	_ = nsp2.Name() // want `Of becomes the variable`
+	return nil
+}

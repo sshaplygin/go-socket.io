@@ -1,0 +1,131 @@
+// Package adapter has connections that become values of an interface of the project.
+package adapter
+
+import (
+	"context"
+	"net/http"
+
+	socketio "github.com/sshaplygin/go-socket.io/v2" // want `#imports`
+
+	"example.com/app/adapter/hub"
+	"github.com/sshaplygin/go-socket.io/v2/parser"
+)
+
+type socketioMigrateWireAdapter struct{}
+
+type peer interface {
+	ID() string
+	Namespace() string
+	Context() interface{}
+	SetContext(interface{})
+	Rooms() []string
+	LeaveAll()
+	Disconnect()
+	RemoteHeader() http.Header
+}
+
+func serve(server *socketio.Server, h *hub.Hub, peers chan<- peer) error {
+	nsp, err := server.Namespace(context.Background(), "/lab")
+	if err != nil {
+		return err
+	}
+	if err := nsp.OnConnect(func(ctx context.Context, s *socketio.Socket) error { // want `#callbacks` `#namespaces` `#conn`
+		h.Add(socketioMigrateWireAdapter2{socket: s, namespace: nsp})  // want `does not implement hub.Wire: the adapter socketioMigrateWireAdapter2 does. An event that cannot be encoded .* .B, .*#adapter`
+		peers <- socketioMigratePeerAdapter{socket: s, namespace: nsp} // want `the adapter socketioMigratePeerAdapter does.*B, `
+		return nil
+	}); err != nil {
+		return err
+	}
+	return nil
+}
+
+func add(s *socketio.Socket, h *hub.Hub) { // want `#conn`
+	h.Add(socketioMigrateWireAdapter2{socket: s, namespace: TODO_socketio_migrate_namespace}) // want `Write the namespace of the socket .B, `
+}
+
+// socketioMigrateWireAdapter2 has the methods of hub.Wire on a *socketio.Socket.
+type socketioMigrateWireAdapter2 struct {
+	socket    *socketio.Socket
+	namespace *socketio.Namespace
+}
+
+func (a socketioMigrateWireAdapter2) Close() error {
+	return a.socket.Close()
+}
+
+func (a socketioMigrateWireAdapter2) Emit(event string, args ...interface{}) {
+	list := make([]parser.Arguments, len(args))
+	for i, arg := range args {
+		var err error
+		if list[i], err = parser.JSON[any](parser.Limits{}).Encode(arg); err != nil {
+			a.namespace.Logger().Warn("event not encoded", "event", event, "err", err)
+			return
+		}
+	}
+	values, err := parser.Concat(list...)
+	if err != nil {
+		a.namespace.Logger().Warn("event not encoded", "event", event, "err", err)
+		return
+	}
+	packet, err := parser.EventPacket(a.namespace.Name(), nil, event, values)
+	if err != nil {
+		a.namespace.Logger().Warn("event not encoded", "event", event, "err", err)
+		return
+	}
+	if err := a.socket.SendPacket(a.socket.Context(), packet); err != nil {
+		a.namespace.Logger().Debug("event not sent", "event", event, "err", err)
+	}
+}
+
+func (a socketioMigrateWireAdapter2) Join(rooms ...string) {
+	for _, room := range rooms {
+		_ = a.socket.Join(socketio.Room(room))
+	}
+}
+
+func (a socketioMigrateWireAdapter2) Leave(room string) {
+	_ = a.socket.Leave(socketio.Room(room))
+}
+
+// socketioMigratePeerAdapter has the methods of peer on a *socketio.Socket.
+type socketioMigratePeerAdapter struct {
+	socket    *socketio.Socket
+	namespace *socketio.Namespace
+}
+
+func (a socketioMigratePeerAdapter) Context() interface{} {
+	data, _ := socketio.Data[any](a.socket)
+	return data
+}
+
+func (a socketioMigratePeerAdapter) Disconnect() {
+	_ = a.socket.Disconnect()
+}
+
+func (a socketioMigratePeerAdapter) ID() string {
+	return string(a.socket.ID())
+}
+
+func (a socketioMigratePeerAdapter) LeaveAll() {
+	_ = a.socket.LeaveAll()
+}
+
+func (a socketioMigratePeerAdapter) Namespace() string {
+	return a.namespace.Name()
+}
+
+func (a socketioMigratePeerAdapter) RemoteHeader() http.Header {
+	return a.socket.RemoteHeader()
+}
+
+func (a socketioMigratePeerAdapter) Rooms() []string {
+	var names []string
+	for _, room := range a.socket.Rooms() {
+		names = append(names, string(room))
+	}
+	return names
+}
+
+func (a socketioMigratePeerAdapter) SetContext(ctx interface{}) {
+	socketio.SetData(a.socket, ctx)
+}

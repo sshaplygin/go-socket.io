@@ -40,7 +40,7 @@ func join(list []string) (string, error) {
 func outputs(dir string, d *decision) ([]output, error) {
 	var out []output
 	add := func(key string, value any) { out = append(out, output{key, fmt.Sprint(value)}) }
-	bench := false
+	bench, migrate := false, false
 	for _, mod := range []string{v1, v2} {
 		root := dir
 		if mod == v2 {
@@ -73,7 +73,9 @@ func outputs(dir string, d *decision) ([]output, error) {
 		}
 		add("bench_"+mod, benchList)
 		bench = bench || benchList != ""
+		migrate = migrate || r.migrate
 	}
+	add("migrate_v2", migrate)
 	add("sync", d.sync)
 	add("changed", bench)
 	return out, nil

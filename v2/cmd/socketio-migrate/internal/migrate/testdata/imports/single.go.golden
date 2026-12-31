@@ -1,0 +1,21 @@
+package imports
+
+import (
+	"context"
+
+	. "github.com/sshaplygin/go-socket.io/v2" // want `the import path becomes`
+)
+
+import "time"
+
+const maximum = time.Minute
+
+func root(s *Server) *Namespace { // want `ServerNamespace becomes`
+	nsp, err := s.Namespace(context.Background(), "/")
+	if err != nil {
+		panic(err)
+	}
+	return nsp // want `Of becomes Server.Namespace.*B, .*#namespaces`
+}
+
+func same(a, b *Socket) bool { return a == b } // want `Conn becomes`

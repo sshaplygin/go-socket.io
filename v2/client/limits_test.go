@@ -1,0 +1,369 @@
+package client
+
+import (
+	"context"
+	"fmt"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/stretchr/testify/require"
+
+	socketio "github.com/sshaplygin/go-socket.io/v2"
+	"github.com/sshaplygin/go-socket.io/v2/engineio"
+	"github.com/sshaplygin/go-socket.io/v2/engineio/transport"
+	"github.com/sshaplygin/go-socket.io/v2/engineio/transport/polling"
+	"github.com/sshaplygin/go-socket.io/v2/parser"
+)
+
+func TestClientLimits(t *testing.T) {
+	overTransports(t, func(t *testing.T, tr transport.Transport) {
+		t.Run("handler queue, events", func(t *testing.T) {
+			f := start(t, tr, engineio.Options{})
+			calls := f.watch()
+			started := make(chan struct{})
+			leave := make(chan struct{})
+			f.handle("block", func(context.Context, socketio.Endpoint, socketio.RawEvent) error { close(started); <-leave; return nil })
+			p := f.connect("a")
+			p.send(`2["block"]`)
+			receive(t, started)
+			for range maxHandlerEvents {
+				p.send(`2["e"]`)
+			}
+			f.synced(p) // the queue is full, and the session goes on
+			p.send(`2["e"]`)
+			require.Equal(t, "closed", p.next())
+			f.ended()
+			close(leave)
+			calls.expect(t, "connect", "disconnect: handler queue full")
+			f.rested(calls)
+			f.logged("WARN socketio: unhandled error nsp=/ err=client: handler queue full")
+			f.empty()
+		})
+
+		t.Run("handler queue, bytes", func(t *testing.T) {
+			f := start(t, tr, engineio.Options{})
+			f.cl.options.queueBytes = 100
+			calls := f.watch()
+			started := make(chan struct{})
+			leave := make(chan struct{})
+			f.handle("block", func(context.Context, socketio.Endpoint, socketio.RawEvent) error { close(started); <-leave; return nil })
+			p := f.connect("a")
+			p.send(`2["block"]`)
+			receive(t, started)
+			const file = `["e",{"_placeholder":true,"num":0}]`
+			p.send("51-"+file, strings.Repeat("x", 100-len(file)))
+			f.synced(p)
+			p.send(`2["e"]`)
+			require.Equal(t, "closed", p.next())
+			close(leave)
+			calls.expect(t, "connect", "disconnect: handler queue full")
+			f.empty()
+		})
+
+		t.Run("handler queue before the ack", func(t *testing.T) {
+			f := start(t, tr, engineio.Options{})
+			calls := f.watch()
+			p, result := f.dialed()
+			for range maxHandlerEvents + 1 {
+				p.send(`2["e"]`)
+			}
+			err := receive(t, result)
+			require.ErrorIs(t, err, socketio.ErrSocketClosed)
+			require.ErrorContains(t, err, "handler queue full")
+			f.rested(calls)
+			f.empty()
+		})
+
+		// Each of these ends the session.
+		for name, tc := range map[string]struct {
+			send func(p *peer)
+			err  string
+		}{
+			"malformed":              {func(p *peer) { p.send("nonsense") }, parser.ErrInvalid.Error()},
+			"reserved event":         {func(p *peer) { p.send(`2["connect"]`) }, parser.ErrInvalid.Error()},
+			"attachment without one": {func(p *peer) { p.message(1, "file") }, parser.ErrUnexpectedFrame.Error()},
+			"65 attachments":         {func(p *peer) { p.send(`565-["e"]`) }, parser.ErrTooManyAttachments.Error()},
+			"expired attachment":     {func(p *peer) { p.send(`51-["e"]`) }, parser.ErrAttachmentTimeout.Error()},
+			"large event": {func(p *peer) {
+				p.send(`52-["e"]`, strings.Repeat("x", 600))
+				p.message(1, strings.Repeat("x", 600))
+			}, parser.ErrTooLarge.Error()},
+		} {
+			t.Run(name, func(t *testing.T) {
+				f := start(t, tr, engineio.Options{}, WithMaxMessageSize(1000))
+				if name == "expired attachment" {
+					f.cl.options.limits.AttachmentTimeout = time.Millisecond
+				}
+				calls := f.watch()
+				p := f.connect("a")
+				calls.expect(t, "connect")
+				tc.send(p)
+				calls.expect(t, "disconnect: "+parseError)
+				require.Equal(t, "closed", p.next())
+				f.ended()
+				lines := f.log.all()
+				require.Len(t, lines, 1)
+				require.Contains(t, lines[0], "WARN socketio: unhandled error")
+				require.Contains(t, lines[0], tc.err)
+			})
+		}
+
+		t.Run("outbound queue", func(t *testing.T) {
+			g := &gated{Transport: tr}
+			g.shut()()
+			f := start(t, g, engineio.Options{}, WithWriteBufferSize(3))
+			calls := f.watch()
+			p := f.connect("a")
+			calls.expect(t, "connect")
+			f.queued(0)
+			reopen := g.shut()
+			for i := range 3 {
+				require.NoError(t, f.cl.SendPacket(bg, event(fmt.Sprintf(`["n",%d]`, i))))
+			}
+			require.ErrorIs(t, f.cl.SendPacket(bg, event(`["n",3]`)), socketio.ErrWriteBufferFull)
+			require.ErrorIs(t, f.cl.SendPacket(bg, event(`["n",4]`)), socketio.ErrSocketClosed, "one caller gets that error")
+			calls.expect(t, "disconnect: write buffer full")
+			f.ended()
+			f.logged("WARN socketio: unhandled error nsp=/ err=socketio: write buffer full")
+			reopen()
+			if tr.Name() == "websocket" { // over polling the gate hides that the client can send CLOSE
+				require.Equal(t, "closed", p.next(), "the queue is discarded")
+			}
+		})
+
+		t.Run("requests", func(t *testing.T) {
+			f := start(t, tr, engineio.Options{})
+			calls := f.watch()
+			f.cl.options.ackTimeout = 10 * time.Millisecond
+			p := f.connect("a")
+			calls.expect(t, "connect")
+			_, err := f.cl.RequestAck(bg, event(`["slow"]`))
+			require.ErrorIs(t, err, socketio.ErrAckTimeout)
+			require.Equal(t, `20["slow"]`, p.next())
+			p.send("30[]") // too late
+			ctx, cancel := context.WithDeadline(bg, time.Now().Add(time.Millisecond))
+			defer cancel()
+			f.cl.options.ackTimeout = time.Hour
+			_, err = f.cl.RequestAck(ctx, event(`["slow"]`))
+			require.ErrorIs(t, err, context.DeadlineExceeded)
+
+			results := make(chan error, maxPendingAcks)
+			for range maxPendingAcks {
+				go func() {
+					_, err := f.cl.RequestAck(bg, event(`["wait"]`))
+					results <- err
+				}()
+			}
+			f.pendingAcks(maxPendingAcks)
+			_, err = f.cl.RequestAck(bg, event(`["wait"]`))
+			require.ErrorIs(t, err, socketio.ErrTooManyPendingAcks)
+			p.send("1")
+			for range maxPendingAcks {
+				require.ErrorIs(t, receive(t, results), socketio.ErrSocketClosed)
+			}
+			f.pendingAcks(0)
+
+			// Those that are held count too.
+			p, _ = f.dialed()
+			for range maxPendingAcks {
+				go func() {
+					_, err := f.cl.RequestAck(bg, event(`["wait"]`))
+					results <- err
+				}()
+			}
+			f.pendingAcks(maxPendingAcks)
+			_, err = f.cl.RequestAck(bg, event(`["wait"]`))
+			require.ErrorIs(t, err, socketio.ErrTooManyPendingAcks)
+			require.NoError(t, p.conn.Close())
+			for range maxPendingAcks {
+				require.ErrorIs(t, receive(t, results), socketio.ErrSocketClosed)
+			}
+			f.pendingAcks(0)
+			f.logged("DEBUG socketio: packet dropped nsp=/ type=ACK")
+		})
+
+		// These errors go to the caller, and the client goes on.
+		t.Run("refused emits", func(t *testing.T) {
+			f := start(t, tr, engineio.Options{}, WithMaxMessageSize(1000))
+			p := f.connect("a")
+			id := uint64(1)
+			for _, bad := range []parser.Packet{
+				{Type: parser.Disconnect}, {Type: parser.Event, ID: &id, Data: []byte(`["e"]`)}, event(`["connect"]`), event(`{}`),
+			} {
+				require.ErrorIs(t, f.cl.SendPacket(bg, bad), parser.ErrInvalid)
+				_, err := f.cl.RequestAck(bg, bad)
+				require.ErrorIs(t, err, parser.ErrInvalid)
+			}
+			large := event(`["e",{"_placeholder":true,"num":0}]`, make([]byte, 1001))
+			require.ErrorIs(t, f.cl.SendPacket(bg, large), socketio.ErrMessageTooLarge)
+			require.ErrorIs(t, f.cl.SendPacket(bg, event(`["e"]`, make([][]byte, 65)...)), socketio.ErrTooManyAttachments)
+			f.cl.mu.Lock()
+			f.cl.base.nextID = parser.MaxID + 1
+			f.cl.mu.Unlock()
+			_, err := f.cl.RequestAck(bg, event(`["e"]`))
+			require.ErrorIs(t, err, socketio.ErrAckIDExhausted)
+			other := event(`["e"]`)
+			other.Namespace = "/other"
+			require.NoError(t, f.cl.SendPacket(bg, other))
+			require.Equal(t, `2["e"]`, p.next(), "the namespace is that of the client")
+			require.Empty(t, f.log.all())
+		})
+	})
+
+	// The server reads less than the client may send.
+	t.Run("message that the transport refuses", func(t *testing.T) {
+		f := start(t, &polling.Transport{}, engineio.Options{MaxPayload: 1000})
+		calls := f.watch()
+		f.connect("a")
+		calls.expect(t, "connect")
+		require.NoError(t, f.cl.SendPacket(bg, event(`["e","`+strings.Repeat("secret", 200)+`"]`)))
+		calls.expect(t, "disconnect: transport error")
+		f.ended()
+		f.logged("WARN socketio: unhandled error err=" + errRefused.Error())
+	})
+
+	t.Run("message over the limit of the transport", func(t *testing.T) {
+		overTransports(t, func(t *testing.T, tr transport.Transport) {
+			f := start(t, tr, engineio.Options{}, WithMaxMessageSize(1000))
+			calls := f.watch()
+			p := f.connect("a")
+			calls.expect(t, "connect")
+			p.send(`2["e","` + strings.Repeat("x", 2000) + `"]`)
+			calls.expect(t, "disconnect: transport error")
+			f.ended()
+		})
+	})
+
+	t.Run("lost sessions", func(t *testing.T) {
+		f := start(t, nil, engineio.Options{})
+		calls := f.watch()
+		p := f.connect("a")
+		request := make(chan error, 1)
+		go func() {
+			_, err := f.cl.RequestAck(bg, event(`["wait"]`))
+			request <- err
+		}()
+		require.Equal(t, `20["wait"]`, p.next())
+		require.NoError(t, p.conn.Close())
+		require.ErrorIs(t, receive(t, request), socketio.ErrSocketClosed)
+		calls.expect(t, "connect", "disconnect: "+transportClose)
+		f.ended()
+		require.Empty(t, f.log.all(), "Engine.IO logs its own causes")
+	})
+}
+
+// pendingAcks waits until n requests wait for an answer.
+func (f *fixture) pendingAcks(n int) {
+	f.t.Helper()
+	require.Eventually(f.t, func() bool {
+		f.cl.mu.Lock()
+		defer f.cl.mu.Unlock()
+		return f.cl.base.requests == n
+	}, waitFor, time.Millisecond)
+}
+
+// empty requires that no event counts in the queue of the handlers.
+func (f *fixture) empty() {
+	f.t.Helper()
+	f.cl.mu.Lock()
+	defer f.cl.mu.Unlock()
+	require.Zero(f.t, f.cl.base.events)
+	require.Zero(f.t, f.cl.base.bytes)
+	require.Empty(f.t, f.cl.base.lives)
+}
+
+// queued waits until the budget of the outbound queue is free but for n groups.
+func (f *fixture) queued(n int) {
+	f.t.Helper()
+	free := f.cl.options.writeBufferSize - n
+	require.Eventually(f.t, func() bool {
+		f.cl.mu.Lock()
+		defer f.cl.mu.Unlock()
+		held := 0
+		for f.cl.out.Hold(0) == nil {
+			held++
+		}
+		f.cl.out.Settle(held, 0)
+		return held == free
+	}, waitFor, time.Millisecond)
+}
+
+// TestClientBlocked: while a callback blocks, the client answers the PINGs of the server and
+// completes acknowledgements.
+func TestClientBlocked(t *testing.T) {
+	overTransports(t, func(t *testing.T, tr transport.Transport) {
+		pongs := make(chan struct{}, 4096)
+		f := start(t, tr, engineio.Options{
+			PingInterval: 5 * time.Millisecond, PingTimeout: time.Minute,
+			Hooks: &engineio.Hooks{PongReceived: func(context.Context, engineio.SessionInfo, time.Duration) {
+				select {
+				case pongs <- struct{}{}:
+				default:
+				}
+			}},
+		})
+		entered, leave := make(chan string), make(chan struct{})
+		f.cl.OnConnect(func(context.Context, *Client) error { entered <- "OnConnect"; <-leave; return nil })
+		f.cl.OnError(func(context.Context, *Client, error) { entered <- "OnError"; <-leave })
+		f.cl.OnDisconnect(func(context.Context, *Client, string) { entered <- "OnDisconnect"; <-leave })
+		f.handle("e", func(context.Context, socketio.Endpoint, socketio.RawEvent) error {
+			entered <- "handler"
+			<-leave
+			return errPrivate
+		})
+		alive := func(p *peer, blocked string) {
+			t.Helper()
+			require.Equal(t, blocked, receive(t, entered))
+			for len(pongs) > 0 {
+				<-pongs
+			}
+			for range 3 {
+				receive(t, pongs)
+			}
+			f.synced(p)
+			leave <- struct{}{}
+		}
+		p := f.connect("a")
+		alive(p, "OnConnect")
+		p.send(`2["e"]`)
+		alive(p, "handler")
+		alive(p, "OnError")
+		p.send("1")
+		require.Equal(t, "closed", p.next())
+		p = f.connect("b") // while OnDisconnect of the last connection runs
+		alive(p, "OnDisconnect")
+		alive(p, "OnConnect")
+		require.NoError(t, f.cl.Close())
+		require.Equal(t, "OnDisconnect", receive(t, entered))
+		leave <- struct{}{}
+	})
+
+	// Connections that end behind a blocked callback do not pile up.
+	t.Run("many connections", func(t *testing.T) {
+		f := start(t, nil, engineio.Options{})
+		calls := f.watch()
+		leave := make(chan struct{})
+		f.cl.OnConnect(func(_ context.Context, cl *Client) error { calls <- "connect"; <-leave; return nil })
+		for i := range 4 {
+			p := f.connect(fmt.Sprint("id", i))
+			p.send(`2["e",` + fmt.Sprint(i) + `]`)
+			f.synced(p)
+			p.send("1")
+			require.Equal(t, "closed", p.next())
+			f.cl.mu.Lock()
+			require.LessOrEqual(t, len(f.cl.base.lives), 2)
+			f.cl.mu.Unlock()
+		}
+		p, result := f.dialed() // the CONNECT_ERROR of one that never starts goes too
+		p.send(`4{"message":"no"}`)
+		require.EqualError(t, receive(t, result), "no")
+		f.connect("last")
+		close(leave)
+		calls.expect(t, "connect", "event 0 done", "disconnect: "+serverDisconnect, "connect")
+		require.NoError(t, f.cl.Close())
+		calls.expect(t, "disconnect: "+clientDisconnect)
+		f.rested(calls)
+		f.empty()
+	})
+}

@@ -1,0 +1,40 @@
+package client
+
+import (
+	"errors"
+	"fmt"
+
+	socketio "github.com/sshaplygin/go-socket.io/v2"
+)
+
+var (
+	// ErrEmptyAddr is returned by New for an empty address.
+	ErrEmptyAddr = errors.New("client: empty addr")
+
+	// ErrConnectTimeout is returned by Client.Connect when the server has not acknowledged the
+	// CONNECT within WithTimeout.
+	ErrConnectTimeout = errors.New("client: connect timeout")
+)
+
+var (
+	errNoTransport       = errors.New("client: WithTransports needs at least one transport and no nil")
+	errInvalidAuth       = errors.New("client: WithAuth needs a JSON object")
+	errAuthTooLarge      = fmt.Errorf("client: the payload of WithAuth: %w", socketio.ErrMessageTooLarge)
+	errNilHandler        = errors.New("client: nil handler")
+	errAlreadyRegistered = errors.New("client: a handler is already registered")
+	errAnswered          = errors.New("client: the event has been acknowledged")
+	errDisconnected      = fmt.Errorf("client: the server sent DISCONNECT in place of the CONNECT ack: %w", socketio.ErrSocketClosed)
+
+	// Failures without a caller, for OnError or a record.
+	errCallbackExited   = errors.New("client: a callback ended its goroutine")
+	errDialExited       = errors.New("client: the dial ended its goroutine")
+	errSessionExited    = errors.New("client: a log handler ended the goroutine of the session")
+	errHandlerQueueFull = errors.New("client: handler queue full")
+	errNoSocketID       = errors.New("client: CONNECT ack without a sid")
+	errRefused          = errors.New("client: the transport refuses a message") // whose own error can have the URL
+)
+
+// lost is the error of Connect for a session that ended for reason before the CONNECT ack.
+func lost(reason string) error {
+	return fmt.Errorf("client: the session ended before the CONNECT ack, %s: %w", reason, socketio.ErrSocketClosed)
+}

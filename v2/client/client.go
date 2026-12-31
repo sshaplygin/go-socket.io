@@ -1,0 +1,198 @@
+package client
+
+import (
+	"context"
+	"log/slog"
+	"sync"
+
+	socketio "github.com/sshaplygin/go-socket.io/v2"
+	engineclient "github.com/sshaplygin/go-socket.io/v2/engineio/client"
+	"github.com/sshaplygin/go-socket.io/v2/internal/sio"
+	"github.com/sshaplygin/go-socket.io/v2/logger"
+	"github.com/sshaplygin/go-socket.io/v2/parser"
+)
+
+// Client is a connection to one namespace of a Socket.IO server. New returns one; the zero value is
+// not usable. Its methods are safe for concurrent use, also in the callbacks, the handlers and the
+// log handler. It implements socketio.ClientRegistration, so event descriptors register handlers
+// on it and emit to it.
+type Client struct {
+	options *options
+	dialer  engineclient.Dialer
+	url     string // for the dialer: with the query, so for no log
+	log     *slog.Logger
+	base    *socket // of the namespace of the address
+
+	// mu guards everything that changes, the sockets, connections and the session included, so a
+	// change of the state is one step. The lock of a queue is taken under it, and nothing else.
+	// No code of the application, dial, close of a connection or wait for a channel is under it.
+	mu      sync.Mutex
+	sockets map[string]*socket // by namespace
+	out     sio.Queue          // of the open session, or of the next one
+	ses     *session           // the open one, nil without
+	link    *link              // the dial that runs, nil without
+}
+
+var _ socketio.ClientRegistration = (*Client)(nil)
+
+// New returns a client for addr, "http://host:port/namespace" or the same with https, and dials
+// nothing. A path of "/" or none is the default namespace. The query of addr goes with every
+// request, as that of WithQuery.
+//
+// It returns ErrEmptyAddr for an empty address, and an error for one that does not parse, whose
+// text can have the credentials in it, for a path that cannot be the name of a namespace, for a
+// WithAuth that is no JSON object or is larger than WithMaxMessageSize, whose text does not have
+// the payload, and for a WithTransports without a transport.
+func New(addr string, opts ...Option) (*Client, error) {
+	if addr == "" {
+		return nil, ErrEmptyAddr
+	}
+	o, err := resolve(opts)
+	if err != nil {
+		return nil, err
+	}
+	endpoint, namespace, err := o.address(addr)
+	if err != nil {
+		return nil, err
+	}
+	hello, err := o.connectPacket(namespace)
+	if err != nil {
+		return nil, err
+	}
+	farewell, err := sio.Encode(parser.Packet{Type: parser.Disconnect, Namespace: namespace}, o.limits, o.limits.MaxEventBytes)
+	if err != nil {
+		return nil, err
+	}
+	c := &Client{
+		options: o,
+		dialer:  engineclient.Dialer{Transports: o.transports, Logger: o.logger},
+		url:     endpoint,
+		log:     logger.Wrap(o.logger),
+		out:     sio.NewQueue(o.writeBufferSize, o.queueBytes),
+	}
+	c.base = &socket{c: c, name: namespace, hello: hello, farewell: farewell, handlers: make(map[string]socketio.ClientRawHandler)}
+	c.sockets = map[string]*socket{namespace: c.base}
+	return c, nil
+}
+
+// Connect connects the client and returns nil once the server has acknowledged the CONNECT.
+// OnConnect runs after that, at the same time as the caller. On a connected client Connect returns
+// nil and does nothing. Calls that wait at the same time share one attempt and its result.
+//
+// The error is that of ctx when ctx ends first, ErrConnectTimeout after WithTimeout, a
+// *socketio.ConnectError with the message and the data of a server that rejects the client, that
+// of the dial, whose text can have the address with its query, or one that matches
+// socketio.ErrSocketClosed when Close, a DISCONNECT or the loss of the session came before the
+// ack. An attempt goes on while one call waits for it. With its error the client has ended, what
+// was emitted for it is discarded, and nobody dials again until the next Connect.
+//
+// A ctx that ends after Connect has returned has no effect. Connect waits neither for a connection
+// that Close still drains nor for a callback that still runs, so callbacks and handlers can call
+// it.
+func (c *Client) Connect(ctx context.Context) error { return c.base.connect(ctx) }
+
+// Close ends the client: it sends a DISCONNECT behind what is queued and then closes the
+// connection, and it ends an attempt of Connect. Before it returns, the client is no longer
+// connected and the ctx of its callbacks and handlers is done. An event that has not started is
+// discarded, and a pending EmitWithAck returns an error that matches socketio.ErrSocketClosed.
+// OnDisconnect gets "client namespace disconnect".
+//
+// Close waits for nothing: the queue is written in the background, within WithCloseTimeout and
+// the ping timeout of the server, and OnDisconnect can run after the return. A program that exits
+// right after Close can lose its last messages; one that needs them there waits for an
+// acknowledgement first.
+//
+// It returns nil. On a client that has never connected, or that has ended, it has no effect.
+func (c *Client) Close() error {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	c.shut(socketio.ErrSocketClosed, socketio.DisconnectReasonClientDisconnect, true)
+	return nil
+}
+
+// Connected reports whether the server has acknowledged the CONNECT and the connection has not
+// ended since. In OnDisconnect it is false, unless another connection has followed.
+func (c *Client) Connected() bool { return c.ID() != "" }
+
+// ID returns the socket ID that the server gave to the connection, or "" while the client is not
+// connected. Each connection has another one. It is not the session ID of the log records.
+func (c *Client) ID() socketio.SocketID {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if c.base.state != connected {
+		return ""
+	}
+	return c.base.conn.id
+}
+
+// OnConnect sets the function that runs after each CONNECT ack; nil removes it. A later call
+// replaces the function of an earlier one, here and in the other setters, which can be called at
+// any time: the client reads each function when it is due.
+//
+// Events of the server that arrive meanwhile wait until f has returned. An error of f goes to
+// OnError and closes the client as Close does, without OnDisconnect. When the connection has ended
+// while f ran, there is nothing left to close, and OnError does not get an error that matches that
+// of ctx or socketio.ErrSocketClosed.
+func (c *Client) OnConnect(f func(ctx context.Context, cl *Client) error) {
+	c.set(func(calls *callbacks) { calls.onConnect = f })
+}
+
+// OnDisconnect sets the function that runs once after the end of each connection whose OnConnect
+// returned nil, or that found no OnConnect; nil removes it. ctx is not done. reason is one of the
+// socketio.DisconnectReason constants: "server namespace disconnect" for a DISCONNECT of the
+// server, "client namespace disconnect" for Close, "transport close", "transport error" or "ping
+// timeout" for a lost session, and "parse error", "write buffer full" or "handler queue full" for
+// one that the client has given up.
+func (c *Client) OnDisconnect(f func(ctx context.Context, cl *Client, reason string)) {
+	c.set(func(calls *callbacks) { calls.onDisconnect = f })
+}
+
+// OnError sets the function that gets the errors that no caller gets; nil removes it. These are the
+// errors of event handlers and of OnConnect, an event that has no handler or does not decode, and a
+// result that cannot be encoded. It also gets the *socketio.ConnectError of a rejection, which
+// Connect returns too. ctx is that of the connection, so after a rejection and an error of
+// OnConnect it is done. The end of a session is no error (OnDisconnect). An error is logged at
+// DEBUG when this function or Connect gets it, and at WARN otherwise.
+func (c *Client) OnError(f func(ctx context.Context, cl *Client, err error)) {
+	c.set(func(calls *callbacks) { calls.onError = f })
+}
+
+func (c *Client) set(change func(*callbacks)) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	change(&c.base.calls)
+}
+
+// RegisterEvent implements socketio.ClientRegistration. It registers h for the event called name,
+// in every state of the client; an event that arrived before and has not started gets it too. It
+// returns an error for a nil h and for a name that has a handler. Applications use
+// socketio.Event.HandleClient and socketio.AckEvent.HandleClient, which decode the arguments and
+// answer; an h of RegisterEvent gets them as they arrived and answers itself with RawEvent.Ack.
+//
+// The Endpoint that h gets is c, also when the connection of the event has ended, so what it emits
+// goes to the connection of that time. RawEvent.Ack belongs to the connection of the event.
+func (c *Client) RegisterEvent(name string, h socketio.ClientRawHandler) error {
+	return c.base.register(name, h)
+}
+
+// SendPacket implements socketio.Endpoint. It accepts an EVENT without an acknowledgement ID and
+// sends it to the namespace of the client, whatever p.Namespace is; any other packet is
+// parser.ErrInvalid. A nil error means that the packet is queued, not that the server has
+// received it. Before the CONNECT ack the packet waits behind it.
+//
+// The error matches socketio.ErrSocketClosed once the client has ended, and the error of ctx when
+// ctx has ended. socketio.ErrMessageTooLarge and socketio.ErrTooManyAttachments report a packet
+// past the limits, and the client goes on. socketio.ErrWriteBufferFull reports one that finds the
+// queue full; on a connected client it ends the connection (WithWriteBufferSize).
+func (c *Client) SendPacket(ctx context.Context, p parser.Packet) error { return c.base.send(ctx, p) }
+
+// RequestAck implements socketio.Endpoint. It sends p as SendPacket does, with an acknowledgement
+// ID of its own, and waits for the answer of the server.
+//
+// Besides the errors of SendPacket, the error matches socketio.ErrTooManyPendingAcks when 128
+// requests wait already. The wait ends with socketio.ErrAckTimeout after 30 s,
+// socketio.ErrSocketClosed when the connection ends, or the error of ctx. A request that ends
+// before the CONNECT ack is not sent. An answer that arrives later is dropped.
+func (c *Client) RequestAck(ctx context.Context, p parser.Packet) (parser.Arguments, error) {
+	return c.base.request(ctx, p)
+}

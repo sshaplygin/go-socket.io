@@ -289,7 +289,12 @@ log handler, a `RequestChecker` or a `ConnInitor` that panics or ends its gorout
 `runtime.Goexit` holds no later `Shutdown`. Engine.IO reports the close of a session whose upgrade
 is in progress after `UpgradeEnd`. A client cannot hold that for long: the upgrade ends when its
 session is closed, or, when the client does not read the answer to its probe, when the upgrade
-window (`Engine.UpgradeTimeout`) or `Engine.WriteTimeout` ends and the connection is closed.
+window (`Engine.UpgradeTimeout`) or `Engine.WriteTimeout` ends and the connection is closed. A
+client that does not read the answer to its handshake holds its request, and so `Shutdown`, until
+`Engine.WriteTimeout` ends that write, after 10 s by default. A polling response whose
+`ResponseWriter` cannot set a write deadline, such as a wrapper without an `Unwrap` method, has no
+bound but `ctx` (`polling.Transport.WriteTimeout`). These bounds are the same without
+`Options.Engine.Hooks`.
 
 `Shutdown` waits for these hooks as for handlers, until its `ctx` ends, and called from one of them,
 from the `RequestChecker` of a handshake, from a `ConnInitor` or from the log handler in one of these records it

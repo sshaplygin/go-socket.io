@@ -26,7 +26,9 @@ import (
 // PreviewExclude, attachments included. The payloads of all other events are shown. An
 // Engine.PayloadRedactor gets every packet and can show less of these, not more.
 //
-// PreviewExclude has namespace names in the form that Server.Namespace takes. It does not hide
+// PreviewExclude has namespace names in the form that Server.Namespace takes, and no
+// DynamicNamespace.Pattern. To leave out the namespaces that a rule creates, whose names are not known
+// before, set an Engine.PayloadRedactor that returns nothing for them. PreviewExclude does not hide
 // the names of events in the records and hooks of this package.
 //
 // Logger receives the records of the server and of its Engine.IO server, sessions and
@@ -50,10 +52,11 @@ import (
 // has ended before. Up to 64 further CONNECTs wait in the order of arrival, one for each
 // namespace, and one more is refused with the message "too many concurrent connects". So is
 // one whose credentials exceed HandlerQueueBytes together with those of the CONNECTs that
-// wait or run. A CONNECT that has waited for ConnectTimeout closes the connection with
-// "handler queue full", and the client connects again. MaxConcurrentConnects therefore has to
-// fit the namespaces that a client opens at once and the time of their middleware: a client
-// for which that takes longer reconnects without end.
+// wait or run; with a rule of Server.NamespaceFunc a name that is not registered counts as they do. A
+// CONNECT that has waited for ConnectTimeout closes the connection with "handler queue full", and the
+// client connects again. MaxConcurrentConnects therefore has to fit the namespaces that a client
+// opens at once and the time of their middleware: a client for which that takes longer reconnects
+// without end.
 //
 // HandlerQueueEvents and HandlerQueueBytes bound the events of one socket that have arrived and
 // not started, because the handler of an earlier event runs. The queue takes memory only while
@@ -82,8 +85,9 @@ import (
 // socket has at most MaxPendingAcks of them at a time, and one more returns
 // ErrTooManyPendingAcks.
 //
-// ConnectTimeout bounds the middleware and OnConnect of one CONNECT together. When it expires,
-// the client gets a CONNECT_ERROR; a Node client then does not try again by itself.
+// ConnectTimeout bounds the middleware and OnConnect of one CONNECT together, and with them what a
+// rule of Server.NamespaceFunc does for it before. When it expires, the client gets a CONNECT_ERROR;
+// a Node client then does not try again by itself.
 //
 // MaxAttachments bounds an event or acknowledgement in both directions. The default admits more
 // than a Node peer does: socket.io-parser 4.2.7 and 4.2.8 take at most 10 attachments, and 4.2.8
@@ -142,7 +146,7 @@ type Options struct {
 	MaxEventBytes         int            // default 1 MiB per reconstructed event including attachments.
 	AttachmentTimeout     time.Duration  // default 10 s to assemble a binary event.
 	MaxConcurrentConnects int            // default 4 CONNECTs per Engine.IO session whose callbacks run; 64 more wait.
-	ConnectTimeout        time.Duration  // default 10 s for the callbacks of a CONNECT, and for its wait before them.
+	ConnectTimeout        time.Duration  // default 10 s for the callbacks of a CONNECT (DynamicNamespace included), and for its wait before them.
 }
 
 // Normalize returns a copy of o with the defaults applied. It validates Engine, rejects negative
@@ -216,8 +220,11 @@ func namespaceName(name string) string {
 }
 
 // SocketInfo identifies a namespace socket in hook calls. SID is that of the Engine.IO session,
-// as in engineio.SessionInfo. SocketID is empty for a CONNECT that got no socket.
-type SocketInfo struct{ SID, SocketID, Namespace string }
+// as in engineio.SessionInfo. SocketID is empty for a CONNECT that got no socket, and in ConnectStart
+// for one whose dynamic namespace has to be found first. Pattern is DynamicNamespace.Pattern of the
+// rule that has created the namespace or, in ConnectEnd, has matched its name, and empty for a
+// namespace of the application. Metrics use it in place of Namespace, which a client has chosen.
+type SocketInfo struct{ SID, SocketID, Namespace, Pattern string }
 
 // EventInfo describes an inbound event. AckID is valid when NeedAck is set: the client asked for
 // an acknowledgement. HandlerFound says that Event.Handle or AckEvent.Handle
@@ -248,18 +255,21 @@ type EmitInfo struct {
 	AckID  uint64
 }
 
-// BroadcastInfo describes a broadcast: the selection of a BroadcastOperator.
+// BroadcastInfo describes a broadcast: the selection of a BroadcastOperator. Pattern is
+// Namespace.Pattern.
 type BroadcastInfo struct {
 	Namespace, Event string
 	Rooms, Except    []Room
 	Local            bool
+	Pattern          string
 }
 
 // AdapterMessage describes one adapter publication or receipt. Kind is one of the
-// AdapterMessage constants.
+// AdapterMessage constants. An adapter copies Pattern from Namespace.Pattern.
 type AdapterMessage struct {
 	Namespace, Kind string
 	Bytes           int
+	Pattern         string
 }
 
 // Hooks are the observer callbacks of a Server. A nil *Hooks and a nil field mean no observer.
@@ -271,7 +281,8 @@ type AdapterMessage struct {
 //     not panic, must return soon and must not wait for another event of the client. They can
 //     call the server and its sockets: Event.Emit only queues.
 //   - What they get is borrowed for the call; a hook that keeps it must copy it. A client chooses
-//     the names of the events that it sends, whose length only Options.MaxEventBytes bounds.
+//     the names of the dynamic namespaces and of the events that it sends, whose length only
+//     Options.MaxEventBytes bounds.
 //   - A hook is no error handler: an error that EventEnd gets still goes to Namespace.OnError or
 //     to the log.
 //

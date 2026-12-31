@@ -27,6 +27,8 @@ func New(ctx context.Context, n *sio.Namespace) (sio.Adapter, error) {
 	_ = n.LocalSockets()
 	// ...and apply a command to.
 	_, _ = n.LocalSockets().(sio.LocalCommander)
+	// ...and deliver a broadcast with BroadcastFlags.Volatile to.
+	_, _ = n.LocalSockets().(sio.VolatileDeliverer)
 	return nil, sio.ErrNotImplemented
 }
 
@@ -50,7 +52,7 @@ func (*Adapter) Close() error                                         { return s
 
 // Publish sends one message to a broker, as an adapter of another module reports it.
 func Publish(ctx context.Context, n *sio.Namespace, kind string, message []byte, send func(context.Context, []byte) error) error {
-	h, m, start := n.Hooks(), sio.AdapterMessage{Namespace: n.Name(), Kind: kind, Bytes: len(message)}, time.Now()
+	h, m, start := n.Hooks(), sio.AdapterMessage{Namespace: n.Name(), Pattern: n.Pattern(), Kind: kind, Bytes: len(message)}, time.Now()
 	ctx = h.AdapterPublishStart(ctx, m)
 	err := send(ctx, message)
 	h.AdapterPublishEnd(ctx, m, err, time.Since(start))
@@ -73,12 +75,16 @@ type Local struct{}
 
 var _ sio.LocalSockets = (*Local)(nil)
 var _ sio.LocalCommander = (*Local)(nil)
+var _ sio.VolatileDeliverer = (*Local)(nil)
 
 func (*Local) Deliver(context.Context, sio.SocketID, parser.Packet) error { return nil }
-func (*Local) Snapshot(sio.SocketID) (sio.RemoteSocket, bool)             { return sio.RemoteSocket{}, false }
-func (*Local) Join(sio.SocketID, []sio.Room) error                        { return nil }
-func (*Local) Leave(sio.SocketID, []sio.Room) error                       { return nil }
-func (*Local) Disconnect(sio.SocketID, bool) error                        { return nil }
+func (*Local) DeliverVolatile(context.Context, sio.SocketID, parser.Packet) (bool, error) {
+	return true, nil
+}
+func (*Local) Snapshot(sio.SocketID) (sio.RemoteSocket, bool) { return sio.RemoteSocket{}, false }
+func (*Local) Join(sio.SocketID, []sio.Room) error            { return nil }
+func (*Local) Leave(sio.SocketID, []sio.Room) error           { return nil }
+func (*Local) Disconnect(sio.SocketID, bool) error            { return nil }
 
 // FromPeer builds a RemoteSocket from the fields of a snapshot decoded off the wire
 // (the decoding is adapter/codec's job and imports no root type). The adapter, not the

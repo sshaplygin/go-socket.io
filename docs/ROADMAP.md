@@ -323,7 +323,7 @@ frozen declaration. API.md (*Frozen contract*) lists the result; this table owns
 | --- | --- | --- | --- |
 | `Adapter`, `AdapterFactory`, `BroadcastOptions`, both hook structs | settled as declared (2.2, 2.4) | 2B consumers build on them; they match the roadmap text line for line | none |
 | `RemoteSocket` | settled: four fields as Node's `fetchSockets`; `Handshake` omits exactly `auth` and the `authorization`, `cookie` and `proxy-authorization` headers and keeps every other key, header, `url` and `query` as Node does (they may carry credentials); `Data` nil or valid JSON, no binary | a snapshot crosses node boundaries and reaches application code; Node's own snapshot carries the three headers and `auth`, so a decoding adapter drops them too. The rest is not redacted because it is Node's own data that applications read back, a value filter would guess, and dropping more keys later changes observable snapshots; the limit is documented in the godoc and API.md | producer API for `Data` (2.3S); shared helper `socketio.RedactHandshake` (declared by 2A, written by 2.2) and conformance case (2.2, 4b) |
-| `BroadcastFlags` | settled: `Local` only | volatile and compress need the queue and codec design, timeout belongs to broadcast acks, which the contract does not have; a new field is additive for keyed literals | volatile: 2.3F; the others later, additive |
+| `BroadcastFlags` | settled: `Local` and `Volatile` | compress needs the codec design, timeout belongs to broadcast acks, which the contract does not have; a new field is additive for keyed literals | `Volatile` is defined by 2.3F; the others later, additive |
 | `Options` | settled: field names, budget names and the defaults of 2.3 *Resource limits* | the names were fixed by 2.3 and the tests pin the defaults; `OutboundQueueGroups` is 1024 because what one handler emits within a poll round trip has to fit, and `HandlerQueueEvents` is 1024 because a burst of a few hundred events has to (2.3 *Resource limits*) | none |
 | Payload preview redaction | moved out: the redactor type and `engineio.Options.PayloadRedactor` removed from the skeleton | the boundary hands unredacted packet bytes to a trusted component; its method set follows from the fire points and the Socket.IO classifier, which 2.4E and 2.4S own; `PayloadPreviewBytes` and `PacketInfo.Preview` stay because 2.4 names them | 2.4E, 2.4S |
 | Codec contract | settled minimum: `parser.Packet`, `Arguments`, `BinaryValue` and `ArgumentCodec[T]` as value forms; values passed to a callee are borrowed, returned values owned | 2.1 relies on no `parser` type (`engineio` never imports it); 2.3P and `adapter/codec` need the value forms and nothing else | stream encoder and decoder, placeholder validation (2.3P); descriptor binding (2.3S) |
@@ -683,7 +683,7 @@ here, `adaptertest` in 4b for every broker adapter) decodes a peer snapshot that
 `auth`, the three headers in mixed case, `x-api-key` and a `query` token, and asserts that
 the first two groups are gone and the other two are unchanged. `Data` is the slot
 of `socket.data`: nil, or valid JSON; binary values are not representable, and a producer
-that cannot encode it returns the entries it can with an error. `BroadcastFlags` is `{Local bool}`; 2.3F adds `Volatile`, and compress and timeout are later
+that cannot encode it returns the entries it can with an error. `BroadcastFlags` is `{Local, Volatile bool}` (`Volatile`: 2.3F); compress and timeout are later
 additive fields. The adapter-facing seam is `LocalSockets`, frozen at G2: `Deliver(ctx, sid,
 pkt)` queues a packet on one local socket (success counts in `LocalRecipients`) and
 `Snapshot(sid)` returns its `RemoteSocket`; a namespace hands it out through
@@ -1662,14 +1662,19 @@ func (s *Socket) Volatile() socketio.Endpoint
     and `Max` does not apply.
   - *Refusals.* No match and a reached `Max` answer `Invalid namespace`, as an unknown
     namespace; an error of `Setup` or of the factory answers `internal error` and registers
-    nothing, so the next CONNECT tries again. The last three write the record
-    `socketio: unhandled error`; `OnError` has no socket to be called with.
+    nothing, so the next CONNECT tries again. Each refusal writes the record
+    `socketio: unhandled error`; `OnError` has no socket to be called with. An error of `Setup` or
+    of the factory of a child that comes before the shutdown has at least one record, also when
+    every CONNECT that waited has ended for another reason. That of a namespace which the
+    application creates goes to the callers of `Server.Namespace` (2.2 *Creation*), and to the
+    record of a CONNECT that is refused for it.
   - *Bound and removal.* `Max` counts children and creations in progress of its rule. A child
     in use has a socket, a CONNECT task, a CONNECT that waits for a slot, or a socket whose
     `OnDisconnect` has not returned. One that was not in use for `Idle` is unregistered, and
-    its adapter closed after its last `DelAll`. The decision and the arrival of a CONNECT for
-    that name exclude each other, so no CONNECT meets a child that is being removed: it
-    creates a new one. A `*Namespace` kept from a removed child returns errors matching
+    its adapter closed after its last `DelAll`. `Max` does not count it from then on, and the
+    factory can run for its name again while `Adapter.Close` has not returned. The decision and the
+    arrival of a CONNECT for that name exclude each other, so no CONNECT meets a child that is being
+    removed: it creates a new one. A `*Namespace` kept from a removed child returns errors matching
     `ErrNamespaceClosed`. V1 never removes a child, and Node only with
     `cleanupEmptyChildNamespaces`.
   - *Observation and close.* The removal is a change of observed state: it happens under the
@@ -1682,7 +1687,8 @@ func (s *Socket) Volatile() socketio.Endpoint
     all of them, `io.of(/regex/).emit()` in Node, is a loop over it. `Server.Namespace` with
     the name of a child, or of one being created, returns it and makes it permanent in the step
     that finds it: `Idle` no longer applies, it no longer counts toward `Max` and
-    `DynamicNamespaces` still lists it. With another name it creates an ordinary namespace,
+    `DynamicNamespaces` still lists it. A call whose `ctx` has ended before finds a registered
+    child only. With another name it creates an ordinary namespace,
     also when a rule matches. What the application gets thus lives until the shutdown,
     whatever a client did first.
   - *Metrics.* `SocketInfo`, `BroadcastInfo` and `AdapterMessage` gain `Pattern string`, empty
@@ -1732,9 +1738,9 @@ follow each other, because they change the same files, and may run beside 2.3C.
 
 | Stage | After | Content | Owned files | Budget |
 | --- | --- | --- | --- | --- |
-| F1 | 5L-B | `LastRooms` | `rooms.go`, `socket.go`, `observer.go`, `rooms_test.go` | 40/150 |
-| F2 | F1 | `Volatile` on sockets and broadcasts, `VolatileDeliverer`, the memory adapter | `outbound.go`, `socket.go`, `event.go` (the hooks of an emit on `Volatile()`), `namespace.go`, `local.go`, `adapter.go`, `errors.go`, new `volatile_test.go`, `internal/conformance/` | 180/500 |
-| F3 | F2 | `NamespaceFunc`, `DynamicNamespaces`, removal and its observation, `Pattern` in the hooks and in `contrib/otel` | new `dynamic.go` and `dynamic_test.go`, `server.go`, `namespace.go`, `connect.go`, `dispatch.go`, `session.go`, `socket.go`, `local.go`, `observer.go`, `options.go`, `contrib/otel/`, `contrib/admin/` (only a test that a removal leaves the views of the UI intact), `internal/conformance/`, `docs/OBSERVABILITY.md`, `docs/ADMIN_UI.md` | 500/1400 |
+| F1 | 5L-B | `LastRooms` | `rooms.go`, `socket.go`, `observer.go`, `namespace.go` (godoc), `rooms_test.go` | 36/232 |
+| F2 | F1 | `Volatile` on sockets and broadcasts, `VolatileDeliverer`, the memory adapter | `outbound.go`, `socket.go`, `event.go` (the hooks of an emit on `Volatile()`), `namespace.go`, `local.go`, `adapter.go`, `errors.go`, `observer.go` (godoc), new `volatile_test.go`, `internal/conformance/` | 168/545 |
+| F3 | F2 | `NamespaceFunc`, `DynamicNamespaces`, removal and its observation, `Pattern` in the hooks and in `contrib/otel` | new `dynamic.go`, `dynamic_test.go` and `dynamic_ends_test.go`, `server.go`, `namespace.go`, `connect.go`, `dispatch.go`, `session.go`, `socket.go`, `local.go`, `observer.go`, `options.go`, `adapter.go` and `errors.go` (godoc), `contrib/otel/`, `contrib/admin/` (a command creates no namespace that was removed meanwhile, and a test that a removal leaves the views of the UI intact), `internal/conformance/`, `docs/OBSERVABILITY.md`, `docs/ADMIN_UI.md` | 1032/1977 |
 | F4 | F2, 2.3C | `Client.Socket`, `Volatile` on the client | `client/` | 350/1000 |
 
 | Stage | Command of the DoD | Accepted when |

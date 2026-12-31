@@ -42,9 +42,14 @@ const (
 	// no place for it, which closes the session.
 	ObserveEventReceived
 	// ObserveEventSent: an EVENT was queued for a socket, once for each recipient of a
-	// broadcast. What was sent before the CONNECT ack is reported with the ack, behind
-	// ObserveSocketConnected.
+	// broadcast. A volatile one that was dropped is not reported. What was sent before the CONNECT
+	// ack is reported with the ack, behind ObserveSocketConnected.
 	ObserveEventSent
+	// ObserveNamespaceRemoved: a namespace that a rule of Server.NamespaceFunc had created is no longer
+	// registered, because it was idle. It has a watermark, comes after every observation of a socket of
+	// the namespace and before the one that a new namespace of that name is created. The end of the server
+	// removes none.
+	ObserveNamespaceRemoved
 )
 
 // Observation is one change or event. Observers ignore kinds they do not know.
@@ -52,8 +57,8 @@ type Observation struct {
 	Kind      ObservationKind
 	Watermark Watermark // of a state change; zero for the two event kinds
 	Time      time.Time
-	Info      SocketInfo // only Namespace is set for ObserveNamespaceCreated
-	Socket    *Socket    // nil for ObserveNamespaceCreated
+	Info      SocketInfo // only Namespace and Pattern are set for the two kinds of a namespace
+	Socket    *Socket    // nil for these two
 	// Rooms are the rooms of the socket when it connected or ended, in no particular order; owned
 	// by the observer. They are not reported as joined or left.
 	Rooms  []Room
@@ -302,19 +307,23 @@ func (s *Socket) appear() {
 	s.changed(Observation{Kind: ObserveSocketConnected, Rooms: rooms})
 }
 
-// withdraw removes s, which has ended and is in the adapter, from the namespace and from its rooms.
-// mu is held.
+// withdraw removes s, which has ended and is in the adapter, from the namespace and from its rooms,
+// which it keeps for LastRooms. mu is held.
 func (s *Socket) withdraw() {
 	c := &s.nsp.srv.changes
 	c.boundary.RLock()
 	defer c.boundary.RUnlock()
-	var rooms []Room
-	if s.acked && c.observed() {
-		rooms = s.nsp.adapter.SocketRooms(s.id)
+	s.lastRooms = s.nsp.adapter.SocketRooms(s.id)
+	if s.lastRooms == nil {
+		s.lastRooms = []Room{} // in none, not without an answer
 	}
 	s.nsp.adapter.DelAll(s.id)
 	s.nsp.leave(s)
 	if s.acked {
+		var rooms []Room
+		if c.observed() {
+			rooms = slices.Clone(s.lastRooms) // an observer owns them
+		}
 		s.changed(Observation{Kind: ObserveSocketDisconnected, Rooms: rooms, Reason: s.reason})
 	}
 }

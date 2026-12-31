@@ -25,10 +25,14 @@ import (
 // may still be called after Close: they return, with an error or a result, and do not panic.
 // Close must not panic, and must not call Shutdown or Close of its server, which wait for it.
 // It is called on a goroutine of its own, at the same time as that of other namespaces, after
-// the last socket has left the adapter. Server.Close waits for it without a bound, Shutdown
-// until its ctx ends. No method ends its goroutine with runtime.Goexit, as FailNow of package
-// testing does. In a call that the server makes under the lock of the socket (below), that lock
-// can stay held for ever, and Shutdown and Close of the server then do not return. A Close that
+// the last socket has left the adapter: at the end of the server, or while it runs, when a
+// DynamicNamespace is removed, whose failure the server logs. The next namespace of the same name can
+// have its adapter, built by the factory, before that Close has returned: an adapter that keeps
+// something outside of itself by the name of its namespace, such as a subscription at a broker, must not
+// take that of its successor away. Server.Close waits for it without a bound, Shutdown until its ctx
+// ends. No method ends its goroutine with runtime.Goexit, as FailNow of
+// package testing does. In a call that the server makes under the lock of the socket (below), that
+// lock can stay held for ever, and Shutdown and Close of the server then do not return. A Close that
 // does it counts as failed.
 //
 // The server calls AddAll, Del, DelAll and SocketRooms while it holds the lock of the
@@ -51,14 +55,16 @@ type Adapter interface {
 	Close() error
 }
 
-// AdapterFactory builds the adapter of nsp. The server calls it from Server.Namespace
-// with its own context, which is cancelled when Shutdown or Close begins. That context
-// bounds only the factory call: an adapter derives no lifetime from it and lives until
-// Adapter.Close.
+// AdapterFactory builds the adapter of nsp. The server calls it from Server.Namespace, and for a
+// CONNECT that a rule of Server.NamespaceFunc takes, with its own context, which is cancelled when
+// Shutdown or Close begins. That context bounds only the factory call: an adapter derives no lifetime
+// from it and lives until Adapter.Close.
 //
 // Calls for different namespaces run at the same time, so a factory is safe for concurrent
-// use. The server owns an adapter returned with a nil error and closes it once. A nil
-// adapter with a nil error is a failure. An adapter returned together with an error is
+// use. For the name of a DynamicNamespace that was removed the factory is called again, also while the
+// Close of its last adapter runs: two adapters of one name can be open then, and more when Close takes
+// long (DynamicNamespace.Max). The server owns an adapter returned with a nil error and closes it
+// once. A nil adapter with a nil error is a failure. An adapter returned together with an error is
 // ignored and not closed: it stays with the factory.
 //
 // The server calls the factory on a goroutine of its own and does not recover a panic,
@@ -98,18 +104,30 @@ type LocalSockets interface {
 	Snapshot(sid SocketID) (RemoteSocket, bool)
 }
 
+// VolatileDeliverer is implemented by the value of Namespace.LocalSockets. An adapter that
+// broadcasts with BroadcastFlags.Volatile, or receives such a message from a peer, calls
+// DeliverVolatile in place of LocalSockets.Deliver, under the same rules for its locks.
+type VolatileDeliverer interface {
+	// DeliverVolatile queues pkt on the local socket sid, or drops it when the client connection is
+	// not ready for it (Socket.Volatile). queued is false without an error when it was dropped;
+	// BroadcastResult.LocalRecipients counts those that were queued. The errors are those of
+	// Deliver, without ErrWriteBufferFull.
+	DeliverVolatile(ctx context.Context, sid SocketID, pkt parser.Packet) (queued bool, err error)
+}
+
 // BroadcastOptions selects the recipients of Adapter.Broadcast and FetchSockets.
 type BroadcastOptions struct {
 	Rooms, Except []Room
 	Flags         BroadcastFlags
 }
 
-// BroadcastFlags selects how far a broadcast or query reaches. Local restricts the
-// operation to the server's own sockets; a local operation never publishes. The
-// other flags of the Node adapter (volatile, compress, timeout) are not part of this
-// contract: a later stage may add them as further fields, so construct the struct
-// with field names.
-type BroadcastFlags struct{ Local bool }
+// BroadcastFlags selects how far a broadcast or query reaches and how it is delivered. Local
+// restricts the operation to the server's own sockets; a local operation never publishes.
+// Volatile has an effect on a broadcast only: it is delivered through VolatileDeliverer, on each
+// server that gets it. The other flags of the Node adapter (compress, timeout) are not part of
+// this contract: a later stage may add them as further fields, so construct the struct with
+// field names.
+type BroadcastFlags struct{ Local, Volatile bool }
 
 // RemoteSocket is an owned metadata snapshot of a socket, possibly on another node,
 // shaped like an entry of Node's fetchSockets: ID, Rooms, Handshake and Data.
@@ -271,7 +289,8 @@ func (a *memoryAdapter) selectLocked(rooms, except []Room) []SocketID {
 // Broadcast delivers pkt to the selected sockets one after another and never
 // publishes. A failed delivery is reported and not retried, and the remaining
 // recipients are still tried; once ctx is done no further delivery starts.
-// LocalRecipients counts the deliveries that succeeded. The error reports the
+// LocalRecipients counts the deliveries that succeeded, without the volatile messages that
+// were dropped; a LocalSockets without VolatileDeliverer gets them as any other. The error reports the
 // failures grouped by cause (see deliveryFailures), so its size does not grow with
 // the number of recipients. It matches with errors.Is ErrSocketClosed,
 // ErrWriteBufferFull, ctx.Err() when ctx ended the broadcast, the first
@@ -281,17 +300,27 @@ func (a *memoryAdapter) selectLocked(rooms, except []Room) []SocketID {
 // The sockets of a namespace share the bytes of one encoding (groupSender). A packet that
 // cannot be encoded for them is sent to nobody, and its error returned once.
 func (a *memoryAdapter) Broadcast(ctx context.Context, pkt parser.Packet, opts BroadcastOptions) (BroadcastResult, error) {
-	deliver := func(sid SocketID) error { return a.local.Deliver(ctx, sid, pkt) }
+	deliver := func(sid SocketID) (bool, error) { return true, a.local.Deliver(ctx, sid, pkt) }
 	if local, ok := a.local.(groupSender); ok {
 		g, err := local.encodeEvent(pkt)
 		if err != nil {
 			return BroadcastResult{}, err
 		}
+		g.volatile = opts.Flags.Volatile
 		name := eventName(pkt.Data)
-		deliver = func(sid SocketID) error { return local.deliver(ctx, sid, name, g) }
+		deliver = func(sid SocketID) (bool, error) { return local.deliver(ctx, sid, name, g) }
+	} else if local, ok := a.local.(VolatileDeliverer); ok && opts.Flags.Volatile {
+		deliver = func(sid SocketID) (bool, error) { return local.DeliverVolatile(ctx, sid, pkt) }
 	}
-	n, err := a.forEach(ctx, "broadcast", opts, deliver)
-	return BroadcastResult{LocalRecipients: n}, err
+	dropped := 0
+	n, err := a.forEach(ctx, "broadcast", opts, func(sid SocketID) error {
+		queued, err := deliver(sid)
+		if err == nil && !queued {
+			dropped++
+		}
+		return err
+	})
+	return BroadcastResult{LocalRecipients: n - dropped}, err
 }
 
 // forEach calls do for each socket that opts selects now, one after another and without a

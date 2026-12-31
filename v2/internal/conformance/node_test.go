@@ -453,14 +453,41 @@ func (s *goServer) namespace(name string) *socketio.Namespace {
 	s.t.Helper()
 	n, err := s.Namespace(context.Background(), name)
 	if err == nil {
-		err = n.OnDisconnect(func(_ context.Context, socket *socketio.Socket, reason string) {
-			s.record(name, socket, "disconnect "+reason)
-		})
+		err = s.recordEnds(n)
 	}
 	if err != nil {
 		s.t.Fatal(err)
 	}
 	return n
+}
+
+func (s *goServer) recordEnds(n *socketio.Namespace) error {
+	return n.OnDisconnect(func(_ context.Context, socket *socketio.Socket, reason string) {
+		s.record(n.Name(), socket, "disconnect "+reason)
+	})
+}
+
+// rule creates the namespaces under prefix when a client asks for them. They record the credentials and
+// the start and the end of their sockets.
+func (s *goServer) rule(prefix string) {
+	s.t.Helper()
+	if err := s.NamespaceFunc(socketio.DynamicNamespace{
+		Pattern: prefix,
+		Match: func(_ context.Context, name string, _ socketio.Handshake) bool {
+			return strings.HasPrefix(name, prefix)
+		},
+		Setup: func(_ context.Context, n *socketio.Namespace) error {
+			return errors.Join(s.recordEnds(n), n.Use(func(_ context.Context, socket *socketio.Socket, auth json.RawMessage) error {
+				s.record(n.Name(), socket, strings.TrimSpace("middleware "+string(auth)))
+				return nil
+			}), n.OnConnect(func(_ context.Context, socket *socketio.Socket) error {
+				s.record(n.Name(), socket, "connect")
+				return nil
+			}))
+		},
+	}); err != nil {
+		s.t.Fatal(err)
+	}
 }
 
 // onConnect creates a namespace that records the start and the end of its sockets. f, if not

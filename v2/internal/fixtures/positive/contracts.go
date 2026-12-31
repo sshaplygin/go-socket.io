@@ -62,7 +62,7 @@ func ComposeContracts(l, audit *slog.Logger) sio.Options {
 		Handshake: json.RawMessage(`{}`), Data: json.RawMessage(`null`),
 	})
 	assertType[sio.BroadcastOptions](sio.BroadcastOptions{
-		Rooms: []sio.Room{"room"}, Except: []sio.Room{"excluded"}, Flags: sio.BroadcastFlags{Local: true},
+		Rooms: []sio.Room{"room"}, Except: []sio.Room{"excluded"}, Flags: sio.BroadcastFlags{Local: true, Volatile: true},
 	})
 	return sio.Options{
 		Logger: l, Adapter: externaladapter.New, Hooks: sio.ChainHooks(SocketHooks, sio.LoggingHooks(audit)),

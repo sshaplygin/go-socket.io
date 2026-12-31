@@ -1161,6 +1161,7 @@ func TestServerEnd(t *testing.T) {
 		f.endedFor(s, "server shutting down")
 		require.NoError(t, f.srv.Close(), "it waits for the adapter")
 		require.True(t, closedAfter.Load(), "the adapter was closed after its last DelAll")
+		f.idle() // the client has its ack before the CONNECT has returned
 		require.NoError(t, f.srv.Shutdown(ctx), "nothing is left")
 	})
 
@@ -1180,6 +1181,7 @@ func TestServerEnd(t *testing.T) {
 		f := start(t, Options{})
 		f.namespace("/")
 		_, s := f.connectPoller()
+		f.idle() // the client has its ack before the CONNECT has returned
 		ctx, cancel := context.WithCancel(bg)
 		cancel()
 		require.NoError(t, f.srv.Shutdown(ctx))
@@ -1194,6 +1196,7 @@ func TestServerEnd(t *testing.T) {
 		f.log.watch("engineio: session close", func() { close(held); <-release })
 		f.namespace("/")
 		_, s := f.connectPoller()
+		f.idle() // the client has its ack before the CONNECT has returned
 		closed := make(chan struct{})
 		go func() { defer close(closed); s.ses.end(reasonTransportClose) }()
 		receive(t, held)
@@ -1203,6 +1206,23 @@ func TestServerEnd(t *testing.T) {
 		close(release)
 		receive(t, closed)
 		require.NoError(t, err, "nothing was queued")
+	})
+
+	// The CONNECT is answered, and its last hook has not returned.
+	t.Run("an ended ctx during a CONNECT", func(t *testing.T) {
+		held, release := make(chan struct{}), make(chan struct{})
+		f := start(t, Options{Hooks: &Hooks{ConnectEnd: func(context.Context, SocketInfo, error, time.Duration) { close(held); <-release }}})
+		f.namespace("/")
+		_, s := f.connectPoller()
+		receive(t, held)
+		ctx, cancel := context.WithCancel(bg)
+		cancel()
+		err := f.srv.Shutdown(ctx)
+		close(release)
+		require.ErrorIs(t, err, context.Canceled)
+		require.False(t, s.Connected())
+		f.idle()
+		require.NoError(t, f.srv.Shutdown(ctx))
 	})
 
 	t.Run("Close", func(t *testing.T) {

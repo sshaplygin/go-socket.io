@@ -51,6 +51,58 @@ func TestNodeClientConnect(t *testing.T) {
 			server: map[string][]string{"/": {gone}, "/b": {gone}},
 		},
 		{
+			// Two children of one rule on one manager, of which one ends and connects again, and a name
+			// that no rule takes. Its answer comes between the DISCONNECT and the next CONNECT of
+			// /room/1, because socket.io closes the session when it gets both in one read: it handles
+			// the CONNECT at once, and the DISCONNECT only in process.nextTick (Client.ondecoded). They
+			// come in one read whenever a POST or the upgrade holds both back, and often without that.
+			name: "dynamic namespaces",
+			setup: func(s *goServer) {
+				s.onConnect("/", nil)
+				s.rule("/room/")
+			},
+			reference: `
+				track("/", /^\/room\//);
+				use(/^\/room\//, () => "");`,
+			script: `
+				const one = socket("/room/1", { auth: { n: 1 } }), two = socket("/room/2");
+				await Promise.all([connected(socket("/")), connected(one), connected(two)]);
+				one.disconnect();
+				await next(socket("/hall/1"), "connect_error");
+				one.connect();
+				await connected(one);`,
+			client: map[string]string{
+				"/": accepted, "/room/1": accepted + "; disconnect io client disconnect; " + accepted, "/room/2": accepted,
+				"/hall/1": "connect_error Invalid namespace",
+			},
+			server: map[string][]string{
+				"/": {gone}, "/room/2": {"middleware; " + gone},
+				"/room/1": {`middleware {"n":1}; connect; disconnect client namespace disconnect`, `middleware {"n":1}; ` + gone},
+			},
+		},
+		{
+			// The Go server handles the packets of one read in their order, so that the client can
+			// connect again at once.
+			name: "disconnect and connect of a dynamic namespace",
+			setup: func(s *goServer) {
+				s.onConnect("/", nil)
+				s.rule("/room/")
+			},
+			script: `
+				const one = socket("/room/1", { auth: { n: 1 } }), two = socket("/room/2");
+				await Promise.all([connected(socket("/")), connected(one), connected(two)]);
+				one.disconnect();
+				one.connect();
+				await connected(one);`,
+			client: map[string]string{
+				"/": accepted, "/room/1": accepted + "; disconnect io client disconnect; " + accepted, "/room/2": accepted,
+			},
+			server: map[string][]string{
+				"/": {gone}, "/room/2": {"middleware; " + gone},
+				"/room/1": {`middleware {"n":1}; connect; disconnect client namespace disconnect`, `middleware {"n":1}; ` + gone},
+			},
+		},
+		{
 			// The second CONNECT of /b leaves when the client reads the CONNECT_ERROR.
 			name: "auth",
 			setup: func(s *goServer) {

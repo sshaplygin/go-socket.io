@@ -14,24 +14,31 @@ type localSockets struct{ n *Namespace }
 // encoded once and its recipients share the bytes, which nobody writes to.
 type groupSender interface {
 	encodeEvent(parser.Packet) (group, error)
-	deliver(ctx context.Context, sid SocketID, name string, g group) error // name is that of the event
+	// deliver returns the results of DeliverVolatile. name is that of the event.
+	deliver(ctx context.Context, sid SocketID, name string, g group) (queued bool, err error)
 }
 
 var (
-	_ LocalSockets = localSockets{}
-	_ groupSender  = localSockets{}
+	_ LocalSockets      = localSockets{}
+	_ VolatileDeliverer = localSockets{}
+	_ groupSender       = localSockets{}
 )
 
 func (l localSockets) Deliver(ctx context.Context, sid SocketID, pkt parser.Packet) error {
-	return l.n.socket(sid).deliver(ctx, eventName(pkt.Data), pkt)
+	_, err := l.n.socket(sid).deliver(ctx, eventName(pkt.Data), pkt, false)
+	return err
+}
+
+func (l localSockets) DeliverVolatile(ctx context.Context, sid SocketID, pkt parser.Packet) (queued bool, err error) {
+	return l.n.socket(sid).deliver(ctx, eventName(pkt.Data), pkt, true)
 }
 
 func (l localSockets) encodeEvent(pkt parser.Packet) (group, error) { return l.n.encodeEvent(pkt) }
 
-func (l localSockets) deliver(ctx context.Context, sid SocketID, name string, g group) error {
+func (l localSockets) deliver(ctx context.Context, sid SocketID, name string, g group) (queued bool, err error) {
 	s := l.n.socket(sid)
 	if s == nil {
-		return ErrSocketClosed
+		return false, ErrSocketClosed
 	}
 	return s.send(ctx, name, g)
 }
@@ -174,17 +181,19 @@ func (n *Namespace) ready() error {
 	switch {
 	case n == nil || n.srv == nil:
 		return ErrNamespaceClosed
-	case !n.registered.Load():
-		return errNotRegistered
+	case n.registered.Load():
+		return nil
+	case n.removed.Load():
+		return ErrNamespaceClosed
 	}
-	return nil
+	return errNotRegistered
 }
 
 // broadcast sends p, the event called name, through the adapter. The namespace is ready. checked
 // tells that p has an encoding within the limits.
 func (b BroadcastOperator) broadcast(ctx context.Context, name string, p parser.Packet, checked bool) (result BroadcastResult, err error) {
 	hooks := b.nsp.srv.hooks
-	info := BroadcastInfo{Namespace: b.nsp.name, Event: name, Rooms: b.rooms, Except: b.except, Local: b.local}
+	info := BroadcastInfo{Namespace: b.nsp.name, Pattern: b.nsp.Pattern(), Event: name, Rooms: b.rooms, Except: b.except, Local: b.local}
 	ctx = hooks.BroadcastStart(ctx, info)
 	err = errAdapterExited // unless Broadcast returns
 	defer func() { hooks.BroadcastEnd(ctx, info, result, err) }()
@@ -197,7 +206,7 @@ func (b BroadcastOperator) broadcast(ctx context.Context, name string, p parser.
 	}
 	p.Namespace = b.nsp.name
 	result, err = b.nsp.adapter.Broadcast(ctx, p, BroadcastOptions{
-		Rooms: b.rooms, Except: b.except, Flags: BroadcastFlags{Local: b.local},
+		Rooms: b.rooms, Except: b.except, Flags: BroadcastFlags{Local: b.local, Volatile: b.volatile},
 	})
 	return result, err
 }

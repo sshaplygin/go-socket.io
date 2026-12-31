@@ -7,13 +7,21 @@ import (
 	"fmt"
 	"net/http"
 	"slices"
+	"strings"
+	"sync"
 	"testing"
+	"time"
 
 	"github.com/stretchr/testify/require"
 
 	"github.com/sshaplygin/go-socket.io/v2/engineio"
 	"github.com/sshaplygin/go-socket.io/v2/engineio/transport"
 )
+
+// noRooms is an adapter whose sockets are in no room.
+type noRooms struct{ *memoryAdapter }
+
+func (noRooms) SocketRooms(SocketID) []Room { return nil }
 
 // found returns what Sockets finds, sorted.
 func (n *Namespace) found(t testing.TB, rooms ...Room) []SocketID {
@@ -197,6 +205,227 @@ func TestRooms(t *testing.T) {
 			require.ErrorIs(t, second(news.EmitTo(bg, s.To("a"), "x")), ErrNamespaceClosed)
 		}
 	})
+}
+
+// removingAdapter is a memory adapter that records the rooms that DelAll removes a socket from.
+type removingAdapter struct {
+	*memoryAdapter
+	removed *sync.Map // SocketID to []Room
+}
+
+func (a removingAdapter) DelAll(sid SocketID) {
+	a.removed.Store(sid, a.SocketRooms(sid))
+	a.memoryAdapter.DelAll(sid)
+}
+
+func TestLastRooms(t *testing.T) {
+	// OnDisconnect has the rooms, whatever ends the socket, and tells their members who left.
+	t.Run("reasons", func(t *testing.T) {
+		overWebsocket := func(f *fixture) (*peer, *Socket) {
+			p := f.dial(nil)
+			return p, f.connect(p, "/")
+		}
+		// Each case connects a socket and returns it with what ends it.
+		tests := map[string]struct {
+			opts   Options
+			client func(f *fixture, h *hold) (s *Socket, end func())
+		}{
+			reasonClientDisconnect: {Options{}, func(f *fixture, _ *hold) (*Socket, func()) {
+				p, s := overWebsocket(f)
+				return s, func() { p.send("1") }
+			}},
+			reasonServerDisconnect: {Options{}, func(f *fixture, _ *hold) (*Socket, func()) {
+				_, s := overWebsocket(f)
+				return s, func() { _ = s.Disconnect() }
+			}},
+			reasonTransportClose: {Options{}, func(f *fixture, _ *hold) (*Socket, func()) {
+				p, s := overWebsocket(f)
+				return s, func() { _ = p.conn.Close() }
+			}},
+			reasonTransportError: {Options{}, func(f *fixture, _ *hold) (*Socket, func()) {
+				p, s := f.connectPoller()
+				return s, func() { p.post("2") } // a client sends no PING
+			}},
+			DisconnectReasonPingTimeout: {Options{Engine: engineio.Options{PingInterval: time.Second, PingTimeout: time.Second}},
+				func(f *fixture, _ *hold) (*Socket, func()) {
+					_, s := f.connectPoller()
+					return s, func() {} // it gets no PONG
+				}},
+			reasonParseError: {Options{}, func(f *fixture, _ *hold) (*Socket, func()) {
+				p, s := overWebsocket(f)
+				return s, func() { p.send("0") }
+			}},
+			reasonWriteBufferFull: {Options{OutboundQueueBytes: 16 << 10}, func(f *fixture, _ *hold) (*Socket, func()) {
+				_, s := overWebsocket(f)
+				return s, func() {
+					require.ErrorIs(f.t, s.SendPacket(bg, event(`["`+strings.Repeat("x", 16<<10)+`"]`)), ErrWriteBufferFull)
+				}
+			}},
+			reasonHandlerQueueFull: {Options{HandlerQueueEvents: 1}, func(f *fixture, h *hold) (*Socket, func()) {
+				p, s := overWebsocket(f)
+				return s, func() {
+					p.send(`2["hold"]`)
+					h.next()
+					p.send(`2["hold"]`)
+					p.send(`2["hold"]`)
+					receive(f.t, s.Context().Done())
+					h.open()
+				}
+			}},
+			reasonShutdown: {Options{}, func(f *fixture, _ *hold) (*Socket, func()) {
+				_, s := overWebsocket(f)
+				return s, func() { require.NoError(f.t, f.srv.Shutdown(bg)) }
+			}},
+		}
+		for reason, tt := range tests {
+			t.Run(reason, func(t *testing.T) {
+				f := start(t, tt.opts)
+				n := f.namespace("/")
+				h := newHold(t)
+				f.raw(n, func(ctx context.Context, s *Socket, _ RawEvent) error { return h.run(ctx, s) })
+				type end struct {
+					reason      string
+					rooms, last []Room
+					told        BroadcastResult
+					err         error
+				}
+				ended := make(chan end, 4)
+				require.NoError(t, n.OnDisconnect(func(ctx context.Context, s *Socket, reason string) {
+					got := end{reason: reason, rooms: s.Rooms(), last: s.LastRooms()}
+					got.told, got.err = news.EmitTo(ctx, n.To(got.last...), string(s.ID()))
+					ended <- got
+				}))
+				s, finish := tt.client(f, h)
+				require.NoError(t, s.Join("a", "b", "gone"))
+				require.NoError(t, s.Leave("gone"))
+				require.Nil(t, s.LastRooms(), "a connected socket")
+
+				var member *peer
+				if reason != reasonShutdown && reason != DisconnectReasonPingTimeout { // else it ends too
+					member = f.dial(nil)
+					require.NoError(t, f.connect(member, "/").Join("a", "b"))
+				}
+				finish()
+				got := receive(t, ended)
+				require.Equal(t, reason, got.reason)
+				require.Empty(t, got.rooms)
+				require.ElementsMatch(t, []Room{s.ID(), "a", "b"}, got.last)
+				require.NoError(t, got.err)
+				if member != nil {
+					require.Equal(t, BroadcastResult{LocalRecipients: 1}, got.told)
+					require.Equal(t, fmt.Sprintf(`2["news","%s"]`, s.ID()), member.next())
+					_, err := news.EmitTo(bg, n.To(), "after")
+					require.NoError(t, err)
+					require.Equal(t, `2["news","after"]`, member.next(), "it was told once")
+				}
+
+				clear(got.last)
+				require.ElementsMatch(t, []Room{s.ID(), "a", "b"}, s.LastRooms(), "the caller owns the result")
+			})
+		}
+	})
+
+	// A socket whose CONNECT has no answer yet is in the adapter once the middleware has passed.
+	t.Run("pending", func(t *testing.T) {
+		for reason, end := range map[string]func(p *peer, s *Socket){
+			reasonClientDisconnect: func(p *peer, _ *Socket) { p.send("1") },
+			reasonConnectTimeout:   func(_ *peer, s *Socket) { s.reject(reasonConnectTimeout, group{}) }, // as its deadline does
+		} {
+			f := start(t, Options{ConnectTimeout: time.Hour})
+			n := f.namespace("/")
+			middleware, onConnect := newHold(t), newHold(t)
+			f.use(n, func(ctx context.Context, s *Socket, _ json.RawMessage) error {
+				return errors.Join(s.Join("a"), middleware.run(ctx, s))
+			})
+			f.onConnect(n, onConnect.run)
+			last := make(chan []Room, 4)
+			require.NoError(t, n.OnDisconnect(func(_ context.Context, s *Socket, _ string) { last <- s.LastRooms() }))
+			p := f.dial(nil)
+
+			p.send("0")
+			early := middleware.next()
+			end(p, early)
+			f.endedFor(early, reason)
+			require.Nil(t, early.LastRooms(), "its middleware has not passed")
+			middleware.let(nil)
+			f.idle()
+			require.Empty(t, last)
+
+			p.send("0")
+			middleware.next()
+			middleware.let(nil)
+			s := onConnect.next()
+			require.NoError(t, s.Join("b"))
+			require.Nil(t, s.LastRooms())
+			end(p, s)
+			f.endedFor(s, reason)
+			onConnect.let(nil)
+			require.ElementsMatch(t, []Room{s.ID(), "a", "b"}, receive(t, last))
+		}
+	})
+
+	t.Run("in no room", func(t *testing.T) {
+		f := start(t, Options{})
+		f.namespace("/")
+		s := f.connect(f.dial(nil), "/")
+		require.NoError(t, s.Leave(s.ID()))
+		require.NoError(t, s.Disconnect())
+		require.Equal(t, []Room{}, s.LastRooms())
+		for _, none := range []*Socket{nil, {}} {
+			require.Nil(t, none.LastRooms())
+		}
+
+		f = start(t, Options{Adapter: func(ctx context.Context, n *Namespace) (Adapter, error) {
+			return noRooms{newMemoryAdapter(n.LocalSockets())}, nil
+		}})
+		f.namespace("/")
+		s = f.connect(f.dial(nil), "/")
+		require.NoError(t, s.Disconnect())
+		require.Equal(t, []Room{}, s.LastRooms(), "an adapter can answer nil")
+	})
+
+	// Rooms change while the socket ends. The observer, which owns its rooms, gets the same.
+	t.Run("concurrent", func(t *testing.T) {
+		var removed sync.Map
+		f := start(t, Options{Adapter: func(_ context.Context, n *Namespace) (Adapter, error) {
+			return removingAdapter{newMemoryAdapter(n.LocalSockets()), &removed}, nil
+		}})
+		f.namespace("/")
+		stop, err := f.srv.Observe(Observer{Notify: func(o Observation) {
+			if o.Kind != ObserveSocketDisconnected {
+				return
+			}
+			if want, _ := removed.Load(o.Socket.ID()); !sameRooms(o.Rooms, want.([]Room)) {
+				t.Errorf("the observer got %v, want %v", o.Rooms, want)
+			}
+			clear(o.Rooms)
+		}})
+		require.NoError(t, err)
+		defer stop()
+		p := f.dial(nil)
+		for range 50 {
+			s := f.connect(p, "/")
+			var wg sync.WaitGroup
+			for i := range 3 {
+				wg.Go(func() {
+					for j := 0; s.Join(Room(fmt.Sprint(i, j))) == nil; j++ {
+						_ = s.Leave(Room(fmt.Sprint(i, j-2)))
+					}
+				})
+			}
+			require.NoError(t, s.Disconnect())
+			got := s.LastRooms()
+			wg.Wait()
+			want, _ := removed.Load(s.ID())
+			require.ElementsMatch(t, want, got)
+			require.ElementsMatch(t, want, s.LastRooms())
+			require.Equal(t, "1", p.next())
+		}
+	})
+}
+
+func sameRooms(a, b []Room) bool {
+	return slices.Equal(sorted(slices.Clone(a)), sorted(slices.Clone(b)))
 }
 
 // clusterAdapter answers Sockets with a part of the cluster and an error.

@@ -13,6 +13,7 @@ import (
 
 	"github.com/stretchr/testify/require"
 
+	"github.com/sshaplygin/go-socket.io/v2/engineio"
 	"github.com/sshaplygin/go-socket.io/v2/parser"
 )
 
@@ -27,6 +28,9 @@ func (c quietConn) ID() string                       { return c.id }
 func (c quietConn) LifetimeContext() context.Context { return bg }
 func (c quietConn) CloseReason() string              { return "" }
 func (c quietConn) CloseWithReason(string) error     { return nil }
+func (c quietConn) HandshakeRequest() engineio.HandshakeRequest {
+	return engineio.HandshakeRequest{}
+}
 
 // quietServer has the namespace "/" and logs nothing, unless opts have a logger.
 func quietServer(t testing.TB, opts Options) (*Server, *Namespace) {
@@ -260,9 +264,22 @@ func BenchmarkPollingDrain(b *testing.B) {
 	}
 }
 
+// reportHeld reports held, the sum of the differences of heapInUse around each operation, as B/op. What
+// earlier operations have left and the collector frees between two readings counts against it, so an
+// operation that holds next to nothing can give less than zero, which no report takes. It is 0 then,
+// which means that the operation holds no more than the process has freed meanwhile; the log has the
+// difference.
+func reportHeld(b *testing.B, held int64) {
+	b.Helper()
+	if held < 0 {
+		b.Logf("B/op is 0 for a difference of %d bytes in %d operations", held, b.N)
+	}
+	b.ReportMetric(float64(max(held, 0))/float64(b.N), "B/op")
+}
+
 // BenchmarkIdleSocket connects a socket on a session of its own, whose client sends events.
 // B/op is not what was allocated but what the session and the socket hold once the events were
-// handled, without the Engine.IO session.
+// handled, without the Engine.IO session (reportHeld).
 func BenchmarkIdleSocket(b *testing.B) {
 	const batch = 10000 // bounds the memory of the benchmark
 	for _, events := range []int{0, 64} {
@@ -290,14 +307,43 @@ func BenchmarkIdleSocket(b *testing.B) {
 				}
 				b.StartTimer()
 			}
-			b.ReportMetric(float64(held)/float64(b.N), "B/op")
+			reportHeld(b, held)
+		})
+	}
+}
+
+// BenchmarkSocketEnd ends a connected socket, each on a session of its own, in the room of its ID
+// and in rooms more that 99 other sockets share: the step that takes the socket out of the adapter
+// and of the namespace, and the function of OnDisconnect on the goroutine of the socket. The
+// connection and the joins are not measured.
+func BenchmarkSocketEnd(b *testing.B) {
+	const batch = 1000 // bounds the memory of the benchmark
+	for _, rooms := range []int{0, 10, 100} {
+		b.Run(fmt.Sprintf("rooms=%d", rooms), func(b *testing.B) {
+			srv, n := quietServer(b, Options{})
+			require.NoError(b, n.OnDisconnect(func(context.Context, *Socket, string) {}))
+			b.ReportAllocs()
+			for done := 0; done < b.N; done += batch {
+				b.StopTimer()
+				sockets := quietSockets(b, srv, min(batch, b.N-done))
+				for i, s := range sockets {
+					for r := range rooms {
+						require.NoError(b, s.Join(Room(fmt.Sprintf("room %d/%d", r, i/100))))
+					}
+				}
+				b.StartTimer()
+				for _, s := range sockets {
+					s.ses.end(reasonTransportClose)
+				}
+				<-srv.userCode.returned()
+			}
 		})
 	}
 }
 
 // BenchmarkHandlerQueue fills the handler queue of a socket whose handler blocks. B/op is not
 // what was allocated but what the full queue holds, to compare with the bytes that count
-// towards Options.HandlerQueueBytes (8 MiB).
+// towards Options.HandlerQueueBytes (8 MiB). See reportHeld.
 func BenchmarkHandlerQueue(b *testing.B) {
 	const events = 1024 // the default of Options.HandlerQueueEvents
 	small := []string{`2["x",1]`}
@@ -356,7 +402,7 @@ func BenchmarkHandlerQueue(b *testing.B) {
 				<-blocked
 				b.StartTimer()
 			}
-			b.ReportMetric(float64(held)/float64(b.N), "B/op")
+			reportHeld(b, held)
 			b.Logf("%d bytes count", counted)
 		})
 	}
@@ -412,7 +458,8 @@ func startEvent(t testing.TB, s *Socket, data string, started <-chan struct{}) i
 }
 
 // BenchmarkRunningEvent starts the handler of an event of 1 MiB. B/op is not what was
-// allocated but what the server and the handler hold while it runs.
+// allocated but what the server and the handler hold while it runs. A handler that does not take its
+// data holds some hundred bytes at most, and can give 0 (reportHeld).
 func BenchmarkRunningEvent(b *testing.B) {
 	for _, bc := range runningEvents {
 		b.Run(bc.name, func(b *testing.B) {
@@ -431,7 +478,7 @@ func BenchmarkRunningEvent(b *testing.B) {
 				<-srv.userCode.returned()
 				b.StartTimer()
 			}
-			b.ReportMetric(float64(held)/float64(b.N), "B/op")
+			reportHeld(b, held)
 		})
 	}
 }

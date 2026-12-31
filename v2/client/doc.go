@@ -28,7 +28,9 @@
 // A new client dials nothing. Connect connects it to the namespace that the path of the address
 // names. The client ends with Close, with a DISCONNECT or a rejection of the server, with an
 // error of OnConnect, with a Connect that fails, and with a reconnection that gives up. Connect
-// connects an ended client again, with the same options, callbacks and handlers.
+// connects an ended client again, with the same options, callbacks and handlers. An error of
+// OnConnect ends nothing when its connection has ended, or can send nothing any more
+// (Client.OnConnect).
 //
 // When the session is lost, the client reconnects: it dials after a delay that grows from
 // WithReconnectionDelay to WithReconnectionDelayMax, until a dial opens a session, or

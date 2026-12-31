@@ -118,7 +118,8 @@ func WithTimeout(value time.Duration) Option {
 // nobody connects stays in it: see Client.Socket.
 //
 // One message more returns socketio.ErrWriteBufferFull. While the client waits for its
-// connection, that changes nothing else; on a connected client it ends the session with the
+// connection, or for the end of a session that can send nothing any more (Client.SendPacket), that
+// changes nothing else; on a connected client whose session can send it ends the session with the
 // reason "write buffer full", discards what is queued, and the client reconnects.
 func WithWriteBufferSize(value int) Option {
 	return func(o *options) { o.writeBufferSize = value }

@@ -158,9 +158,10 @@ func (c *Client) ID() socketio.SocketID { return c.base.ID() }
 //
 // Events of the server that arrive meanwhile wait until f has returned. An error of f goes to
 // OnError and ends the namespace as Socket.Disconnect does, without OnDisconnect and without a
-// reconnection. When the connection has ended while f ran, there is nothing left to close: a
-// reconnection goes on, and OnError does not get an error that matches that of ctx or
-// socketio.ErrSocketClosed.
+// reconnection. When the connection has ended while f ran, or its session can send nothing any more
+// (SendPacket), an error of f ends nothing: the client reconnects, in the second case it is connected
+// until that session ends and handles no event of that connection, OnDisconnect does not run for it,
+// and OnError does not get an error that matches that of ctx or socketio.ErrSocketClosed.
 func (c *Client) OnConnect(f func(ctx context.Context, cl *Client) error) {
 	if f == nil {
 		c.base.OnConnect(nil)
@@ -233,7 +234,8 @@ func (c *Client) RegisterEvent(name string, h socketio.ClientRawHandler) error {
 // The error matches socketio.ErrSocketClosed once the client has ended, and the error of ctx when
 // ctx has ended. socketio.ErrMessageTooLarge and socketio.ErrTooManyAttachments report a packet
 // past the limits, and the client goes on. socketio.ErrWriteBufferFull reports one that finds the
-// queue full; on a connected client it ends the session (WithWriteBufferSize).
+// queue full; on a connected client whose session can send it ends the session
+// (WithWriteBufferSize).
 func (c *Client) SendPacket(ctx context.Context, p parser.Packet) error {
 	return c.base.SendPacket(ctx, p)
 }

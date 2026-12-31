@@ -1494,10 +1494,11 @@ nsp.OnRaw(func(ctx context.Context, s *socketio.Socket, e socketio.RawEvent) err
     so callbacks that block pile nothing up. A CONNECT_ERROR does not take them away. For the same
     reason a CONNECT_ERROR gets neither `OnError` nor a record when the next attempt is answered,
     with an ack or another CONNECT_ERROR, before it could start. An `OnConnect` error
-    of a connection that was lost meanwhile does not close the
+    of a connection that was lost meanwhile, or whose session can send nothing any more, does not close the
     client: the reconnection goes on, `OnDisconnect` does not run for it, and `OnError` gets
     the error unless it matches that of the
-    `ctx` or `ErrSocketClosed`. A CONNECT_ERROR and an `OnConnect` error have the record
+    `ctx` or `ErrSocketClosed`. On such a session the namespace stays connected until the session ends, and
+    the events that still arrive for that connection are dropped and do not count in the handler queue. A CONNECT_ERROR and an `OnConnect` error have the record
     `socketio: unhandled error`, at DEBUG when `OnError` or a call of `Connect` gets the error and
     at WARN otherwise; a DISCONNECT in place of the ack of a reconnection has it at WARN. No
     record of the client has the error of a dial or of a transport, whose

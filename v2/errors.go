@@ -24,8 +24,8 @@ var (
 	// ErrWriteBufferFull reports that a packet does not fit in the queue of messages to send. On a
 	// server the bounds are Options.OutboundQueueGroups and Options.OutboundQueueBytes, and the
 	// session of the socket is then closed. The client of package client has the bound of its
-	// WithWriteBufferSize: its session ends only when the namespace is connected, and otherwise the
-	// packet is not queued and nothing else changes.
+	// WithWriteBufferSize: its session ends only when the namespace is connected and the session can
+	// still send, and otherwise the packet is not queued and nothing else changes.
 	ErrWriteBufferFull = errors.New("socketio: write buffer full")
 
 	// ErrSocketClosed is returned by an operation on a socket that has ended, and ends

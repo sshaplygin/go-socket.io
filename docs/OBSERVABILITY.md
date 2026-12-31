@@ -282,8 +282,9 @@ server open, from that moment until the request has returned, and each session, 
 until its `SessionClose` hook and the record of its close have returned. `Shutdown` closes the
 Engine.IO server and waits until that count is zero. A handshake is therefore either refused with
 503 or one that `Shutdown` waits for, with the session that it opens and that the server closes at
-once: there is no moment between the two. A `RequestChecker` and a `ConnInitor` run in the request
-of their handshake, so `Shutdown` waits for them too. The count is left in deferred calls: a hook, a
+once: there is no moment between the two. The `RequestChecker` and the `ConnInitor` of a handshake
+run in its request, so `Shutdown` waits for them too, and not for the `RequestChecker` of a request
+of an open session, which is not in the count. The count is left in deferred calls: a hook, a
 log handler, a `RequestChecker` or a `ConnInitor` that panics or ends its goroutine with
 `runtime.Goexit` holds no later `Shutdown`. Engine.IO reports the close of a session whose upgrade
 is in progress after `UpgradeEnd`. A client cannot hold that for long: the upgrade ends when its
@@ -291,7 +292,7 @@ session is closed, or, when the client does not read the answer to its probe, wh
 window (`Engine.UpgradeTimeout`) or `Engine.WriteTimeout` ends and the connection is closed.
 
 `Shutdown` waits for these hooks as for handlers, until its `ctx` ends, and called from one of them,
-from a `RequestChecker`, from a `ConnInitor` or from the log handler in one of these records it
+from the `RequestChecker` of a handshake, from a `ConnInitor` or from the log handler in one of these records it
 returns only then. The exception is a call with a `ctx` that has already ended: it only starts to
 close the connections, and a nil error does not say that their hooks have returned.
 

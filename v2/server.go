@@ -448,9 +448,10 @@ func (s *Server) begin() (open []*session, dropped <-chan struct{}) {
 // finds the server open, until the request has returned, and each session, until its SessionClose
 // hook and the record of its close have returned; Shutdown waits until that count is zero. So a
 // handshake is either refused with 503 or awaited with its session, which the server closes when
-// it opens, and Shutdown waits for a RequestChecker and a ConnInitor, which run in that request,
-// and for the log handler in the records of these hooks. One of them that panics or ends its
-// goroutine holds no later Shutdown. docs/OBSERVABILITY.md names the hooks that
+// it opens, and Shutdown waits for the RequestChecker and the ConnInitor of a handshake, which run
+// in that request, and for the log handler in the records of these hooks. It does not wait for the
+// RequestChecker of a request of an open session. One of them that panics or ends its goroutine
+// holds no later Shutdown. docs/OBSERVABILITY.md names the hooks that
 // it does not wait for, such as those of a packet. Then it closes the adapters of the registered
 // namespaces and waits for that. A client that waits for its CONNECT ack gets no answer and
 // connects again as well.
@@ -465,9 +466,9 @@ func (s *Server) begin() (open []*session, dropped <-chan struct{}) {
 // repeated call either: a call with a ctx that has already ended starts to close the
 // connections and does not report that it has not waited for them and their hooks. Over polling
 // a queue is written when the client polls. Called from a
-// middleware, a callback, an event handler, one of these hooks, a RequestChecker, a ConnInitor or
-// the log handler in the record of one of these hooks, Shutdown waits for that function, so it
-// returns when ctx ends.
+// middleware, a callback, an event handler, one of these hooks, the RequestChecker of a handshake,
+// a ConnInitor or the log handler in the record of one of these hooks, Shutdown waits for that
+// function, so it returns when ctx ends.
 //
 // A nil error means that the queues were written to the connections, not that the clients
 // have received them. Over websocket a close frame and a FIN follow the last message, and the

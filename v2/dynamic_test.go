@@ -793,6 +793,33 @@ func TestDynamicNamespaces(t *testing.T) {
 		f.connect(p, "/x3")
 	})
 
+	// A call that does not wait for the creation does not make its namespace permanent.
+	t.Run("ended ctx", func(t *testing.T) {
+		ended, cancel := context.WithCancel(bg)
+		cancel()
+		f := start(t, Options{})
+		entered, release := make(chan struct{}), make(chan struct{})
+		goOn := sync.OnceFunc(func() { close(release) })
+		defer goOn()
+		f.rule(DynamicNamespace{Pattern: "p", Match: under("/x"), Idle: time.Hour, Setup: func(context.Context, *Namespace) error {
+			close(entered)
+			<-release
+			return nil
+		}})
+		p := f.dial(nil)
+		p.send("0/x,")
+		receive(t, entered)
+		_, err := f.srv.Namespace(ended, "/x")
+		require.ErrorIs(t, err, context.Canceled)
+		require.Equal(t, 1, f.counted("p"))
+		goOn()
+		ackedID(t, "0/x,", p.next())
+		n, err := f.srv.Namespace(ended, "/x")
+		require.NoError(t, err)
+		require.Equal(t, "/x", n.Name())
+		require.Zero(t, f.counted("p"), "the call has returned it")
+	})
+
 	// A rule matches while the application creates the namespace: the CONNECT waits for that one.
 	t.Run("joins the application", func(t *testing.T) {
 		entered, release := make(chan struct{}), make(chan struct{})

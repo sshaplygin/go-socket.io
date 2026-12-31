@@ -1781,7 +1781,8 @@ func (s *Socket) Volatile() socketio.Endpoint
     all of them, `io.of(/regex/).emit()` in Node, is a loop over it. `Server.Namespace` with
     the name of a child, or of one being created, returns it and makes it permanent in the step
     that finds it: `Idle` no longer applies, it no longer counts toward `Max` and
-    `DynamicNamespaces` still lists it. With another name it creates an ordinary namespace,
+    `DynamicNamespaces` still lists it. A call whose `ctx` has ended before finds a registered
+    child only. With another name it creates an ordinary namespace,
     also when a rule matches. What the application gets thus lives until the shutdown,
     whatever a client did first.
   - *Metrics.* `SocketInfo`, `BroadcastInfo` and `AdapterMessage` gain `Pattern string`, empty

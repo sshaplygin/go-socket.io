@@ -139,6 +139,73 @@ func dynamicFailures(t *testing.T) {
 		require.Equal(t, record, f.log.all())
 	})
 
+	// Two CONNECTs wait when Setup fails, and the last one to go on has ended for another reason. There is
+	// one record, that of the CONNECT which is refused for the failure, or else that of the last one.
+	for name, refused := range map[string]bool{"one refused, one ended": true, "both ended": false} {
+		t.Run(name, func(t *testing.T) {
+			f, entered, fail := failing(t, Options{ConnectTimeout: time.Hour})
+			p, other := f.dial(nil), f.dial(nil)
+			p.send("0/x,")
+			receive(t, entered)
+			other.send("0/x,")
+			f.used("/x", 2)
+			// end ends the CONNECT of a client. Its task goes on behind goOn.
+			end := func(p *peer) (goOn func()) {
+				ses := f.session(p.conn.ID())
+				goOn = f.lock(&ses.mu)
+				ses.endSearch(ses.searches["/x"], reasonClientDisconnect, nil)
+				return goOn
+			}
+			last := end(other)
+			if refused {
+				fail()
+				require.Equal(t, "4/x,"+internalError, p.next())
+				f.settled(f.session(p.conn.ID()))
+			} else {
+				first := end(p)
+				fail()
+				first()
+				f.settled(f.session(p.conn.ID()))
+			}
+			last()
+			f.idle()
+			require.Equal(t, record, f.log.all())
+		})
+	}
+
+	// The name in an error is that of the records: cut while the namespace does not exist, and whole when a
+	// rule has created it.
+	t.Run("name in the error", func(t *testing.T) {
+		o := &observer{}
+		opts := Options{}
+		o.watch(&opts)
+		f := start(t, opts)
+		f.rule(DynamicNamespace{Pattern: "p", Match: under("/"), Setup: func(context.Context, *Namespace) error { return errors.New("down") }})
+		p := f.dial(nil)
+		long := "/" + strings.Repeat("a", 2*loggedName)
+		p.send("0" + long + ",")
+		require.Equal(t, "4"+long+","+internalError, p.next())
+		f.idle()
+		failure := `socketio: namespace "` + long[:loggedName] + `": down`
+		require.EqualError(t, of[error](o.wait(t, "ConnectEnd", 1)[0]), failure)
+		require.Equal(t, []string{"WARN socketio: unhandled error nsp=" + long[:loggedName] + " err=" + failure}, f.log.all())
+
+		c := newCloses()
+		c.close = func(string) error { return errors.New("down") }
+		f = start(t, Options{Adapter: c.factory})
+		f.rule(DynamicNamespace{Pattern: "p", Match: under("/x"), Idle: time.Nanosecond})
+		p = f.dial(nil)
+		f.connect(p, "/x{1}")
+		p.send("1/x{1},")
+		f.gone("/x{1}")
+		receive(t, f.srv.logging.returned())
+		failure = `socketio: namespace "/x{1}": close adapter: down`
+		require.Equal(t, []string{"WARN socketio: unhandled error nsp=/x{1} err=" + failure}, f.log.all(), "of a removal")
+		f.connect(p, "/x{1}")
+		require.EqualError(t, f.srv.Shutdown(bg), failure)
+		f.srv.closeErrs = nil // for the cleanup
+	})
+
 	// A client that leaves out the comma has its credentials in the name. Nobody gets them when the
 	// namespace was not created, in the text of the error either, however the name is matched.
 	t.Run("credentials in the name", func(t *testing.T) {

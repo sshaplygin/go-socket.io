@@ -762,4 +762,3 @@ Parts of the protocols and of the Node server 4.8.4 that the v2 module does not 
 | Acknowledgements of a broadcast, `io.timeout(ms).emit(event, callback)` | none; ask each socket with `EmitWithAck` | no stage |
 | Middleware for each event, `socket.use` | none | no stage |
 | The client bundle at `/socket.io/socket.io.js`, `serveClient` | not served | no stage |
-| The Go client for Socket.IO 5 | `HandleClient` returns `ErrNotImplemented` | planned: [ROADMAP.md](ROADMAP.md#23-socketio-v5-and-the-generic-api) |

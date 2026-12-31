@@ -127,7 +127,8 @@ packages for `GOOS=js GOARCH=wasm` and with the `browsertest` tag; those listing
 never add a package to the native test jobs. `contrib_v2` selects the `contrib-v2` job
 (`make -C v2 contrib` on Linux, part of `ci-ok`) on a full run, for every change under
 `v2/contrib/` except Markdown and for a change of the code of a v2 package, against which these modules
-build. The same changes, and those of `v2/_examples/`, set `examples_v2` for the `examples-v2` job
+build. The same changes, those of `v2/_examples/` and a change of the code of a v1 package, which
+`v2/_examples/gradual-migration` requires too, set `examples_v2` for the `examples-v2` job
 (`make -C v2 examples`). `migrate_v2` selects the `migrate-v2` job (part of `ci-ok`: `make -C v2 migrate`
 with the stable Go, and the tests of `v2/cmd/socketio-migrate` with Go 1.22, which skip the build with v2) on a
 full run, for every change under `v2/cmd/socketio-migrate/` except Markdown, for a change of the code
@@ -166,6 +167,7 @@ macOS and Windows for scheduled and manual runs. It also includes race
 tests, Go 1.22, repeated concurrency tests on every event, JSONv2 on stable,
 oldstable and Go 1.25, coverage, examples and Node clients
 1.7.4/2.5.0. Vulnerability checks use the newest Go release available to CI.
+Every job that uses Node takes the major version `NODE_VERSION` of `ci.yaml`.
 `.github/sync-manifest` is the complete list of files deliberately shared across
 modules; other implementations evolve independently.
 

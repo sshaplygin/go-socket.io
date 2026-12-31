@@ -21,6 +21,9 @@ on:
 # required checks always report.
 # Stress runs for selected v1 packages on all events. ci-ok aggregates every job,
 # accepting intentional skips but rejecting failures and cancellations.
+env:
+  NODE_VERSION: '26' # of every job that uses Node
+
 jobs:
   changes:
     name: Changed packages
@@ -140,7 +143,7 @@ jobs:
       - uses: actions/setup-node@v7
         if: env.RUN == 'true'
         with:
-          node-version: 'lts/*'
+          node-version: ${{ env.NODE_VERSION }}
       - name: Install the pinned reference client and server in separate prefixes
         if: env.RUN == 'true'
         env:
@@ -525,7 +528,7 @@ jobs:
           cache-dependency-path: v2/go.sum
       - uses: actions/setup-node@v7
         with:
-          node-version: 'lts/*'
+          node-version: ${{ env.NODE_VERSION }}
       - name: Install the pinned dependencies
         run: make conformance-deps
       - name: Run the suites and the cases
@@ -633,7 +636,7 @@ jobs:
             v2/_examples/*/go.sum
       - uses: actions/setup-node@v7
         with:
-          node-version: 'lts/*'
+          node-version: ${{ env.NODE_VERSION }}
       - name: Install the pinned clients
         run: make examples-deps
       - name: Install golangci-lint
@@ -754,7 +757,7 @@ jobs:
             v2/contrib/admin/go.sum
       - uses: actions/setup-node@v7
         with:
-          node-version: 'lts/*'
+          node-version: ${{ env.NODE_VERSION }}
       # As in test-v1-browser.
       - name: Allow the Chrome sandbox
         run: sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0

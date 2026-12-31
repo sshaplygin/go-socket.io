@@ -305,7 +305,7 @@ func BenchmarkIdleSocket(b *testing.B) {
 // connection and the joins are not measured.
 func BenchmarkSocketEnd(b *testing.B) {
 	const batch = 1000 // bounds the memory of the benchmark
-	for _, rooms := range []int{0, 8} {
+	for _, rooms := range []int{0, 10, 100} {
 		b.Run(fmt.Sprintf("rooms=%d", rooms), func(b *testing.B) {
 			srv, n := quietServer(b, Options{})
 			require.NoError(b, n.OnDisconnect(func(context.Context, *Socket, string) {}))

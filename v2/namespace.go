@@ -287,7 +287,8 @@ func (n *Namespace) OnRaw(h RawHandler) error {
 }
 
 // BroadcastResult reports what a broadcast achieved: LocalRecipients counts
-// successful local enqueues after room union, deduplication and exclusions, and
+// successful local enqueues after room union, deduplication and exclusions, without the
+// recipients for which a volatile message was dropped, and
 // Published records that the broker accepted the publication. Neither implies
 // remote delivery or a client acknowledgement.
 type BroadcastResult struct {
@@ -302,7 +303,8 @@ type BroadcastOperator struct {
 	nsp    *Namespace
 	rooms  []Room
 	except []Room
-	local  bool
+
+	local, volatile bool
 }
 
 // To selects the sockets in any of rooms, or every socket of the namespace when there is none.
@@ -323,6 +325,15 @@ func (b BroadcastOperator) Except(rooms ...Room) BroadcastOperator {
 // Local restricts the broadcast to this server; a local broadcast never publishes.
 func (b BroadcastOperator) Local() BroadcastOperator {
 	b.local = true
+	return b
+}
+
+// Volatile makes the broadcast volatile, for each recipient on its own: one whose client connection
+// is not ready for the message does not get it, as Socket.Volatile describes, and the others do.
+// BroadcastResult.LocalRecipients does not count it, and it is no error. An adapter of another module
+// that does not know BroadcastFlags.Volatile delivers the message as any other.
+func (b BroadcastOperator) Volatile() BroadcastOperator {
+	b.volatile = true
 	return b
 }
 
@@ -347,7 +358,7 @@ func (n *Namespace) Hooks() *Hooks {
 // for adapters in other modules. It is never nil for a namespace that Server.Namespace
 // creates, from the call of the adapter factory on, and nil for a nil or zero Namespace.
 // It reaches the sockets that every middleware has accepted and that have not ended. The value
-// also implements LocalCommander.
+// also implements LocalCommander and VolatileDeliverer.
 func (n *Namespace) LocalSockets() LocalSockets {
 	if n == nil {
 		return nil

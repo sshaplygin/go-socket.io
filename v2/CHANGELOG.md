@@ -10,6 +10,15 @@ are recorded in Git commits and PRs; see the [contribution policy](../CONTRIBUTI
 
 ### Added
 
+- Volatile messages (roadmap 2.3F, F2). `Socket.Volatile` and `BroadcastOperator.Volatile` send a
+  message only to a client whose connection has nothing queued or being written, and drop it otherwise,
+  for each recipient on its own. A client that reads slowly thus gets the messages that it has time
+  for, and no volatile message closes its session with `write buffer full`. A drop is no error, except
+  for `EmitWithAck` and `RequestAck`, which return `ErrVolatileDropped` at once.
+  `BroadcastResult.LocalRecipients`, the hook `MessageQueued` and an observer count only what was queued.
+  An adapter gets the new field `BroadcastFlags.Volatile` and delivers with
+  `VolatileDeliverer.DeliverVolatile` of `Namespace.LocalSockets`; one that does not know the field
+  delivers to all.
 - `Socket.LastRooms` (roadmap 2.3F, F1): the rooms that a socket was in when it ended, for
   `Namespace.OnDisconnect` to tell their members who left, as the `disconnecting` event of v1 and Node
   does. The result is empty for a socket that had left every room, and `Namespace.To` without rooms

@@ -20,8 +20,9 @@ errors of the application (2.3S, stage S2: `Namespace.OnError`, `AckError`, `Con
 `Socket.Close` and `Server.Count`), the commands of the Admin UI (5L-B, stage B2:
 `Namespace.Commands`, `BroadcastOperator.SendPacket` and `Socket.Flush`), the factory of the
 in-memory adapter (5L-B, stage B3: `MemoryAdapter`), the observation of the server (5L-B,
-stage B1: `Server.Observe`, `Server.Snapshot`, `Server.Namespaces` and `Socket.Snapshot`) and the
-rooms of an ended socket (2.3F, stage F1: `Socket.LastRooms`).
+stage B1: `Server.Observe`, `Server.Snapshot`, `Server.Namespaces` and `Socket.Snapshot`), the
+rooms of an ended socket (2.3F, stage F1: `Socket.LastRooms`) and volatile messages (2.3F, stage
+F2: `Socket.Volatile` and `BroadcastOperator.Volatile`).
 Behaviour is specified in
 [ROADMAP.md](ROADMAP.md) (sections 2.0 to 2.4) and, once it exists, in the godoc of each
 declaration. This file lists signatures and does not restate behaviour. A signature
@@ -108,9 +109,10 @@ from the declaration, and `make graph` checks the package graph.
 | `namespace.go` | `Middleware` | `func(ctx, *Socket, json.RawMessage) error` |
 | `namespace.go` | `Auth` | `Auth[T any](func(ctx, *Socket, T) error) Middleware`; nil for a nil function |
 | `namespace.go` | `BroadcastResult` | `{LocalRecipients int; Published bool}` |
-| `namespace.go` | `BroadcastOperator` | immutable selection; `Except(...Room) BroadcastOperator`, `Local() BroadcastOperator` |
+| `namespace.go` | `BroadcastOperator` | immutable selection; `Except(...Room) BroadcastOperator`, `Local() BroadcastOperator`, `Volatile() BroadcastOperator` |
 | `namespace.go` | `BroadcastOperator.Except` | `(BroadcastOperator) Except(...Room) BroadcastOperator` |
 | `namespace.go` | `BroadcastOperator.Local` | `(BroadcastOperator) Local() BroadcastOperator` |
+| `namespace.go` | `BroadcastOperator.Volatile` | `(BroadcastOperator) Volatile() BroadcastOperator`; sets `BroadcastFlags.Volatile` (2.3F) |
 | `socket.go` | `Socket` | implements `Endpoint` |
 | `socket.go` | `Socket.ID` | `(*Socket) ID() SocketID` |
 | `socket.go` | `Socket.Context` | `(*Socket) Context() context.Context`; the lifecycle context |
@@ -119,6 +121,7 @@ from the declaration, and `make graph` checks the package graph.
 | `socket.go` | `Socket.Close` | `(*Socket) Close() error`; the whole connection, after the queued messages |
 | `socket.go` | `Socket.SendPacket` | `(*Socket) SendPacket(ctx, parser.Packet) error` |
 | `socket.go` | `Socket.RequestAck` | `(*Socket) RequestAck(ctx, parser.Packet) (parser.Arguments, error)` |
+| `socket.go` | `Socket.Volatile` | `(*Socket) Volatile() Endpoint`; drops a message for which the connection is not ready (2.3F) |
 | `socket.go` | `Socket.Join` | `(*Socket) Join(...Room) error` |
 | `socket.go` | `Socket.Leave` | `(*Socket) Leave(...Room) error` |
 | `rooms.go` | `Socket.Rooms` | `(*Socket) Rooms() []Room` |
@@ -136,11 +139,12 @@ from the declaration, and `make graph` checks the package graph.
 | `socket.go` | `SocketID` | `type SocketID = Room`, so `nsp.To("room").Except(s.ID())` compiles |
 | `adapter.go` | `Adapter` | `AddAll(SocketID, []Room)`; `Del(SocketID, Room)`; `DelAll(SocketID)`; `Broadcast(ctx, parser.Packet, BroadcastOptions) (BroadcastResult, error)`; `Sockets(ctx, []Room) ([]SocketID, error)`; `SocketRooms(SocketID) []Room`; `FetchSockets(ctx, BroadcastOptions) ([]RemoteSocket, error)`; `ServerSideEmit(ctx, string, ...any) error`; `Close() error` |
 | `adapter.go` | `LocalSockets` | `Deliver(ctx, SocketID, parser.Packet) error`; `Snapshot(SocketID) (RemoteSocket, bool)` |
+| `adapter.go` | `VolatileDeliverer` | implemented by the value of `Namespace.LocalSockets`: `DeliverVolatile(ctx, SocketID, parser.Packet) (bool, error)`; false without an error for a dropped message (2.3F) |
 | `adapter.go` | `AdapterFactory` | `func(ctx, nsp *Namespace) (Adapter, error)` |
 | `adapter.go` | `BroadcastOptions` | `{Rooms, Except []Room; Flags BroadcastFlags}` |
 | `memory.go` | `MemoryAdapter` | `MemoryAdapter(ctx, *Namespace) (Adapter, error)`; the `AdapterFactory` of a nil `Options.Adapter` (added by 5L-B, stage B3) |
 | `adapter.go` | `RedactHandshake` | `RedactHandshake(json.RawMessage) (json.RawMessage, error)`; drops `auth` and the three headers (names compared without case), keeps every other member byte for byte; nil yields nil, a value that is not an object an error |
-| `adapter.go` | `BroadcastFlags` | `{Local bool}`; other flags are later additive fields, so literals use field names |
+| `adapter.go` | `BroadcastFlags` | `{Local, Volatile bool}` (`Volatile` added by 2.3F); other flags are later additive fields, so literals use field names |
 | `adapter.go` | `RemoteSocket` | `{ID SocketID; Rooms []Room; Handshake, Data json.RawMessage}`; `Handshake` omits `auth` and three headers only (see *Frozen at G2*), `Data` is nil or valid JSON |
 | `options.go` | `Options` | `{Logger *slog.Logger; Engine engineio.Options; Hooks *Hooks; Adapter AdapterFactory; AckTimeout time.Duration; OutboundQueueGroups, OutboundQueueBytes, HandlerQueueEvents, HandlerQueueBytes, MaxPendingAcks, MaxAttachments, MaxEventBytes, MaxConcurrentConnects int; AttachmentTimeout, ConnectTimeout time.Duration; PreviewExclude []string}`; defaults and units in the godoc; `PreviewExclude` in [OBSERVABILITY.md](OBSERVABILITY.md#previews-of-a-socketio-server) (2.4S) |
 | `options.go` | `Options.Normalize` | `(Options) Normalize() (Options, error)` |
@@ -156,7 +160,7 @@ from the declaration, and `make graph` checks the package graph.
 | `options.go` | result values | `EventResultOK`, `EventResultError`, `EventResultNoHandler`, `EventResultDecodeError`, `EventResultClosed`; `ConnectResultOK`, `ConnectResultError`, `ConnectResultUnknownNamespace`; `AckResultOK`, `AckResultTimeout`, `AckResultClosed`, `AckResultCanceled`, `AckResultError`; `AdapterMessageBroadcast`, `AdapterMessageRequest`, `AdapterMessageResponse`; `AdapterResultOK`, `AdapterResultError` (2.4S) |
 | `options.go` | disconnect reasons | `DisconnectReasonTransportClose`, `DisconnectReasonTransportError`, `DisconnectReasonPingTimeout`, `DisconnectReasonParseError`, `DisconnectReasonShutdown`, `DisconnectReasonClientDisconnect`, `DisconnectReasonServerDisconnect`, `DisconnectReasonConnectTimeout`, `DisconnectReasonWriteBufferFull`, `DisconnectReasonHandlerQueueFull` (2.4S) |
 | `errors.go` | `ErrNotImplemented` | returned by every skeleton operation that needs the runtime |
-| `errors.go` | runtime errors | `ErrNamespaceClosed`, `ErrAckTimeout`, `ErrWriteBufferFull`, `ErrSocketClosed`, `ErrTooManyPendingAcks`, `ErrMessageTooLarge`, `ErrTooManyAttachments`, `ErrAckIDExhausted`, `ErrUnknownNamespace` (2.4S; for `Hooks.ConnectEnd` only); match with `errors.Is` |
+| `errors.go` | runtime errors | `ErrNamespaceClosed`, `ErrAckTimeout`, `ErrWriteBufferFull`, `ErrSocketClosed`, `ErrTooManyPendingAcks`, `ErrMessageTooLarge`, `ErrTooManyAttachments`, `ErrAckIDExhausted`, `ErrUnknownNamespace` (2.4S; for `Hooks.ConnectEnd` only), `ErrVolatileDropped` (2.3F); match with `errors.Is` |
 | `errors.go` | `AckError` | `{Code, Message string}`; the pointer is an error, match with `errors.As` |
 | `errors.go` | `AckError.Error` | `(*AckError) Error() string` |
 | `errors.go` | `ConnectError` | `{Message string; Data json.RawMessage}`; the pointer is an error, match with `errors.As` |
@@ -312,7 +316,7 @@ Every declaration in the inventory above is frozen as written, with these points
   helper is `RedactHandshake` in the root package (skeleton declared, body in 2.2): the
   root calls it for local snapshots and each adapter package for snapshots decoded from a
   peer; `adapter/codec` does not call it. `Data` is nil or valid JSON, with no binary values.
-- `BroadcastFlags`: `Local` only.
+- `BroadcastFlags`: `Local` only. 2.3F has added `Volatile`.
 - `Options` and its budget fields: the names and `Normalize`; zero selects the bounded
   default and a negative value is rejected.
 - `SocketID = Room`, an alias, so `nsp.To("room").Except(s.ID())` compiles.
@@ -337,7 +341,7 @@ defined by the stage named; all are additions to the frozen declarations.
 | --- | --- |
 | Delivery of a received `ServerSideEmit` to application handlers, and acknowledgements of server-side emits | 4b, additively |
 | Further broadcast flags: compress, timeout | a later stage, additive |
-| The v1 features required by M3 ([ROADMAP 2.3F](ROADMAP.md#23f-v1-features-required-by-m3)) that have no declaration yet: `Socket.Volatile`, `BroadcastOperator.Volatile`, `BroadcastFlags.Volatile`, `VolatileDeliverer`, `ErrVolatileDropped`; `DynamicNamespace`, `Server.NamespaceFunc`, `Server.DynamicNamespaces`, `Namespace.Pattern`, `ObserveNamespaceRemoved`, the `Pattern` field of `SocketInfo`, `BroadcastInfo` and `AdapterMessage`; in `client/`, `Client.Socket`, `Client.Volatile` and `Socket` | 2.3F |
+| The v1 features required by M3 ([ROADMAP 2.3F](ROADMAP.md#23f-v1-features-required-by-m3)) that have no declaration yet: `DynamicNamespace`, `Server.NamespaceFunc`, `Server.DynamicNamespaces`, `Namespace.Pattern`, `ObserveNamespaceRemoved`, the `Pattern` field of `SocketInfo`, `BroadcastInfo` and `AdapterMessage`; in `client/`, `Client.Socket`, `Client.Volatile` and `Socket` | 2.3F |
 | The runtime of `Event.HandleClient` and `AckEvent.HandleClient` | 2.3C |
 | `client/`, with the v1 names of ROADMAP 2.3 *v1 continuity*: `New`, the v1 `With*` options except `WithPerMessageDeflate`, with `WithAuth` and the reconnection options, `Client.Connect`, `Client.Close`, `Client.OnConnect`, `Client.OnDisconnect`, `Client.OnError` and the reconnect callbacks; `*Client` implements `ClientRegistration` | 2.3C |
 | The root additions of the Admin UI, all declared: the declarations of `observer.go`, `commands.go` and `MemoryAdapter`, and `Socket.Snapshot`; `docs/ADMIN_UI.md`, written by 5L-A, owns their contract | 5L-B (B1 to B3) |

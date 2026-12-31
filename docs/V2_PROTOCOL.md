@@ -522,6 +522,21 @@ Differences from the Node server:
   `OutboundQueueBytes` (8 MiB, attachments included), counted until a message is written. A
   message over a limit closes the session, whose client sees `transport close`, or
   `transport error` over polling when no poll was waiting, and reconnects. Node has no limit.
+- A volatile message, `socket.volatile`, `io.volatile` and `io.to(room).volatile` in Node, is dropped
+  for a client whose connection is not ready for it, on both servers. They differ in these points:
+  - Here the connection is ready when no message of it is queued or being written, those of its
+    other namespaces included. Node asks whether the transport can write at that moment. Over
+    polling it drops the message when no poll waits; here one message waits for the next poll, and
+    those after it are dropped until it is written. A `PING` or `NOOP` that is being written makes
+    Node drop a message, and this server not. On both, a volatile message right behind another one is
+    dropped as a rule.
+  - Nothing volatile is sent before the CONNECT ack is queued, so what a middleware or `OnConnect`
+    sends is dropped. Node writes what a middleware sends when the transport can write. In the
+    `connection` handler it drops the message too, because it is writing the ack.
+  - `EmitWithAck` of a dropped message returns `ErrVolatileDropped` at once. In Node the callback is
+    kept and never called, or with `timeout()` it gets the timeout error.
+  - A message that does not fit in the outbound queue beside the reservations of the CONNECTs that
+    run is dropped. Node has no such limit.
 - A client over polling that has sent a CONNECT and has not read its answer when the server
   closes the session, and has no poll waiting, gets `connect_error` `xhr poll error` before
   `disconnect`: its next poll fails, and its socket is not connected yet. A poll that waits

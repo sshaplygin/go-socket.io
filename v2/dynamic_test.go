@@ -173,7 +173,7 @@ func TestDynamicNamespaces(t *testing.T) {
 		asks := func(rule, prefix string) func(context.Context, string, Handshake) bool {
 			return func(ctx context.Context, name string, h Handshake) bool {
 				_, deadline := ctx.Deadline()
-				asked = append(asked, fmt.Sprintf("%s %s %s %s %t %v", rule, name, h.Auth, h.Headers.Get("X-Test"),
+				asked = append(asked, fmt.Sprintf("%s %s %s %s %t %v", rule, name, string(h.Auth), h.Headers.Get("X-Test"),
 					deadline, ctx.Value(startKey("ConnectStart")) != nil))
 				return strings.HasPrefix(name, prefix)
 			}

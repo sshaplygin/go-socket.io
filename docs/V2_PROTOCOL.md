@@ -73,7 +73,12 @@ described in [PROTOCOL.md](PROTOCOL.md#engineio-protocol-v3).
   `pingInterval + pingTimeout` from then, so it expires no earlier than `pingInterval` after
   the ping timeout of the outstanding `PING`, however late that `PING` was sent. A read that
   fails after it closes the session with reason `ping timeout`; writes are bounded by the
-  write timeout below. A `PONG` counts only as the answer to a `PING` that has been written, and
+  write timeout below. During the read of a POST body this deadline replaces that of
+  `http.Server.ReadTimeout`. A slow upload over polling has no limit of its own but its size,
+  `maxPayload`: the client cannot send its `PONG` beside it, because a second POST ends the session, so
+  the body must be complete before the ping timeout, however steadily it arrives. The Node server also
+  ends a POST that is not complete within `httpRequestBodyTimeout` (default 30 s), with HTTP 408 and
+  reason `transport error`. A `PONG` counts only as the answer to a `PING` that has been written, and
   once; any other one is ignored. A polling client that sends `PONG`s and never polls gets no
   `PING`, so its session ends with `ping timeout`, where the Node server lets each `PONG`
   extend it: there a `PONG` ends the wait also for a `PING` that the client has not got, and one that

@@ -305,9 +305,12 @@ func (s *Server) writeError(w http.ResponseWriter, r *http.Request, status, code
 	internal.WriteError(w, status, code)
 }
 
-// boundBody bounds what net/http reads of the body of a request that no session gets, as a
-// session that opens now would.
+// boundBody bounds what net/http reads of the body of a request that no session gets: as a session
+// that opens now would, unless http.Server.ReadTimeout does it.
 func (s *Server) boundBody(w http.ResponseWriter, r *http.Request) {
+	if internal.ReadTimeout(r) > 0 {
+		return
+	}
 	// It fails only on a connection that has ended.
 	_ = internal.BoundBody(w, r, time.Time{}, time.Now().Add(s.pingInterval+s.pingTimeout))
 }

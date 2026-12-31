@@ -29,8 +29,9 @@ type finConn struct{ net.Conn }
 func (c finConn) CloseWrite() error { return c.Close() }
 
 // TestUnfinishedPostEnds: a client sends a part of the body of a POST that the server refuses, and no
-// more. The connection ends at the read deadline of the session, or, for a request that no session
-// gets, PingInterval + PingTimeout after it, or earlier at that of http.Server.ReadTimeout. After that
+// more. The connection ends at the read deadline of the session or earlier at that of
+// http.Server.ReadTimeout; for a request that no session gets at that of ReadTimeout, or without one
+// PingInterval + PingTimeout after the request. After that
 // http.Server.Shutdown has nothing to wait for. The test watches the connection, because net/http reads
 // the rest of the body after the handler has returned.
 func TestUnfinishedPostEnds(t *testing.T) {
@@ -42,7 +43,7 @@ func TestUnfinishedPostEnds(t *testing.T) {
 		post   string // the rest of the head, and the body; body when empty
 		before func(*engineio.Server, engineio.Conn, *pipePeer)
 		status int
-		ends   time.Duration // after OPEN
+		ends   time.Duration // after OPEN; without ReadTimeout PingInterval + PingTimeout after the POST when zero
 	}{
 		{name: "overlap", status: http.StatusBadRequest, ends: 700 * ms,
 			before: func(_ *engineio.Server, _ engineio.Conn, p *pipePeer) {
@@ -56,16 +57,16 @@ func TestUnfinishedPostEnds(t *testing.T) {
 		{name: "content type", post: "Content-Type: application/octet-stream\r\n" + body, status: http.StatusBadRequest, ends: 700 * ms},
 		{name: "session closed", status: http.StatusBadRequest, ends: 700 * ms,
 			before: func(_ *engineio.Server, c engineio.Conn, _ *pipePeer) { _ = c.Close() }},
-		{name: "unknown session", query: "EIO=4&transport=polling&sid=none", status: http.StatusBadRequest, ends: 800 * ms},
-		{name: "protocol version", query: "EIO=3&transport=polling&sid=SID", status: http.StatusBadRequest, ends: 800 * ms},
-		{name: "transport", query: "EIO=4&transport=none&sid=SID", status: http.StatusBadRequest, ends: 800 * ms},
-		{name: "checker", query: "EIO=4&transport=polling&sid=SID&refuse=1", status: http.StatusForbidden, ends: 800 * ms},
-		{name: "no session", query: "EIO=4&transport=polling", status: http.StatusBadRequest, ends: 800 * ms},
-		{name: "server closed", query: "EIO=4&transport=polling", status: http.StatusServiceUnavailable, ends: 800 * ms,
+		{name: "unknown session", query: "EIO=4&transport=polling&sid=none", status: http.StatusBadRequest},
+		{name: "protocol version", query: "EIO=3&transport=polling&sid=SID", status: http.StatusBadRequest},
+		{name: "transport", query: "EIO=4&transport=none&sid=SID", status: http.StatusBadRequest},
+		{name: "checker", query: "EIO=4&transport=polling&sid=SID&refuse=1", status: http.StatusForbidden},
+		{name: "no session", query: "EIO=4&transport=polling", status: http.StatusBadRequest},
+		{name: "server closed", query: "EIO=4&transport=polling", status: http.StatusServiceUnavailable,
 			before: func(s *engineio.Server, _ engineio.Conn, _ *pipePeer) { _ = s.Close() }},
 		{name: "upgrade, origin", query: "EIO=4&transport=websocket&sid=SID", post: "Origin: http://other\r\n" + body,
-			status: http.StatusForbidden, ends: 800 * ms},
-		{name: "upgraded", status: http.StatusBadRequest, ends: 800 * ms,
+			status: http.StatusForbidden},
+		{name: "upgraded", status: http.StatusBadRequest,
 			before: func(_ *engineio.Server, c engineio.Conn, p *pipePeer) {
 				p.do(waitStep{text: probe})
 				p.do(waitStep{text: upgrade})
@@ -74,7 +75,12 @@ func TestUnfinishedPostEnds(t *testing.T) {
 	} {
 		for _, readTimeout := range []time.Duration{0, 200 * ms, time.Second} {
 			ends := tc.ends
-			if readTimeout > 0 {
+			switch {
+			case ends == 0 && readTimeout > 0:
+				ends = later + readTimeout
+			case ends == 0:
+				ends = later + 700*ms
+			case readTimeout > 0:
 				ends = min(ends, later+readTimeout)
 			}
 			t.Run(tc.name+", ReadTimeout "+readTimeout.String(), func(t *testing.T) {
@@ -137,4 +143,29 @@ func TestUnfinishedPostEnds(t *testing.T) {
 			})
 		}
 	}
+}
+
+// TestSlowHeadEndsAtReadTimeout: http.Server.ReadTimeout counts from the start of a request, also when its
+// head comes slowly and the server refuses it.
+func TestSlowHeadEndsAtReadTimeout(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		srv := engineio.NewServer(&engineio.Options{PingInterval: 300 * ms, PingTimeout: 400 * ms})
+		ln := make(pipeListener)
+		web := &http.Server{Handler: srv, ReadTimeout: time.Second}
+		go func() { _ = web.Serve(ln) }()
+		c, server := net.Pipe()
+		defer func() { _, _ = srv.Close(), c.Close(); close(ln); _ = web.Close(); time.Sleep(time.Second) }()
+		ln <- finConn{server}
+		start := time.Now()
+		require.NoError(t, c.SetDeadline(start.Add(10*time.Second)))
+		_, err := io.WriteString(c, "POST /?EIO=4&transport=polling&sid=none HTTP/1.1\r\n")
+		require.NoError(t, err)
+		time.Sleep(900 * ms)
+		_, err = io.WriteString(c, "Host: pipe\r\nContent-Length: 50\r\n\r\n4a")
+		require.NoError(t, err)
+		answer, err := io.ReadAll(c)
+		require.NoError(t, err)
+		require.Contains(t, string(answer), "400 Bad Request")
+		require.InDelta(t, 1000, time.Since(start).Milliseconds(), 40)
+	})
 }

@@ -22,6 +22,14 @@ func WriteTimeout(d time.Duration) time.Duration {
 	return max(d, 0)
 }
 
+// ReadTimeout returns the ReadTimeout of the http.Server that serves r; zero means none.
+func ReadTimeout(r *http.Request) time.Duration {
+	if srv, ok := r.Context().Value(http.ServerContextKey).(*http.Server); ok {
+		return max(srv.ReadTimeout, 0)
+	}
+	return 0
+}
+
 // BoundBody sets the read deadline of r, whose handler returns before the end of the body, to d or, when
 // it is earlier, to that of http.Server.ReadTimeout. Over HTTP/1.1 net/http reads up to 256 KiB of the
 // rest after the handler has returned, so without a read deadline a client that stops sending holds
@@ -38,12 +46,12 @@ func BoundBody(w http.ResponseWriter, r *http.Request, replaced, d time.Time) er
 	if r.ContentLength == 0 {
 		return nil
 	}
-	if srv, ok := r.Context().Value(http.ServerContextKey).(*http.Server); ok && srv.ReadTimeout > 0 {
+	if timeout := ReadTimeout(r); timeout > 0 {
 		if replaced.IsZero() {
-			if d.IsZero() || time.Now().Add(srv.ReadTimeout).Before(d) {
+			if d.IsZero() || time.Now().Add(timeout).Before(d) {
 				return nil // in force, and earlier
 			}
-		} else if own := replaced.Add(srv.ReadTimeout); d.IsZero() || own.Before(d) {
+		} else if own := replaced.Add(timeout); d.IsZero() || own.Before(d) {
 			d = own
 		}
 	}

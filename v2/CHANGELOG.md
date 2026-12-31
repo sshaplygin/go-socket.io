@@ -10,6 +10,10 @@ are recorded in Git commits and PRs; see the [contribution policy](../CONTRIBUTI
 
 ### Added
 
+- `Socket.LastRooms` (roadmap 2.3F, F1): the rooms that a socket was in when it ended, for
+  `Namespace.OnDisconnect` to tell their members who left, as the `disconnecting` event of v1 and Node
+  does. The result is empty for a socket that had left every room, and `Namespace.To` without rooms
+  selects the whole namespace, so check its length.
 - `_examples/admin`, the tests of `contrib/admin` with the official Admin UI 0.5.1 in a headless Chrome
   (`make admin-browser`) and `BenchmarkAdmin` (roadmap stage 5, B5). The example has a server, a page with
   rooms and the unchanged UI in Docker Compose.

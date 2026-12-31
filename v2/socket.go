@@ -51,6 +51,7 @@ type Socket struct {
 	acked     bool   // the CONNECT ack was queued
 	ended     bool
 	reason    string  // of the end
+	lastRooms []Room  // at the end, nil for a socket that was not in the adapter (LastRooms)
 	leaving   leaving // written only while the CONNECT is pending (exit)
 	held      []group // sent while the CONNECT is pending, in order
 	kept      int     // groups reserved in the queue of the session: the answer and held

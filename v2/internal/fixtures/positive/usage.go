@@ -165,6 +165,9 @@ func SocketState(ctx context.Context, n *sio.Namespace, s *sio.Socket) error {
 	assertType[Credentials](stored)
 	assertType[bool](ok)
 	assertType[[]sio.Room](s.Rooms())
+	if rooms := s.LastRooms(); len(rooms) > 0 {
+		assertType[sio.BroadcastOperator](n.To(rooms...))
+	}
 	if _, err := MessageEvent.EmitTo(ctx, s.To("room").Except("muted"), Message{}); err != nil {
 		return err
 	}

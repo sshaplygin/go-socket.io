@@ -206,8 +206,8 @@ func (n *Namespace) OnConnect(f func(ctx context.Context, s *Socket) error) erro
 // a middleware or OnConnect returned an error. A client that was rejected at
 // Options.ConnectTimeout gets it when OnConnect returns nil after that. It runs after every
 // other callback and handler of the socket has returned; the events that have not started by
-// then are discarded. The socket has left its rooms, so Socket.Leave does nothing and
-// Socket.Join returns ErrSocketClosed, and its context has ended; ctx has the values of
+// then are discarded. The socket has left its rooms, which Socket.LastRooms returns, so Socket.Leave
+// does nothing and Socket.Join returns ErrSocketClosed, and its context has ended; ctx has the values of
 // Socket.Context and is not cancelled.
 //
 // The reason is one of "transport close", "transport error", "ping timeout", "parse error",

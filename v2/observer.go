@@ -302,19 +302,23 @@ func (s *Socket) appear() {
 	s.changed(Observation{Kind: ObserveSocketConnected, Rooms: rooms})
 }
 
-// withdraw removes s, which has ended and is in the adapter, from the namespace and from its rooms.
-// mu is held.
+// withdraw removes s, which has ended and is in the adapter, from the namespace and from its rooms,
+// which it keeps for LastRooms. mu is held.
 func (s *Socket) withdraw() {
 	c := &s.nsp.srv.changes
 	c.boundary.RLock()
 	defer c.boundary.RUnlock()
-	var rooms []Room
-	if s.acked && c.observed() {
-		rooms = s.nsp.adapter.SocketRooms(s.id)
+	s.lastRooms = s.nsp.adapter.SocketRooms(s.id)
+	if s.lastRooms == nil {
+		s.lastRooms = []Room{} // in none, not without an answer
 	}
 	s.nsp.adapter.DelAll(s.id)
 	s.nsp.leave(s)
 	if s.acked {
+		var rooms []Room
+		if c.observed() {
+			rooms = slices.Clone(s.lastRooms) // an observer owns them
+		}
 		s.changed(Observation{Kind: ObserveSocketDisconnected, Rooms: rooms, Reason: s.reason})
 	}
 }

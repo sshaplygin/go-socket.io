@@ -25,6 +25,11 @@ type source struct {
 	removed  []span
 	claimed  map[*ast.Ident]bool
 	named    []name                  // introduced by the tool
+	uses     []namespaceUse          // of the rules ahead of rewriteNamespaces
+	handlers map[ast.Node]*handler   // the function literals that the application registers
+	calls    []*registration         // of callbacks and event handlers that the tool rewrites
+	retyped  map[types.Object]string // the types that parameters get
+	adapters []*adapter
 	fields   map[types.Object]string // the declarations of the struct fields of v1
 	indexed  map[*types.Package]bool // whose fields are in fields
 	err      error
@@ -42,10 +47,11 @@ type file struct {
 type need struct{ name, path string }
 
 func newSource(pass *analysis.Pass) *source {
-	s := &source{pass: pass, parents: map[ast.Node]ast.Node{}, claimed: map[*ast.Ident]bool{}, fields: map[types.Object]string{}, indexed: map[*types.Package]bool{}}
+	s := &source{pass: pass, parents: map[ast.Node]ast.Node{}, claimed: map[*ast.Ident]bool{}, fields: map[types.Object]string{}, indexed: map[*types.Package]bool{},
+		handlers: map[ast.Node]*handler{}, retyped: map[types.Object]string{}}
 	for _, syntax := range pass.Files {
 		f := &file{syntax: syntax, token: pass.Fset.File(syntax.FileStart)}
-		if !s.uses(syntax) {
+		if !s.usesV1(syntax) {
 			continue
 		}
 		s.files = append(s.files, f)
@@ -66,9 +72,9 @@ func newSource(pass *analysis.Pass) *source {
 	return s
 }
 
-// uses reports whether the file imports a v1 package or the archived upstream, or uses a
+// usesV1 reports whether the file imports a v1 package or the archived upstream, or uses a
 // declaration of v1.
-func (s *source) uses(syntax *ast.File) bool {
+func (s *source) usesV1(syntax *ast.File) bool {
 	for _, spec := range syntax.Imports {
 		if _, ok := v1Package(importPath(spec)); ok || isUpstream(importPath(spec)) {
 			return true

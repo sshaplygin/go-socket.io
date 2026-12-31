@@ -74,29 +74,8 @@ func (s *source) literal(e ast.Expr) (*ast.CompositeLit, bool) {
 		if !ok {
 			return nil, false
 		}
-		var value ast.Expr
-		assigned := 0
-		s.each(func(n ast.Node) {
-			switch n := n.(type) {
-			case *ast.AssignStmt:
-				for i, lhs := range n.Lhs {
-					if id, ok := lhs.(*ast.Ident); ok && (s.pass.TypesInfo.Defs[id] == v || s.pass.TypesInfo.Uses[id] == v) {
-						assigned++
-						if len(n.Lhs) == len(n.Rhs) {
-							value = n.Rhs[i]
-						}
-					}
-				}
-			case *ast.ValueSpec:
-				for i, id := range n.Names {
-					if s.pass.TypesInfo.Defs[id] == v && i < len(n.Values) && len(n.Values) == len(n.Names) {
-						assigned++
-						value = n.Values[i]
-					}
-				}
-			}
-		})
-		if assigned != 1 || value == nil {
+		value := s.onlyValue(v)
+		if value == nil {
 			return nil, false
 		}
 		if id, ok := ast.Unparen(value).(*ast.Ident); ok && s.pass.TypesInfo.Uses[id] == v {
@@ -105,4 +84,34 @@ func (s *source) literal(e ast.Expr) (*ast.CompositeLit, bool) {
 		return s.literal(value)
 	}
 	return nil, false
+}
+
+// onlyValue returns the only expression that the files assign to a variable, or nil.
+func (s *source) onlyValue(v *types.Var) ast.Expr {
+	var value ast.Expr
+	assigned := 0
+	s.each(func(n ast.Node) {
+		switch n := n.(type) {
+		case *ast.AssignStmt:
+			for i, lhs := range n.Lhs {
+				if id, ok := lhs.(*ast.Ident); ok && (s.pass.TypesInfo.Defs[id] == v || s.pass.TypesInfo.Uses[id] == v) {
+					assigned++
+					if len(n.Lhs) == len(n.Rhs) {
+						value = n.Rhs[i]
+					}
+				}
+			}
+		case *ast.ValueSpec:
+			for i, id := range n.Names {
+				if s.pass.TypesInfo.Defs[id] == v && i < len(n.Values) && len(n.Values) == len(n.Names) {
+					assigned++
+					value = n.Values[i]
+				}
+			}
+		}
+	})
+	if assigned != 1 {
+		return nil
+	}
+	return value
 }

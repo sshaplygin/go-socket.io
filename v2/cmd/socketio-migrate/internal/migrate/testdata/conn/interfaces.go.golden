@@ -25,12 +25,28 @@ func generic[T socketio.Conn](T) {} // want `C, .*#conn`
 func constrained[T wire](T) {}
 
 func convert(s *socketio.Socket, e extended) wire { // want `A, .*#conn`
-	useWire(s)        // want `does not implement wire: write an adapter .C, .*#conn`
-	list := []wire{s} // want `does not implement wire: .*C, `
-	list[0] = s       // want `does not implement wire: .*C, `
-	use(mock{s})      // want `which mock cannot stand for .C, .*#conn`
-	constrained(s)    // want `does not satisfy wire .C, .*#conn`
-	e.Join(e.Name())  // want `does not rewrite socketio.Conn.Join of an interface .C, .*#mapping`
+	useWire(socketioMigrateWireAdapter{socket: s, namespace: TODO_socketio_migrate_namespace})        // want `does not implement wire: the adapter socketioMigrateWireAdapter does. .* .B, .*#adapter`
+	list := []wire{socketioMigrateWireAdapter{socket: s, namespace: TODO_socketio_migrate_namespace}} // want `Write the namespace of the socket .B, `
+	list[0] = socketioMigrateWireAdapter{socket: s, namespace: TODO_socketio_migrate_namespace}       // want `Write the namespace of the socket .B, `
+	use(mock{s})                                                                                      // want `which mock cannot stand for .C, .*#conn`
+	constrained(s)                                                                                    // want `does not satisfy wire .C, .*#conn`
+	e.Join(e.Name())                                                                                  // want `does not rewrite socketio.Conn.Join of an interface .C, .*#mapping`
 	use(nil)
-	return s // want `does not implement wire: .*C, `
+	return socketioMigrateWireAdapter{socket: s, namespace: TODO_socketio_migrate_namespace} // want `Write the namespace of the socket .B, `
+}
+
+// socketioMigrateWireAdapter has the methods of wire on a *socketio.Socket.
+type socketioMigrateWireAdapter struct {
+	socket    *socketio.Socket
+	namespace *socketio.Namespace
+}
+
+func (a socketioMigrateWireAdapter) ID() string {
+	return string(a.socket.ID())
+}
+
+func (a socketioMigrateWireAdapter) Join(rooms ...string) {
+	for _, room := range rooms {
+		_ = a.socket.Join(socketio.Room(room))
+	}
 }

@@ -121,26 +121,7 @@ func compare(t *testing.T, dir, suffix string) {
 // name TODO_socketio_migrate_, the want comment of a category C diagnostic, or the comment
 // "follows" on a later use of a value that stays unconverted in such a line.
 func TestGoldenBuildsWithV2(t *testing.T) {
-	directive := goVersion(t, filepath.Join(repository, "v2", "go.mod"))
-	if out := command(t, ".", 0, "go", "env", "GOVERSION"); olderThan(strings.TrimSpace(out), directive) {
-		// CI runs the test with a newer Go too, and fails there when it is skipped.
-		if os.Getenv("SOCKETIO_MIGRATE_REQUIRE_BUILD") != "" {
-			t.Fatalf("%s is older than the Go %s of the v2 module", strings.TrimSpace(out), directive)
-		}
-		t.Skipf("the v2 module needs Go %s", directive)
-	}
-	dir := t.TempDir()
-	writeModule(t, dir, filepath.Join(repository, "v2"), v2Module)
-	for _, name := range subjects(t) {
-		data, err := os.ReadFile(filepath.Join("testdata", name+".golden"))
-		if errors.Is(err, fs.ErrNotExist) {
-			data, err = os.ReadFile(filepath.Join("testdata", name))
-		}
-		if err != nil {
-			t.Fatal(err)
-		}
-		write(t, filepath.Join(dir, name), data)
-	}
+	dir := v2Project(t)
 	loaded, err := packages.Load(&packages.Config{Dir: dir, Tests: true, Env: append(os.Environ(), "GOWORK=off", "GOFLAGS=-mod=readonly"),
 		Mode: packages.LoadAllSyntax}, "./...")
 	if err != nil {
@@ -213,10 +194,7 @@ func position(t *testing.T, dir, file string, line int) string {
 
 // TestDeclarations compares the tables of declarations.go with the two modules of the checkout.
 func TestDeclarations(t *testing.T) {
-	directive := goVersion(t, filepath.Join(repository, "v2", "go.mod"))
-	if out := command(t, ".", 0, "go", "env", "GOVERSION"); olderThan(strings.TrimSpace(out), directive) {
-		t.Skipf("the v2 module needs Go %s", directive)
-	}
+	requireV2(t)
 	old, listed := declarationsOf(t, repository, v1Module)
 	current, _ := declarationsOf(t, filepath.Join(repository, "v2"), v2Module)
 	for rel := range v1Packages {
@@ -377,6 +355,40 @@ func v1Project(t *testing.T) string {
 	return dir
 }
 
+// v2Project returns a module with the rewritten subjects that uses the v2 module of the checkout.
+func v2Project(t *testing.T) string {
+	t.Helper()
+	requireV2(t)
+	dir := t.TempDir()
+	writeModule(t, dir, filepath.Join(repository, "v2"), v2Module)
+	for _, name := range subjects(t) {
+		data, err := os.ReadFile(filepath.Join("testdata", name+".golden"))
+		if errors.Is(err, fs.ErrNotExist) {
+			data, err = os.ReadFile(filepath.Join("testdata", name))
+		}
+		if err != nil {
+			t.Fatal(err)
+		}
+		write(t, filepath.Join(dir, name), data)
+	}
+	return dir
+}
+
+// requireV2 skips a test whose go command is older than the v2 module. CI runs the tests with a
+// newer Go too and fails there when one is skipped.
+func requireV2(t *testing.T) {
+	t.Helper()
+	directive := goVersion(t, filepath.Join(repository, "v2", "go.mod"))
+	version := strings.TrimSpace(command(t, ".", 0, "go", "env", "GOVERSION"))
+	if !olderThan(version, directive) {
+		return
+	}
+	if os.Getenv("SOCKETIO_MIGRATE_REQUIRE_BUILD") != "" {
+		t.Fatalf("%s is older than the Go %s of the v2 module", version, directive)
+	}
+	t.Skipf("the v2 module needs Go %s", directive)
+}
+
 // writeModule writes a go.mod with the requirements of a module of the checkout and the module
 // itself, so that an update of these has no second place.
 func writeModule(t *testing.T, dir, checkout, module string) {
@@ -426,7 +438,10 @@ func subjects(t *testing.T) []string {
 // writeGolden runs the planner on the subjects and writes the golden files.
 func writeGolden(t *testing.T, dir string) {
 	t.Helper()
-	for _, r := range analysistest.Run(quiet{}, dir, suite(), "./...") {
+	for _, r := range analysistest.Run(quiet{t}, dir, suite(), "./...") {
+		if r.Err != nil {
+			t.Fatal(r.Err)
+		}
 		s := newSource(r.Pass)
 		if err := s.read(); err != nil {
 			t.Fatal(err)
@@ -471,9 +486,13 @@ func must(s string, err error) string {
 }
 
 // quiet drops the reports about the want comments while the golden files are written.
-type quiet struct{}
+type quiet struct{ *testing.T }
 
-func (quiet) Errorf(string, ...any) {}
+func (q quiet) Errorf(format string, args ...any) {
+	if text := fmt.Sprintf(format, args...); strings.HasPrefix(text, "error analyzing") {
+		q.Log(text)
+	}
+}
 
 func write(t *testing.T, name string, data []byte) {
 	t.Helper()

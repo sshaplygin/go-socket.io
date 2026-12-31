@@ -1,0 +1,32 @@
+package adapter
+
+import (
+	"context"
+	"testing"
+
+	socketio "github.com/sshaplygin/go-socket.io/v2" // want `#imports`
+
+	"example.com/app/adapter/hub"
+)
+
+// The first conversion in the order of the file names is here, and the adapter is in adapter.go.
+func TestAdd(t *testing.T) {
+	server, err := socketio.NewServer(socketio.Options{}) // want `#options` `#cors`
+	if err != nil {
+		panic(err)
+	}
+	h := &hub.Hub{}
+	nsp, err := server.Namespace(context.Background(), "/")
+	if err != nil {
+		panic(err)
+	}
+	if err := nsp.OnConnect(func(ctx context.Context, s *socketio.Socket) error { // want `#callbacks` `#namespaces` `#conn`
+		h.Add(socketioMigrateWireAdapter2{socket: s, namespace: nsp}) // want `the adapter socketioMigrateWireAdapter2 does.*B, `
+		return nil
+	}); err != nil {
+		panic(err)
+	}
+	if server == nil {
+		t.Fatal("no server")
+	}
+}

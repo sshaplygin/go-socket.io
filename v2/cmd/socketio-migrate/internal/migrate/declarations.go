@@ -58,7 +58,8 @@ func left(name string) bool {
 
 // rewritten reports whether the import of a v1 package becomes one of v2.
 func rewritten(path string) bool {
-	return v1Packages[strings.TrimPrefix(strings.TrimPrefix(path, v1Module), "/")]
+	rel, ok := strings.CutPrefix(path, v1Module)
+	return ok && v1Packages[strings.TrimPrefix(rel, "/")]
 }
 
 func isUpstream(path string) bool {
@@ -71,7 +72,7 @@ var kept = set(
 	"socketio.Conn.Close", "socketio.Conn.Connected", "socketio.Conn.Handshake",
 	"socketio.Conn.LocalAddr", "socketio.Conn.RemoteAddr", "socketio.Conn.RemoteHeader", "socketio.Conn.URL",
 	"socketio.Handshake", "socketio.Handshake.*",
-	"socketio.Server", "socketio.Server.ServeHTTP",
+	"socketio.Server", "socketio.Server.Count", "socketio.Server.ServeHTTP",
 	"socketio.ServerNamespace.Name",
 
 	"transport.ErrInvalidFrame", "transport.Transport", "transport.Transport.*",
@@ -102,15 +103,15 @@ var reused = set(
 	"socketio.AckEvent.HandleClient", "socketio.AckEvent.Name",
 	"socketio.ClientRegistration", "socketio.ClientRegistration.RegisterEvent",
 	"socketio.Conn.Context", "socketio.Conn.Disconnect", "socketio.Conn.ID", "socketio.Conn.Join",
-	"socketio.Conn.Leave", "socketio.Conn.LeaveAll", "socketio.Conn.Rooms", "socketio.Conn.To",
-	"socketio.Emitter.Except", "socketio.Emitter.Local",
+	"socketio.Conn.Leave", "socketio.Conn.LeaveAll", "socketio.Conn.Rooms", "socketio.Conn.To", "socketio.Conn.Volatile",
+	"socketio.Emitter.Except", "socketio.Emitter.Local", "socketio.Emitter.Volatile",
 	"socketio.Endpoint",
 	"socketio.ErrAckTimeout", "socketio.ErrSocketClosed", "socketio.ErrWriteBufferFull",
 	"socketio.Event", "socketio.Event.Emit", "socketio.Event.EmitTo", "socketio.Event.Handle",
 	"socketio.Event.HandleClient", "socketio.Event.Name",
 	"socketio.Namespace", "socketio.Namespace.To", "socketio.Namespace.Use",
 	"socketio.NewAckEvent", "socketio.NewEvent", "socketio.NewServer",
-	"socketio.Server.Close", "socketio.Server.Count",
+	"socketio.Server.Close",
 	"socketio.ServerNamespace.OnConnect", "socketio.ServerNamespace.OnDisconnect",
 	"socketio.ServerNamespace.OnError", "socketio.ServerNamespace.Sockets",
 	"socketio.ServerNamespace.To", "socketio.ServerNamespace.Use",

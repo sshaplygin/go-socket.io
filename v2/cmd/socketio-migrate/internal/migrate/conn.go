@@ -24,7 +24,9 @@ func rewriteConn(s *source) {
 	for _, f := range s.files {
 		s.conversions(f.syntax, s.checkConversion)
 	}
+	s.writeAdapters()
 	s.checkInstances()
+	s.checkAssertions()
 }
 
 func (s *source) rewriteConnType(id *ast.Ident) {
@@ -123,8 +125,43 @@ func (s *source) checkConversion(e ast.Expr, to types.Type) {
 			s.find(unsupported, connAnchor, e, "socketio.Conn is a struct type in v2, which %s cannot stand for", s.typeText(from))
 		}
 	case isConn(from) && types.IsInterface(to) && v1Type(to) == "" && !satisfied(to):
+		if named, ok := s.adaptable(e, to); ok {
+			s.adapt(e, named)
+			return
+		}
 		s.find(unsupported, connAnchor, e, "*socketio.Socket of v2 does not implement %s: write an adapter", s.typeText(to))
 	}
+}
+
+// checkAssertions reports the type assertions to Conn of an interface that *Socket does not
+// implement: its values are adapters.
+func (s *source) checkAssertions() {
+	check := func(from ast.Expr, to ast.Expr) {
+		if t := s.typeOf(from); isConn(s.typeOf(to)) && !satisfied(t) {
+			s.find(unsupported, connAnchor, to, "*socketio.Socket of v2 does not implement %s, whose value is no socket", s.typeText(t))
+		}
+	}
+	s.each(func(n ast.Node) {
+		switch n := n.(type) {
+		case *ast.TypeAssertExpr:
+			if n.Type != nil {
+				check(n.X, n.Type)
+			}
+		case *ast.CaseClause:
+			if stmt, ok := s.parents[s.parents[n]].(*ast.TypeSwitchStmt); ok {
+				var x ast.Expr
+				ast.Inspect(stmt.Assign, func(n ast.Node) bool {
+					if a, ok := n.(*ast.TypeAssertExpr); ok && x == nil {
+						x = a.X
+					}
+					return x == nil
+				})
+				for _, e := range n.List {
+					check(x, e)
+				}
+			}
+		}
+	})
 }
 
 // checkInstances reports the type arguments Conn whose constraint *Socket does not satisfy.

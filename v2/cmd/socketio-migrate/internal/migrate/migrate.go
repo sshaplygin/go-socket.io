@@ -26,6 +26,10 @@ var rules = []rule{
 	{"socketioconn", "rewrite the type Conn of v1 to *Socket", rewriteConn},
 	{"socketiorooms", "rewrite the socket IDs, Join, Leave, Disconnect, To and Except", rewriteRooms},
 	{"socketiooptions", "rewrite the options of NewServer to an Options literal", rewriteOptions},
+	{"socketiohandlers", "rewrite OnConnect, OnDisconnect, OnError and OnEvent", rewriteHandlers},
+	{"socketioemits", "rewrite the emits to descriptors", rewriteEmits},
+	{"socketioaccessors", "rewrite the emitters, the data and the rooms of a socket and RoomLen", rewriteAccessors},
+	{"socketioserve", "remove Serve and rewrite Close to Shutdown", rewriteServe},
 	{"socketionamespaces", "rewrite Of to Server.Namespace", rewriteNamespaces},
 	{"socketiounsupported", "report the uses of v1 that the tool does not rewrite", reportUnsupported},
 	{"socketioimports", "rewrite the import paths", rewriteImports},
@@ -93,6 +97,7 @@ func plan(pass *analysis.Pass) (any, error) {
 	if err := s.read(); err != nil {
 		return nil, err
 	}
+	s.findHandlers()
 	for _, r := range rules {
 		s.rule = r.name
 		r.run(s)

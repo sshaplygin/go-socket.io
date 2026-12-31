@@ -1,0 +1,160 @@
+// Command program is a server that the tests of the tool run: after the rewrite its answers on the
+// wire have to be those of v1.
+package main
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"net"
+	"net/http"
+	"os"
+	"time"
+
+	socketio "github.com/sshaplygin/go-socket.io/v2" // want `#imports`
+	"github.com/sshaplygin/go-socket.io/v2/parser"
+)
+
+type item struct {
+	Name string `json:"name"`
+}
+
+type wire interface {
+	Emit(event string, args ...interface{})
+}
+
+func main() {
+	if err := run(context.Background()); err != nil {
+		panic(err)
+	}
+}
+
+func run(ctx context.Context) error {
+	server, err := socketio.NewServer(socketio.Options{}) // want `#options` `#cors`
+	if err != nil {
+		return err
+	}
+	defer func() error {
+		ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+		defer cancel()
+		return server.Shutdown(ctx)
+	}() // want `#close`
+	register(server)
+	listener, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		return err
+	}
+	fmt.Fprintln(os.Stdout, listener.Addr())
+	return http.Serve(listener, server)
+}
+
+func register(server *socketio.Server) {
+	nsp, err := server.Namespace(context.Background(), "/")
+	if err != nil {
+		panic(err)
+	}
+	if err := nsp.OnConnect(func(ctx context.Context, s *socketio.Socket) error { // want `#callbacks` `#namespaces` `#conn`
+		go func() {
+			result, err := socketio.NewAckEvent[item, string]("ask").PlainAck().EmitWithAck(s.Context(), s, item{"a"})
+			if err != nil {
+				return
+			}
+			func(answer string) { // want `#acks`
+				_ = socketio.NewEvent[string]("answered").Emit(s.Context(), s, answer) // want `#events`
+			}(result)
+		}()
+		return nil
+	}); err != nil {
+		panic(err)
+	}
+	if err := socketio.NewAckEvent[item, string]("value").PlainAck().Handle(nsp, func(ctx context.Context, s *socketio.Socket, i item) (string, error) { return i.Name, nil }); err != nil {
+		panic(err)
+	} // want `#events` `#conn`
+	if err := socketio.NewEvent[item]("none").PlainAck().Handle(nsp, func(ctx context.Context, s *socketio.Socket, i item) error { return nil }); err != nil {
+		panic(err)
+	} // want `#events` `#conn`
+	if err := socketio.NewAckEvent[struct{}, string]("empty").PlainAck().Handle(nsp, func(ctx context.Context, s *socketio.Socket, _ struct{}) (string, error) { return nsp.Name(), nil }); err != nil {
+		panic(err)
+	} // want `#events` `#conn` `#namespaces`
+	if err := socketio.NewAckEvent[socketio.Args2[int, int], socketio.Args2[int, int]]("two").PlainAck().Handle(nsp, func(ctx context.Context, s2 *socketio.Socket, args socketio.Args2[int, int]) (socketio.Args2[int, int], error) {
+		first, second := func(s *socketio.Socket, a, b int) (int, int) { return b, a }(s2, args.First, args.Second)
+		return socketio.Args2[int, int]{First: first, Second: second}, nil
+	}); err != nil {
+		panic(err)
+	} // want `#events` `#conn`
+	if err := socketio.NewAckEvent[json.RawMessage, interface{}]("opaque").PlainAck().Handle(nsp, func(ctx context.Context, s *socketio.Socket, v json.RawMessage) (interface{}, error) { return v, nil }); err != nil {
+		panic(err)
+	} // want `#events` `#conn`
+	if err := socketio.NewEvent[bool]("fail").Handle(nsp, func(ctx context.Context, s *socketio.Socket, fail bool) error { // want `#events` `#conn`
+		if fail {
+			return errors.New("failed")
+		}
+		return nil
+	}); err != nil {
+		panic(err)
+	}
+	if err := socketio.NewEvent[string]("wire").PlainAck().Handle(nsp, func(ctx context.Context, s *socketio.Socket, name string) error { // want `#events` `#conn`
+		wire(socketioMigrateWireAdapter{socket: s, namespace: nsp}).Emit("wired", name, []byte{1}, item{name}) // want `#adapter`
+		return nil
+	}); err != nil {
+		panic(err)
+	}
+	if err := socketio.NewAckEvent[string, int]("join").PlainAck().Handle(nsp, func(ctx context.Context, s *socketio.Socket, room string) (int, error) { // want `#events` `#conn`
+		socketio.SetData(s, room)                                                                                                                                                // want `#data`
+		_ = s.Join(socketio.Room(room))                                                                                                                                          // want `#rooms`
+		_, _ = socketio.NewEvent[socketio.Args2[string, int]]("joined").EmitTo(ctx, s.To(socketio.Room(room)), socketio.Args2[string, int]{First: room, Second: len(s.Rooms())}) // want `#rooms` `#events` `#rooms`
+		_, _ = socketio.NewEvent[string]("all").EmitTo(ctx, nsp.To(socketio.Room(room)), "welcome")                                                                              // want `#events`
+		_ = socketio.NewEvent[int]("volatile").Emit(ctx, s.Volatile(), 1)                                                                                                        // want `#events`
+		return func() int {
+			value, _ := nsp.RoomLen(ctx, socketio.Room(room))
+			return value
+		}(), nil // want `#rooms`
+	}); err != nil {
+		panic(err)
+	}
+	if err := nsp.OnDisconnect(func(ctx context.Context, s *socketio.Socket, reason string) { // want `#callbacks` `#conn`
+		if room, ok := socketio.Data[string](s); ok { // want `#data`
+			_, _ = socketio.NewEvent[string]("left").EmitTo(ctx, nsp.To(socketio.Room(room)), reason) // want `#events`
+		}
+	}); err != nil {
+		panic(err)
+	}
+	nspClosed, err := server.Namespace(context.Background(), "/closed")
+	if err != nil {
+		panic(err)
+	}
+	if err := nspClosed.OnConnect(func(ctx context.Context, s *socketio.Socket) error { return errors.New("not today") }); err != nil {
+		panic(err)
+	} // want `#callbacks` `#namespaces` `#conn`
+}
+
+// socketioMigrateWireAdapter has the methods of wire on a *socketio.Socket.
+type socketioMigrateWireAdapter struct {
+	socket    *socketio.Socket
+	namespace *socketio.Namespace
+}
+
+func (a socketioMigrateWireAdapter) Emit(event string, args ...interface{}) {
+	list := make([]parser.Arguments, len(args))
+	for i, arg := range args {
+		var err error
+		if list[i], err = parser.JSON[any](parser.Limits{}).Encode(arg); err != nil {
+			a.namespace.Logger().Warn("event not encoded", "event", event, "err", err)
+			return
+		}
+	}
+	values, err := parser.Concat(list...)
+	if err != nil {
+		a.namespace.Logger().Warn("event not encoded", "event", event, "err", err)
+		return
+	}
+	packet, err := parser.EventPacket(a.namespace.Name(), nil, event, values)
+	if err != nil {
+		a.namespace.Logger().Warn("event not encoded", "event", event, "err", err)
+		return
+	}
+	if err := a.socket.SendPacket(a.socket.Context(), packet); err != nil {
+		a.namespace.Logger().Debug("event not sent", "event", event, "err", err)
+	}
+}

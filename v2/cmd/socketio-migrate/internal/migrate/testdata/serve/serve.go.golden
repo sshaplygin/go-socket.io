@@ -1,0 +1,72 @@
+// Package serve has the start and the end of a server.
+package serve
+
+import (
+	"context"
+	"log"
+	"time"
+
+	socketio "github.com/sshaplygin/go-socket.io/v2" // want `#imports`
+)
+
+func statements(server *socketio.Server) {
+
+	// The server runs beside the application.
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+	}()
+	<-done
+}
+
+func start(ctx context.Context) error {
+	server, err := socketio.NewServer(socketio.Options{}) // want `#options` `#cors`
+	if err != nil {
+		return err
+	}
+	_ = server // want `A, .*#serve`
+	return nil
+}
+
+func result(ctx context.Context, server *socketio.Server) error {
+	go func() {
+		if err := func() error { <-ctx.Done(); return nil }(); err != nil { // want `the result arrives when the context ends, not when the server is closed .B, `
+			log.Print(err)
+		}
+	}()
+	return func() error { <-ctx.Done(); return nil }() // want `B, .*#serve`
+}
+
+func noContext(server *socketio.Server) error {
+	return TODO_socketio_migrate_serve() // want `Remove the wait for it .B, `
+}
+
+func end(server *socketio.Server) (err error) {
+	defer func() error {
+		ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+		defer cancel()
+		return server.Shutdown(ctx)
+	}() // want `Close becomes Shutdown, .* .B, .*#close`
+	func() error {
+		ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+		defer cancel()
+		return server.Shutdown(ctx)
+	}() // want `#close`
+	if err := func() error {
+		ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+		defer cancel()
+		return server.Shutdown(ctx)
+	}(); err != nil { // want `#close`
+		return err
+	}
+	return func() error {
+		ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+		defer cancel()
+		return server.Shutdown(ctx)
+	}() // want `#close`
+}
+
+// kept has the method as a value.
+func kept(server *socketio.Server) func() error {
+	return server.TODO_socketio_migrate_close // want `socketio.Server.Close, and v2 uses the name in another way .C, `
+}

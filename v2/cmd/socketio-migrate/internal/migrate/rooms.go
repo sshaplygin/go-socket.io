@@ -26,7 +26,13 @@ func rewriteRooms(s *source) {
 			if _, ok := s.parents[call].(*ast.ExprStmt); ok {
 				s.discard(s.find(mechanical, connAnchor, call, "Disconnect returns an error, which v1 did not have"), call)
 			}
-		case "socketio.ServerNamespace.To", "socketio.ServerNamespace.Except", "socketio.Emitter.Except":
+		case "socketio.Conn.LeaveAll":
+			s.claim(id)
+			s.discard(s.find(mechanical, roomsAnchor, call, "LeaveAll returns an error, which v1 did not have"), call)
+		case "socketio.Conn.To", "socketio.ServerNamespace.To", "socketio.ServerNamespace.Except", "socketio.Emitter.Except":
+			if name == "socketio.Emitter.Except" && s.single(call.Fun.(*ast.SelectorExpr).X) {
+				return // the message of one socket becomes a broadcast in v1
+			}
 			s.claim(id)
 			f := s.find(mechanical, roomsAnchor, call, "%s takes values of type socketio.Room", id.Name)
 			if name == "socketio.ServerNamespace.Except" {
@@ -40,7 +46,7 @@ func rewriteRooms(s *source) {
 // discard assigns the result of a statement to the blank identifier.
 func (s *source) discard(f *finding, call *ast.CallExpr) {
 	if _, ok := s.parents[call].(*ast.ExprStmt); ok {
-		s.insert(f, call.Pos(), before, "_ = ")
+		s.insert(f, call.Pos(), prefix, "_ = ")
 	}
 }
 
@@ -60,7 +66,7 @@ func (s *source) rewriteID(call *ast.CallExpr) {
 	s.wrap(s.find(mechanical, roomsAnchor, call, "ID returns a socketio.SocketID"), call, "string(", ")")
 }
 
-var takesRooms = set("socketio.Conn.Join", "socketio.Conn.Leave",
+var takesRooms = set("socketio.Conn.Join", "socketio.Conn.Leave", "socketio.Conn.To",
 	"socketio.ServerNamespace.To", "socketio.ServerNamespace.Except", "socketio.Emitter.Except")
 
 // rewriteArguments converts the arguments of a call from string to Room. A list that exists only

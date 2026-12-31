@@ -25,7 +25,7 @@ func (s *source) fallible(f *finding, call *ast.CallExpr, base string, result fu
 	if stmt != nil && s.listOf(stmt) != nil {
 		switch stmt := stmt.(type) {
 		case *ast.ExprStmt:
-			s.insert(f, stmt.Pos(), before, "if _, err := ")
+			s.insert(f, stmt.Pos(), prefix, "if _, err := ")
 			s.insert(f, stmt.End(), after, "; err != nil {\n"+s.failure(f, stmt, "err")+"\n}")
 			return
 		case *ast.AssignStmt:
@@ -54,6 +54,52 @@ func (s *source) fallible(f *finding, call *ast.CallExpr, base string, result fu
 	}
 	panics(f)
 	s.wrap(f, call, "func() "+result(call.Pos())+" {\n"+base+", err := ", "\nif err != nil {\npanic(err)\n}\nreturn "+base+"\n}()")
+}
+
+// checked adapts the statement of a call whose v2 form returns an error and whose v1 form had no
+// result.
+func (s *source) checked(f *finding, call *ast.CallExpr) {
+	if stmt, ok := s.parents[call].(*ast.ExprStmt); ok && s.listOf(stmt) != nil {
+		s.insert(f, stmt.Pos(), prefix, "if err := ")
+		s.insert(f, stmt.End(), suffix, "; err != nil {\n"+s.failure(f, stmt, "err")+"\n}")
+		return
+	}
+	panics(f)
+	s.wrap(f, call, "func() {\nif err := ", "; err != nil {\npanic(err)\n}\n}()")
+}
+
+// blank adapts the code around a call whose v2 form has two results in place of the one of type
+// kind that v1 had: the first of them, or the second one, takes its place.
+func (s *source) blank(f *finding, call *ast.CallExpr, first bool, kind string) {
+	add := func(name ast.Expr) {
+		if first {
+			s.insert(f, name.End(), suffix, ", _")
+		} else {
+			s.insert(f, name.Pos(), prefix, "_, ")
+		}
+	}
+	switch parent := s.parents[call].(type) {
+	case *ast.ExprStmt:
+		s.insert(f, call.Pos(), prefix, "_, _ = ")
+		return
+	case *ast.GoStmt, *ast.DeferStmt:
+		return
+	case *ast.AssignStmt:
+		if len(parent.Lhs) == 1 {
+			add(parent.Lhs[0])
+			return
+		}
+	case *ast.ValueSpec:
+		if len(parent.Names) == 1 && parent.Type == nil {
+			add(parent.Names[0])
+			return
+		}
+	}
+	if first {
+		s.wrap(f, call, "func() "+kind+" {\nvalue, _ := ", "\nreturn value\n}()")
+	} else {
+		s.wrap(f, call, "func() "+kind+" {\n_, err := ", "\nreturn err\n}()")
+	}
 }
 
 // movable returns the statement around a call when the call can run ahead of the rest of it: the
@@ -191,7 +237,12 @@ func panics(f *finding) {
 // zeros returns the zero values of the results of the innermost function around n in front of a
 // last result of type error.
 func (s *source) zeros(n ast.Node) ([]string, bool) {
-	kind, _ := functionType(s.function(n))
+	fn := s.function(n)
+	kind, _ := functionType(fn)
+	h := s.handlers[fn]
+	if h != nil && h.adds && kind.Results == nil {
+		return nil, true
+	}
 	if kind == nil || kind.Results == nil {
 		return nil, false
 	}
@@ -204,6 +255,9 @@ func (s *source) zeros(n ast.Node) ([]string, bool) {
 		for range max(1, len(field.Names)) {
 			values = append(values, value)
 		}
+	}
+	if h != nil && h.adds {
+		return values, true
 	}
 	last := s.typeOf(kind.Results.List[len(kind.Results.List)-1].Type)
 	if !types.Identical(last, types.Universe.Lookup("error").Type()) {

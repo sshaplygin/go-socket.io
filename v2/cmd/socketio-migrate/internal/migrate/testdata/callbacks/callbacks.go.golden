@@ -1,0 +1,111 @@
+// Package callbacks has the callbacks of a namespace.
+package callbacks
+
+import (
+	"context"
+	"errors"
+	"log"
+
+	socketio "github.com/sshaplygin/go-socket.io/v2" // want `#imports`
+)
+
+func literals(server *socketio.Server) error {
+	nsp, err := server.Namespace(context.Background(), "/")
+	if err != nil {
+		return err
+	}
+	if err := nsp.OnConnect(func(ctx context.Context, s *socketio.Socket) error { // want `OnConnect gets a context, .* .A, .*#callbacks` `the namespace becomes the variable nsp with .* .A, .*#namespaces` `#conn`
+		if string(s.ID()) == "" { // want `#rooms`
+			return errors.New("no ID")
+		}
+		return nil
+	}); err != nil {
+		return err
+	}
+	if err := nsp.OnDisconnect(func(ctx context.Context, s *socketio.Socket, reason string) { log.Print(nsp.Name(), reason) }); err != nil {
+		return err
+	} // want `OnDisconnect gets .*A, ` `#conn` `Namespace becomes the name .* .A, .*#namespaces`
+	if err := nsp.OnError(func(ctx context.Context, _ *socketio.Socket, err error) { log.Print(err) }); err != nil {
+		return err
+	} // want `OnError gets .*A, ` `#conn`
+	return nil
+}
+
+func panics(server *socketio.Server) {
+	nsp, err := server.Namespace(context.Background(), "/chat")
+	if err != nil {
+		panic(err)
+	}
+	if err := nsp.OnConnect(func(context.Context, *socketio.Socket) error { return nil }); err != nil {
+		panic(err)
+	} // want `OnConnect gets .*; v1 could not fail here: return the error instead of the panic .B, .*#callbacks` `#namespaces` `#conn`
+}
+
+type app struct {
+	server *socketio.Server
+	log    *log.Logger
+}
+
+func (a *app) connect(s *socketio.Socket) error { // want `#conn`
+	_ = socketio.NewEvent[string]("name").Emit(s.Context(), s, s.Namespace()) // want `B, .*#events` `the tool does not rewrite socketio.Conn.Namespace .C, .*#mapping`
+	return nil
+}
+
+func disconnect(s *socketio.Socket, reason string) {} // want `#conn`
+
+func reporter(l *log.Logger) func(*socketio.Socket, error) { // want `#conn`
+	return func(_ *socketio.Socket, err error) { l.Print(err) } // want `#conn`
+}
+
+// functions registers functions that keep their signature. The call of reporter happens once.
+func (a *app) functions(ctx context.Context) error {
+	chat, err := a.server.Namespace(ctx, "/chat") // want `Of becomes Server.Namespace`
+	if err != nil {
+		return err
+	}
+	if err := chat.OnConnect(func(ctx context.Context, s *socketio.Socket) error { return a.connect(s) }); err != nil {
+		return err
+	} // want `#callbacks`
+	if err := chat.OnDisconnect(func(ctx context.Context, s *socketio.Socket, reason string) { disconnect(s, reason) }); err != nil {
+		return err
+	} // want `#callbacks`
+	handler := reporter(a.log)
+	if err := chat.OnError(func(ctx context.Context, s *socketio.Socket, err error) { handler(s, err) }); err != nil {
+		return err
+	} // want `#callbacks`
+	nsp, err := a.server.Namespace(ctx, "/")
+	if err != nil {
+		return err
+	}
+	nsp.TODO_socketio_migrate_on_error(nil) // want `the tool does not rewrite socketio.ServerNamespace.OnError, .*C, ` `#namespaces`
+	defer func() {
+		if err := chat.OnConnect(func(ctx context.Context, s *socketio.Socket) error { return a.connect(s) }); err != nil {
+			panic(err)
+		}
+	}() // want `B, .*#callbacks`
+	return nil
+}
+
+// names has a variable ctx of the application in the callback, which keeps its meaning.
+func names(ctx context.Context, server *socketio.Server) error {
+	nsp, err := server.Namespace(ctx, "/")
+	if err != nil {
+		return err
+	}
+	if err := nsp.OnConnect(func(ctx2 context.Context, s *socketio.Socket) error { // want `#callbacks` `#namespaces` `#conn`
+		_ = s.Join("a") // want `#rooms`
+		return context.Cause(ctx)
+	}); err != nil {
+		return err
+	}
+	if err := nsp.OnError(func(ctx2 context.Context, s *socketio.Socket, err error) { // want `#callbacks` `#conn`
+		ctx := context.Background()
+		log.Print(ctx, func() int {
+			value, _ := nsp.RoomLen(ctx2, "a")
+			return value
+		}()) // want `#rooms`
+	}); err != nil {
+		return err
+	}
+	return nil
+}

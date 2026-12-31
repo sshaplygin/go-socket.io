@@ -4,6 +4,7 @@ package unsupported
 import (
 	"context"
 	"fmt"
+	"net/url"
 
 	"github.com/sshaplygin/go-socket.io/adapter/redis"                 // want `does not rewrite package adapter/redis of v1 .C, .*#imports`
 	"github.com/sshaplygin/go-socket.io/client"                        // want `C, .*#imports`
@@ -13,25 +14,25 @@ import (
 	"github.com/sshaplygin/go-socket.io/v2/engineio/transport/polling" // want `#imports`
 )
 
-type user struct{ name string }
-
-func register(server *socketio.Server) {
-	server.OnConnect("/", func(s *socketio.Socket) error { // want `the tool does not rewrite socketio.Server.OnConnect .C, .*#mapping` `#conn`
-		s.SetContext(&user{}) // want `does not rewrite socketio.Conn.SetContext.*C, `
-		_ = s.Join("chat")    // want `#rooms`
+func register(server *socketio.Server) error {
+	nsp, err := server.Namespace(context.Background(), "/") // want `#namespaces`
+	if err != nil {
+		return err
+	}
+	nsp.TODO_socketio_migrate_use(func(s *socketio.Socket) error { // want `the tool does not rewrite socketio.ServerNamespace.Use, and v2 uses the name in another way .C, .*#mapping` `#conn`
+		s.Use(func(string, []interface{}) error { return nil }) // want `does not rewrite socketio.Conn.Use .C, `
 		return nil
 	})
-	server.OnEvent("/", "message", func(s *socketio.Socket, text string) string { // want `OnEvent.*C, ` `#conn`
-		u, _ := s.TODO_socketio_migrate_context().(*user)                                        // want `socketio.Conn.Context, and v2 uses the name in another way .C, `
-		s.Emit("message", string(s.ID()), text)                                                  // want `socketio.Conn.Emit .C, ` `#rooms`
-		_ = s.TODO_socketio_migrate_to("chat").Emit("message", u.name)                           // want `socketio.Conn.To, .*C, ` `socketio.Emitter.Emit .C, `
-		s.Emit("file", parser.Buffer{Data: []byte("a")})                                         // want `socketio.Conn.Emit .C, `
-		fmt.Println(server.RoomLen("/", "chat"), s.TODO_socketio_migrate_rooms(), s.Namespace()) // want `RoomLen.*C, ` `Rooms.*C, ` `Namespace.*C, `
-		s.TODO_socketio_migrate_leave_all()                                                      // want `LeaveAll.*C, `
-		return text
-	})
-	server.OnDisconnect("/", func(s *socketio.Socket, reason string) {}) // want `OnDisconnect.*C, ` `#conn`
-	server.OnError("/", func(s *socketio.Socket, err error) {})          // want `OnError.*C, ` `#conn`
+	off := nsp.On("message", func(s *socketio.Socket, text string) {}) // want `ServerNamespace.On .C, ` `#conn`
+	defer off()
+	server.OfFunc(func(name string, _ url.Values) bool { return name == "/room" }) // want `OfFunc .C, `
+	return nil
+}
+
+func rooms(server *socketio.Server, s *socketio.Socket) { // want `#conn`
+	fmt.Println(server.JoinRoom("/", "chat", s), server.ClearRoom("/", "chat")) // want `JoinRoom .C, ` `ClearRoom .C, `
+	fmt.Println(s.Request().Host, s.EngineConn())                               // want `Request .C, ` `EngineConn .C, `
+	s.Emit("file", parser.Buffer{Data: []byte("a")})                            // want `socketio.Conn.Emit .C, `
 }
 
 func typed(ctx context.Context, server *socketio.Server) error {
@@ -40,17 +41,13 @@ func typed(ctx context.Context, server *socketio.Server) error {
 	if err != nil {
 		return err
 	}
-	nsp.TODO_socketio_migrate_on_connect(func(*socketio.Socket) error { return nil })                                 // want `socketio.ServerNamespace.OnConnect, .*C, ` `#conn`
 	return event.TODO_socketio_migrate_handle(nsp, func(ctx context.Context, s *socketio.Socket, text string) error { // want `socketio.Event.Handle.*C, ` `#conn`
 		return event.TODO_socketio_migrate_emit(ctx, s, text) // want `socketio.Event.Emit.*C, `
 	})
 }
 
-func run(server *socketio.Server) error {
-	fmt.Println(server.TODO_socketio_migrate_count())           // want `socketio.Server.Count, .*C, `
-	defer server.TODO_socketio_migrate_close()                  // want `socketio.Server.Close, .*C, `
+func options() {
 	fmt.Println((&polling.Transport{Compression: true}).Name()) // want `polling.Transport.Compression .C, `
-	return server.Serve()                                       // want `socketio.Server.Serve .C, `
 }
 
 func dial() (*client.Client, error) { return client.New("http://localhost") }

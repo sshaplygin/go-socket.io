@@ -1,0 +1,129 @@
+// Package accessors has the data and the rooms of a socket and the counts of a server.
+package accessors
+
+import (
+	context2 "context"
+	"fmt"
+
+	socketio "github.com/sshaplygin/go-socket.io/v2" // want `#imports`
+)
+
+type user struct{ name string }
+
+func data(s *socketio.Socket) string { // want `#conn`
+	if func() any {
+		data, _ := socketio.Data[any](s)
+		return data
+	}() == nil { // want `Context becomes Data .A, .*#data`
+		socketio.SetData(s, &user{}) // want `SetContext becomes SetData .A, `
+	}
+	if u, ok := socketio.Data[*user](s); ok { // want `Context becomes Data .A, `
+		return u.name
+	}
+	u, _ := socketio.Data[*user](s)            // want `another type gives the zero value here, where v1 had a panic .B, `
+	var v, ok = socketio.Data[fmt.Stringer](s) // want `Context becomes Data .A, `
+	value, _ := socketio.Data[any](s)          // want `Context becomes Data .A, `
+	switch value := func() any {
+		data, _ := socketio.Data[any](s)
+		return data
+	}().(type) { // want `Context becomes Data .A, `
+	case string:
+		return value
+	}
+	socketio.SetData[any](s, nil) // want `#data`
+	return fmt.Sprint(u, v, ok, value, func() *user {
+		data, _ := socketio.Data[*user](s)
+		return data
+	}().name) // want `B, .*#data`
+}
+
+type session struct{ *socketio.Socket } // want `#conn`
+
+func (s session) user() (*user, bool) {
+	u, ok := socketio.Data[*user](s.Socket) // want `#data`
+	return u, ok
+}
+
+func rooms(s *socketio.Socket) []string { // want `#conn`
+	if len(s.Rooms()) > 1 { // want `Rooms returns values of type socketio.Room .A, `
+		_ = s.LeaveAll() // want `LeaveAll returns an error, .* .A, `
+	}
+	for _, room := range func() (names []string) {
+		for _, room := range s.Rooms() {
+			names = append(names, string(room))
+		}
+		return names
+	}() { // want `#rooms`
+		_ = s.Leave(socketio.Room(room)) // want `#rooms`
+	}
+	return func() (names []string) {
+		for _, room := range s.Rooms() {
+			names = append(names, string(room))
+		}
+		return names
+	}() // want `#rooms`
+}
+
+func counts(server *socketio.Server, s *socketio.Socket, room string) error { // want `#conn`
+	nsp, err := server.Namespace(context2.Background(), "/")
+	if err != nil {
+		return err
+	}
+	n, _ := nsp.RoomLen(context2.Background(), socketio.Room(room)) // want `RoomLen takes a context .* .A, ` `#namespaces`
+	n, _ = nsp.RoomLen(context2.Background(), "a")                  // want `#rooms`
+	_, _ = nsp.RoomLen(context2.Background(), "a")                  // want `#rooms`
+	if func() int {
+		value, _ := nsp.RoomLen(context2.Background(), socketio.Room(string(s.ID())))
+		return value
+	}() > n { // want `#rooms` `#rooms`
+		return fmt.Errorf("%d of %d", func() int {
+			value, _ := nsp.RoomLen(context2.Background(), socketio.Room(room))
+			return value
+		}(), server.Count()) // want `#rooms`
+	}
+	return nil
+}
+
+type app struct{ server *socketio.Server }
+
+func (a *app) current() *socketio.Server { return a.server }
+
+// alone has namespaces that cannot share a variable.
+func (a *app) alone(s *socketio.Socket) int { // want `#conn`
+	return func() int {
+		value, _ := func() *socketio.Namespace {
+			nsp, err := a.current().Namespace(context2.Background(), "/")
+			if err != nil {
+				panic(err)
+			}
+			return nsp
+		}().RoomLen(context2.Background(), "a")
+		return value
+	}() // want `#rooms` `the namespace becomes the result of Server.Namespace; v1 could not fail here.*B, `
+}
+
+func names(server *socketio.Server) error {
+	nsp, err := server.Namespace(context2.Background(), "/chat")
+	if err != nil {
+		return err
+	}
+	if err := socketio.NewAckEvent[string, string]("where").PlainAck().Handle(nsp, func(ctx context2.Context, s *socketio.Socket, room string) (string, error) { // want `#events` `#namespaces` `#conn`
+		n, _ := nsp.RoomLen(ctx, socketio.Room(room)) // want `#rooms` `#namespaces`
+		return fmt.Sprint(nsp.Name(), n), nil         // want `Namespace becomes the name .* .A, `
+	}); err != nil {
+		return err
+	}
+	chat := nsp // want `#namespaces`
+	if err := socketio.NewAckEvent[struct{}, string]("name").PlainAck().Handle(chat, func(ctx context2.Context, s *socketio.Socket, _ struct{}) (string, error) { return chat.Name(), nil }); err != nil {
+		return err
+	} // want `#events` `#conn` `#namespaces`
+	return nil
+}
+
+// kept has the accessors that the tool does not rewrite.
+func kept(server *socketio.Server, s *socketio.Socket) { // want `#conn`
+	fmt.Println(s.Namespace())                 // want `the tool does not rewrite socketio.Conn.Namespace .C, .*#mapping`
+	fmt.Println(server.Rooms("/"))             // want `socketio.Server.Rooms .C, `
+	context := s.TODO_socketio_migrate_context // want `socketio.Conn.Context, and v2 uses the name in another way .C, `
+	fmt.Println(context())                     // follows
+}

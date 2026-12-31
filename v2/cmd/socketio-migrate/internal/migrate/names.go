@@ -5,6 +5,7 @@ import (
 	"go/ast"
 	"go/token"
 	"go/types"
+	"path"
 	"slices"
 	"strconv"
 )
@@ -186,13 +187,16 @@ func (s *source) definition(obj types.Object) (*ast.AssignStmt, bool) {
 	return nil, false
 }
 
-// packageName returns the name by which the code at pos can refer to a package, and has it
+// packageName returns the name by which the code at pos can refer to the package to, and has it
 // imported under that name.
-func (s *source) packageName(pos token.Pos, path, base string) string {
+func (s *source) packageName(pos token.Pos, to, base string) string {
 	f := s.fileOf(pos)
-	imported := v1Import(path)
+	imported := v1Import(to)
+	if !rewritten(imported) {
+		imported = ""
+	}
 	for _, spec := range f.syntax.Imports {
-		if p := importPath(spec); p != path && p != imported || spec.Name != nil && (spec.Name.Name == "." || spec.Name.Name == "_") {
+		if p := importPath(spec); p != to && p != imported || spec.Name != nil && (spec.Name.Name == "." || spec.Name.Name == "_") {
 			continue
 		}
 		pkg, ok := s.pass.TypesInfo.Implicits[spec]
@@ -212,13 +216,13 @@ func (s *source) packageName(pos token.Pos, path, base string) string {
 			name = fmt.Sprint(base, i)
 		}
 		if n := slices.IndexFunc(f.needs, func(n need) bool { return n.name == name }); n >= 0 {
-			if f.needs[n].path == path && s.unknownAt(pos, name) {
+			if f.needs[n].path == to && s.unknownAt(pos, name) {
 				return name
 			}
 			continue
 		}
 		if s.unknown(f, name) {
-			f.needs = append(f.needs, need{name, path})
+			f.needs = append(f.needs, need{name, to})
 			return name
 		}
 	}
@@ -253,9 +257,55 @@ func (s *source) unknown(f *file, name string) bool {
 	return !found
 }
 
-// contextAt returns the context for a call at n: the innermost parameter of an enclosing
-// function, else context.Background().
-func (s *source) contextAt(n ast.Node, pos token.Pos) string {
+// contextAt returns the context for a call at n as the parts of an edit: that of the v2 handler
+// or callback that the tool writes around n, the innermost parameter of an enclosing function, the
+// one of the socket that the call concerns, if any, or context.Background(). The context of
+// OnConnect ends with the callback: a call that can run later, as in a function literal in it or
+// with later set, gets the one of its socket.
+func (s *source) contextAt(n ast.Node, socket []any, later bool) []any {
+	pos := n.Pos()
+	for fn := s.function(n); fn != nil; fn = s.function(fn) {
+		h := s.handlers[fn]
+		if h == nil || h.ctx == "" {
+			later = true
+			continue
+		}
+		if !h.connect || !later {
+			if _, obj := s.scopeAt(pos).LookupParent(h.ctx, pos); obj == nil || obj.Pos() < fn.Pos() || fn.End() <= obj.Pos() {
+				return []any{h.ctx}
+			}
+			break
+		}
+		if socket != nil {
+			return append(slices.Clone(socket), ".Context()")
+		}
+		if h.conn != nil && s.visible(h.conn, pos) {
+			return []any{h.conn.Name() + ".Context()"}
+		}
+		return []any{s.background(pos)}
+	}
+	if ctx := s.contextParameter(n); ctx != "" {
+		return []any{ctx}
+	}
+	if socket != nil {
+		return append(slices.Clone(socket), ".Context()")
+	}
+	return []any{s.background(pos)}
+}
+
+func (s *source) background(pos token.Pos) string {
+	return s.packageName(pos, "context", "context") + ".Background()"
+}
+
+// visible reports whether the name of an object refers to it at pos.
+func (s *source) visible(obj types.Object, pos token.Pos) bool {
+	_, found := s.scopeAt(pos).LookupParent(obj.Name(), pos)
+	return found == obj
+}
+
+// contextParameter returns the innermost parameter of type context.Context of the functions
+// around n, or "".
+func (s *source) contextParameter(n ast.Node) string {
 	for fn := s.function(n); fn != nil; fn = s.function(fn) {
 		kind, _ := functionType(fn)
 		for _, field := range kind.Params.List {
@@ -264,11 +314,146 @@ func (s *source) contextAt(n ast.Node, pos token.Pos) string {
 				continue
 			}
 			for _, id := range field.Names {
-				if _, obj := s.scopeAt(pos).LookupParent(id.Name, pos); id.Name != "_" && obj == s.pass.TypesInfo.Defs[id] {
+				if id.Name != "_" && s.visible(s.pass.TypesInfo.Defs[id], n.Pos()) {
 					return id.Name
 				}
 			}
 		}
 	}
-	return s.packageName(pos, "context", "context") + ".Background()"
+	return ""
+}
+
+// unused returns base, or base with the smallest suffix 2, 3 and so on, that no identifier in the
+// nodes has.
+func unused(base string, nodes ...ast.Node) string {
+	names := map[string]bool{}
+	for _, n := range nodes {
+		ast.Inspect(n, func(n ast.Node) bool {
+			if id, ok := n.(*ast.Ident); ok {
+				names[id.Name] = true
+			}
+			return true
+		})
+	}
+	text := base
+	for i := 2; names[text]; i++ {
+		text = fmt.Sprint(base, i)
+	}
+	return text
+}
+
+// stable reports whether e has the same value when it is evaluated later: it is a constant, a
+// function, a variable that the function sets once and outside of a loop header, or a literal of these.
+func (s *source) stable(e ast.Expr) bool {
+	if tv := s.pass.TypesInfo.Types[e]; tv.Value != nil || tv.IsNil() {
+		return true
+	}
+	switch e := ast.Unparen(e).(type) {
+	case *ast.FuncLit:
+		return true
+	case *ast.Ident:
+		switch obj := s.pass.TypesInfo.Uses[e].(type) {
+		case *types.Func:
+			return true
+		case *types.Var:
+			fn := s.declarationAround(e)
+			return fn != nil && !s.outer(obj.Parent()) && len(s.writes(fn, obj)) == 0 && !s.inLoopHeader(obj)
+		}
+	case *ast.SelectorExpr:
+		if _, ok := s.pass.TypesInfo.Uses[e.Sel].(*types.Func); ok {
+			return s.pass.TypesInfo.Selections[e] == nil || s.stable(e.X)
+		}
+	case *ast.CompositeLit:
+		return !slices.ContainsFunc(e.Elts, func(e ast.Expr) bool {
+			if kv, ok := e.(*ast.KeyValueExpr); ok {
+				id, _ := kv.Key.(*ast.Ident)
+				if v, ok := s.pass.TypesInfo.Uses[id].(*types.Var); (!ok || !v.IsField()) && !s.stable(kv.Key) {
+					return true
+				}
+				e = kv.Value
+			}
+			return !s.stable(e)
+		})
+	}
+	return false
+}
+
+// inLoopHeader reports whether a variable is one of a for statement, which can be the same one for
+// all iterations.
+func (s *source) inLoopHeader(v *types.Var) bool {
+	for id, def := range s.pass.TypesInfo.Defs {
+		if def != v {
+			continue
+		}
+		switch parent := s.parents[id].(type) {
+		case *ast.RangeStmt:
+			return true
+		case *ast.AssignStmt:
+			loop, ok := s.parents[parent].(*ast.ForStmt)
+			return ok && loop.Init == ast.Stmt(parent)
+		}
+	}
+	return false
+}
+
+// typeSource returns the source of a type for v2 at pos. It is false for a type that the file
+// cannot name and for one of v1 that v2 does not have, such as parser.Buffer.
+func (s *source) typeSource(pos token.Pos, t types.Type) (string, bool) {
+	ok := true
+	eachNamed(t, map[types.Type]bool{}, func(obj *types.TypeName) {
+		if obj.Pkg() == nil || obj.Pkg() == s.pass.Pkg {
+			return
+		}
+		ok = ok && obj.Exported()
+		if rel, v1 := v1Package(obj.Pkg().Path()); v1 {
+			ok = ok && isKept(path.Base(rel)+"."+obj.Name())
+		}
+	})
+	if !ok {
+		return "", false
+	}
+	return types.TypeString(t, func(p *types.Package) string {
+		if p == s.pass.Pkg {
+			return ""
+		}
+		to := p.Path()
+		if _, v1 := v1Package(to); v1 && rewritten(to) {
+			to = v2Import(to)
+		}
+		return s.packageName(pos, to, p.Name())
+	}), true
+}
+
+// eachNamed calls visit for the named types that the source of a type mentions.
+func eachNamed(t types.Type, seen map[types.Type]bool, visit func(*types.TypeName)) {
+	if t == nil || seen[t] {
+		return
+	}
+	seen[t] = true
+	each := func(t types.Type) { eachNamed(t, seen, visit) }
+	switch t := t.(type) {
+	case *types.Named:
+		visit(t.Obj())
+		for i := range t.TypeArgs().Len() {
+			each(t.TypeArgs().At(i))
+		}
+	case *types.Alias:
+		visit(t.Obj())
+	case *types.Map:
+		each(t.Key())
+		each(t.Elem())
+	case interface{ Elem() types.Type }: // a pointer, slice, array or channel
+		each(t.Elem())
+	case *types.Struct:
+		for i := range t.NumFields() {
+			each(t.Field(i).Type())
+		}
+	case *types.Signature:
+		each(t.Params())
+		each(t.Results())
+	case *types.Tuple:
+		for i := range t.Len() {
+			each(t.At(i).Type())
+		}
+	}
 }

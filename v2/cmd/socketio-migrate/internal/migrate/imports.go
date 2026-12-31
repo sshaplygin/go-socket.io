@@ -80,7 +80,7 @@ func (s *source) importsOf(f *file) error {
 		switch {
 		case pkg != nil && pkg.Name() != "." && pkg.Name() != "_" && !used[pkg.Name()]:
 			last = s.find(mechanical, importsAnchor, spec, "nothing uses the import %s any more", path)
-			s.removeImport(last, f, spec)
+			s.removeImport(last, spec)
 		case v1:
 			last = s.find(mechanical, importsAnchor, spec, "the import path becomes %s", v2Import(path))
 			s.replace(last, spec.Path.Pos(), spec.Path.End(), strconv.Quote(v2Import(path)))
@@ -115,7 +115,7 @@ func (s *source) usedNames(f *file) (map[string]bool, error) {
 	return used, nil
 }
 
-func (s *source) removeImport(f *finding, in *file, spec *ast.ImportSpec) {
+func (s *source) removeImport(f *finding, spec *ast.ImportSpec) {
 	var n ast.Node = spec
 	if decl := s.parents[spec].(*ast.GenDecl); !decl.Lparen.IsValid() {
 		n = decl
@@ -124,12 +124,7 @@ func (s *source) removeImport(f *finding, in *file, spec *ast.ImportSpec) {
 	if spec.Doc != nil {
 		pos = spec.Doc.Pos()
 	}
-	lead := string(in.src[:in.token.Offset(pos)])
-	line := strings.TrimRight(lead, " \t")
-	if strings.HasSuffix(line, "\n") && strings.HasPrefix(string(in.src[in.token.Offset(end):]), "\n") {
-		pos -= token.Pos(len(lead) - len(line))
-		end++
-	}
+	pos, end = s.wholeLine(pos, end)
 	s.edits = append(s.edits, &edit{pos: pos, end: end, owner: f})
 }
 

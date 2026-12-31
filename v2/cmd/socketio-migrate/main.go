@@ -27,9 +27,10 @@
 //     a declaration of the same name, the tool replaces the name by an undefined identifier that
 //     starts with TODO_socketio_migrate_, so that code of another meaning does not build.
 //
-// The tool rewrites the imports, the options of a server, Conn, the IDs of the sockets, Join,
-// Leave, Disconnect, and Of, To and Except of a namespace. Callbacks, events, acknowledgements,
-// the client, Serve and Close, and the adapters are category C in this version.
+// The tool rewrites a server: the imports, the options, Conn and the IDs of the sockets, the
+// callbacks, untyped events and emits with their acknowledgements, rooms, namespaces, Serve and
+// Close. Where a Conn becomes a value of an interface of the project, it writes an adapter. The Go
+// client, the typed events of v1, middleware and the Redis adapter are category C.
 //
 // The exit status is 0 without a diagnostic, 3 with one, also after -fix, and 1 after an error.
 package main

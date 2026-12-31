@@ -4,6 +4,7 @@ package unsupported
 import (
 	"context"
 	"fmt"
+	"net/url"
 
 	socketio "github.com/sshaplygin/go-socket.io"                   // want `#imports`
 	"github.com/sshaplygin/go-socket.io/adapter/redis"              // want `does not rewrite package adapter/redis of v1 .C, .*#imports`
@@ -13,41 +14,34 @@ import (
 	"github.com/sshaplygin/go-socket.io/parser"                     // want `C, .*#imports`
 )
 
-type user struct{ name string }
-
-func register(server *socketio.Server) {
-	server.OnConnect("/", func(s socketio.Conn) error { // want `the tool does not rewrite socketio.Server.OnConnect .C, .*#mapping` `#conn`
-		s.SetContext(&user{}) // want `does not rewrite socketio.Conn.SetContext.*C, `
-		s.Join("chat")        // want `#rooms`
+func register(server *socketio.Server) error {
+	nsp := server.Of("/")                 // want `#namespaces`
+	nsp.Use(func(s socketio.Conn) error { // want `the tool does not rewrite socketio.ServerNamespace.Use, and v2 uses the name in another way .C, .*#mapping` `#conn`
+		s.Use(func(string, []interface{}) error { return nil }) // want `does not rewrite socketio.Conn.Use .C, `
 		return nil
 	})
-	server.OnEvent("/", "message", func(s socketio.Conn, text string) string { // want `OnEvent.*C, ` `#conn`
-		u, _ := s.Context().(*user)                                        // want `socketio.Conn.Context, and v2 uses the name in another way .C, `
-		s.Emit("message", s.ID(), text)                                    // want `socketio.Conn.Emit .C, ` `#rooms`
-		_ = s.To("chat").Emit("message", u.name)                           // want `socketio.Conn.To, .*C, ` `socketio.Emitter.Emit .C, `
-		s.Emit("file", parser.Buffer{Data: []byte("a")})                   // want `socketio.Conn.Emit .C, `
-		fmt.Println(server.RoomLen("/", "chat"), s.Rooms(), s.Namespace()) // want `RoomLen.*C, ` `Rooms.*C, ` `Namespace.*C, `
-		s.LeaveAll()                                                       // want `LeaveAll.*C, `
-		return text
-	})
-	server.OnDisconnect("/", func(s socketio.Conn, reason string) {}) // want `OnDisconnect.*C, ` `#conn`
-	server.OnError("/", func(s socketio.Conn, err error) {})          // want `OnError.*C, ` `#conn`
+	off := nsp.On("message", func(s socketio.Conn, text string) {}) // want `ServerNamespace.On .C, ` `#conn`
+	defer off()
+	server.OfFunc(func(name string, _ url.Values) bool { return name == "/room" }) // want `OfFunc .C, `
+	return nil
+}
+
+func rooms(server *socketio.Server, s socketio.Conn) { // want `#conn`
+	fmt.Println(server.JoinRoom("/", "chat", s), server.ClearRoom("/", "chat")) // want `JoinRoom .C, ` `ClearRoom .C, `
+	fmt.Println(s.Request().Host, s.EngineConn())                               // want `Request .C, ` `EngineConn .C, `
+	s.Emit("file", parser.Buffer{Data: []byte("a")})                            // want `socketio.Conn.Emit .C, `
 }
 
 func typed(ctx context.Context, server *socketio.Server) error {
 	event := socketio.NewEvent[string]("message")                                            // want `socketio.NewEvent, and v2 uses.*C, `
 	nsp := server.Of("/")                                                                    // want `#namespaces`
-	nsp.OnConnect(func(socketio.Conn) error { return nil })                                  // want `socketio.ServerNamespace.OnConnect, .*C, ` `#conn`
 	return event.Handle(nsp, func(ctx context.Context, s socketio.Conn, text string) error { // want `socketio.Event.Handle.*C, ` `#conn`
 		return event.Emit(ctx, s, text) // want `socketio.Event.Emit.*C, `
 	})
 }
 
-func run(server *socketio.Server) error {
-	fmt.Println(server.Count())                                 // want `socketio.Server.Count, .*C, `
-	defer server.Close()                                        // want `socketio.Server.Close, .*C, `
+func options() {
 	fmt.Println((&polling.Transport{Compression: true}).Name()) // want `polling.Transport.Compression .C, `
-	return server.Serve()                                       // want `socketio.Server.Serve .C, `
 }
 
 func dial() (*client.Client, error) { return client.New("http://localhost") }

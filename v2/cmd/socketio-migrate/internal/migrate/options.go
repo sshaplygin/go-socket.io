@@ -176,12 +176,7 @@ func (s *source) removeOption(f *finding, list []ast.Expr, i int) {
 		end += token.Pos(len(rest) - len(trimmed) + 1)
 	}
 	end = s.lineEnd(end)
-	lead := string(file.src[:offset(pos)])
-	line := strings.TrimRight(lead, " \t")
-	if strings.HasSuffix(line, "\n") && strings.HasPrefix(string(file.src[offset(end):]), "\n") {
-		pos -= token.Pos(len(lead) - len(line))
-		end++
-	}
+	pos, end = s.wholeLine(pos, end)
 	s.remove(f, pos, end)
 }
 

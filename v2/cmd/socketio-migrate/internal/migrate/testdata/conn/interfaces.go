@@ -25,12 +25,12 @@ func generic[T socketio.Conn](T) {} // want `C, .*#conn`
 func constrained[T wire](T) {}
 
 func convert(s socketio.Conn, e extended) wire { // want `A, .*#conn`
-	useWire(s)        // want `does not implement wire: write an adapter .C, .*#conn`
-	list := []wire{s} // want `does not implement wire: .*C, `
-	list[0] = s       // want `does not implement wire: .*C, `
+	useWire(s)        // want `does not implement wire: the adapter socketioMigrateWireAdapter does. .* .B, .*#adapter`
+	list := []wire{s} // want `Write the namespace of the socket .B, `
+	list[0] = s       // want `Write the namespace of the socket .B, `
 	use(mock{s})      // want `which mock cannot stand for .C, .*#conn`
 	constrained(s)    // want `does not satisfy wire .C, .*#conn`
 	e.Join(e.Name())  // want `does not rewrite socketio.Conn.Join of an interface .C, .*#mapping`
 	use(nil)
-	return s // want `does not implement wire: .*C, `
+	return s // want `Write the namespace of the socket .B, `
 }

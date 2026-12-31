@@ -1,0 +1,209 @@
+// Package events has the event handlers.
+package events
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"time"
+
+	socketio "github.com/sshaplygin/go-socket.io/v2" // want `#imports`
+)
+
+type message struct {
+	Text string `json:"text"`
+}
+
+func literals(server *socketio.Server) error {
+	nsp, err := server.Namespace(context.Background(), "/")
+	if err != nil {
+		return err
+	}
+	if err := socketio.NewEvent[message]("none").PlainAck().Handle(nsp, func(ctx context.Context, s *socketio.Socket, m message) error { // want `OnEvent becomes a descriptor with the type of the payload .B, .*#events` `#namespaces` `#conn`
+		if m.Text == "" {
+			return nil
+		}
+		_ = s.Join(socketio.Room(m.Text)) // want `#rooms`
+		return nil
+	}); err != nil {
+		return err
+	}
+	if err := socketio.NewAckEvent[message, string]("value").PlainAck().Handle(nsp, func(ctx context.Context, s *socketio.Socket, m message) (string, error) { // want `B, .*#events` `#conn`
+		if m.Text == "" {
+			return string(s.ID()), nil // want `#rooms`
+		}
+		later := func() string { return "a" }
+		return later(), nil
+	}); err != nil {
+		return err
+	}
+	if err := socketio.NewAckEvent[*message, int]("named").PlainAck().Handle(nsp, func(ctx context.Context, _ *socketio.Socket, m *message) (n int, _ error) { n = len(m.Text); return }); err != nil {
+		return err
+	} // want `#events` `#conn`
+	if err := socketio.NewEvent[struct{}]("empty").PlainAck().Handle(nsp, func(context.Context, *socketio.Socket, struct{}) error { return nil }); err != nil {
+		return err
+	} // want `#events` `#conn`
+	if err := socketio.NewAckEvent[struct{}, string]("health").PlainAck().Handle(nsp, func(ctx context.Context, s *socketio.Socket, _ struct{}) (string, error) { return "pong", nil }); err != nil {
+		return err
+	} // want `#events` `#conn`
+	if err := socketio.NewEvent[socketio.Args2[string, string]]("two").PlainAck().Handle(nsp, func(ctx context.Context, s *socketio.Socket, args socketio.Args2[string, string]) error {
+		text := args.Second
+		fmt.Println(text)
+		return nil
+	}); err != nil {
+		return err
+	} // want `#events` `#conn`
+	if err := socketio.NewAckEvent[socketio.Args2[int, []message], []message]("types").PlainAck().Handle(nsp, func(ctx context.Context, s *socketio.Socket, args socketio.Args2[int, []message]) ([]message, error) { // want `#events` `#conn`
+		n := args.First
+		list := args.Second
+		return list[:n], nil
+	}); err != nil {
+		return err
+	}
+	if err := socketio.NewAckEvent[socketio.Args2[int, string], bool]("unnamed").PlainAck().Handle(nsp, func(context.Context, *socketio.Socket, socketio.Args2[int, string]) (bool, error) { return true, nil }); err != nil {
+		return err
+	} // want `#events` `#conn`
+	if err := socketio.NewEvent[struct{}]("sleep").PlainAck().Handle(nsp, func(ctx context.Context, s *socketio.Socket, _ struct{}) error { time.Sleep(1); panic("end") }); err != nil {
+		return err
+	} // want `#events` `#conn`
+	return nil
+}
+
+func results(server *socketio.Server) error {
+	nsp, err := server.Namespace(context.Background(), "/")
+	if err != nil {
+		return err
+	}
+	if err := socketio.NewEvent[message]("fail").Handle(nsp, func(ctx context.Context, s *socketio.Socket, m message) error { // want `an error reaches the client as internal_error without its text .B, ` `#namespaces` `#conn`
+		if m.Text == "" {
+			return errors.New("no text")
+		}
+		return nil
+	}); err != nil {
+		return err
+	}
+	server.OnEvent("/", "error", func(s *socketio.Socket, m message) {})                                                                                      // want `the tool does not rewrite socketio.Server.OnEvent .C, ` `#conn`
+	if err := socketio.NewAckEvent[message, string]("both").PlainAck().Handle(nsp, func(ctx context.Context, s *socketio.Socket, m message) (string, error) { // want `an acknowledgement has the value or the error, not both .B, ` `#conn`
+		return m.Text, nil
+	}); err != nil {
+		return err
+	}
+	if err := socketio.NewAckEvent[message, socketio.Args2[string, int]]("values").PlainAck().Handle(nsp, func(ctx context.Context, s2 *socketio.Socket, value message) (socketio.Args2[string, int], error) {
+		first, second := func(s *socketio.Socket, m message) (string, int) { // want `#events` `#conn`
+			return m.Text, len(m.Text)
+		}(s2, value)
+		return socketio.Args2[string, int]{First: first, Second: second}, nil
+	}); err != nil {
+		return err
+	}
+	return nil
+}
+
+// opaque has payloads of type interface{}, which arrive as JSON.
+func opaque(server *socketio.Server) error {
+	nsp, err := server.Namespace(context.Background(), "/")
+	if err != nil {
+		return err
+	}
+	if err := socketio.NewAckEvent[json.RawMessage, interface{}]("echo").PlainAck().Handle(nsp, func(ctx context.Context, s *socketio.Socket, value json.RawMessage) (interface{}, error) { // want `#events` `#namespaces` `#conn`
+		if value == nil {
+			return nil, nil
+		}
+		raw, _ := json.Marshal(value)
+		_ = socketio.NewEvent[int]("size").Emit(ctx, s, len(raw))          // want `#events`
+		_ = socketio.NewEvent[json.RawMessage]("echo").Emit(ctx, s, value) // want `#events`
+		return value, nil
+	}); err != nil {
+		return err
+	}
+	if err := socketio.NewEvent[socketio.Args2[string, json.RawMessage]]("pair").PlainAck().Handle(nsp, func(ctx context.Context, s *socketio.Socket, args socketio.Args2[string, json.RawMessage]) error { // want `#events` `#conn`
+		second := args.Second
+		_ = socketio.NewEvent[json.RawMessage]("pair").Emit(ctx, s, second) // want `#events`
+		return nil
+	}); err != nil {
+		return err
+	}
+	if err := socketio.NewEvent[socketio.Args2[int, int]]("last").PlainAck().Handle(nsp, func(ctx context.Context, s *socketio.Socket, args socketio.Args2[int, int]) error {
+		a := args.First
+		b := args.Second
+		fmt.Println(a)
+		fmt.Println(b)
+		return nil
+	}); err != nil {
+		return err
+	} // want `#events` `#conn`
+	return nil
+}
+
+type app struct {
+	handlers map[string]func(*socketio.Socket, string) string // want `#conn`
+}
+
+func (a *app) say(s *socketio.Socket, text string) string { return text } // want `#conn`
+
+func (a *app) store(s *socketio.Socket, room string, value interface{}) error { return nil } // want `#conn`
+
+func (a *app) stop(*socketio.Socket) {} // want `#conn`
+
+func (a *app) split(s *socketio.Socket, text string) (string, int) { return text, 0 } // want `#conn`
+
+func (a *app) check(s *socketio.Socket, m message) (bool, error) { return true, nil } // want `#conn`
+
+// functions registers functions that keep their signature.
+func (a *app) functions(server *socketio.Server) error {
+	nsp, err := server.Namespace(context.Background(), "/")
+	if err != nil {
+		return err
+	}
+	if err := socketio.NewAckEvent[string, string]("say").PlainAck().Handle(nsp, func(ctx context.Context, s *socketio.Socket, value string) (string, error) {
+		return a.say(s, value), nil
+	}); err != nil {
+		return err
+	} // want `#events` `#namespaces`
+	if err := socketio.NewEvent[socketio.Args2[string, interface{}]]("store").Handle(nsp, func(ctx context.Context, s *socketio.Socket, args socketio.Args2[string, interface{}]) error {
+		return a.store(s, args.First, args.Second)
+	}); err != nil {
+		return err
+	} // want `#events`
+	if err := socketio.NewEvent[struct{}]("stop").PlainAck().Handle(nsp, func(ctx context.Context, s *socketio.Socket, _ struct{}) error {
+		a.stop(s)
+		return nil
+	}); err != nil {
+		return err
+	} // want `#events`
+	if err := socketio.NewAckEvent[string, socketio.Args2[string, int]]("split").PlainAck().Handle(nsp, func(ctx context.Context, s *socketio.Socket, value string) (socketio.Args2[string, int], error) {
+		first, second := a.split(s, value)
+		return socketio.Args2[string, int]{First: first, Second: second}, nil
+	}); err != nil {
+		return err
+	} // want `#events`
+	if err := socketio.NewAckEvent[message, bool]("check").PlainAck().Handle(nsp, func(ctx context.Context, s *socketio.Socket, value message) (bool, error) { return a.check(s, value) }); err != nil {
+		return err
+	} // want `#events`
+	for name, handler := range a.handlers {
+		handler2 := handler
+		if err := socketio.NewAckEvent[string, string](name).PlainAck().Handle(nsp, func(ctx context.Context, s *socketio.Socket, value string) (string, error) {
+			return handler2(s, value), nil
+		}); err != nil {
+			return err
+		} // want `#events`
+	}
+	return nil
+}
+
+// kept has handlers that the tool does not rewrite.
+func kept(server *socketio.Server, handler interface{}) {
+	server.OnEvent("/", "three", func(s *socketio.Socket, a, b, c int) {})                      // want `the tool does not rewrite socketio.Server.OnEvent .C, ` `#conn`
+	server.OnEvent("/", "list", func(s *socketio.Socket, list ...string) {})                    // want `OnEvent .C, ` `#conn`
+	server.OnEvent("/", "ack", func(s *socketio.Socket, ack socketio.AckFunc) { ack() })        // want `OnEvent .C, ` `AckFunc .C, ` `#conn`
+	server.OnEvent("/", "disconnecting", func(s *socketio.Socket, reason string) {})            // want `OnEvent .C, ` `#conn`
+	server.OnEvent("/", "any", handler)                                                         // want `OnEvent .C, `
+	server.OnEvent("/", "text", func(s *socketio.Socket, v interface{}) { fmt.Print(v.(int)) }) // want `OnEvent .C, ` `#conn`
+	server.OnEvent("/", "kind", func(s *socketio.Socket, v interface{}) {                       // want `OnEvent .C, ` `#conn`
+		switch v.(type) {
+		case string:
+			_ = socketio.NewEvent[struct{}]("text").Emit(s.Context(), s, struct{}{}) // want `#events`
+		}
+	})
+}

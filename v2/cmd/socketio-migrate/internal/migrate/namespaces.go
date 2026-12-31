@@ -18,7 +18,20 @@ const namespacesAnchor = "namespaces"
 type namespaceUse struct {
 	server ast.Expr      // that has type *Server
 	name   ast.Expr      // of the namespace
-	call   *ast.CallExpr // that the variable replaces
+	at     ast.Node      // where the namespace is needed
+	of     *ast.CallExpr // at, when it is a call of Of, else nil
+	set    func(string)  // gets the expression with the namespace when of is nil
+}
+
+// namespaceFor has set called with the namespace of a server and a name for the code at a node.
+func (s *source) namespaceFor(server, name ast.Expr, at ast.Node, set func(string)) {
+	if call, id, method := s.call(ast.Unparen(name)); method == "socketio.Conn.Namespace" {
+		if h := s.handlerAround(call); h != nil && h.of.server != nil {
+			s.claim(id)
+			server, name = h.of.server, h.of.name
+		}
+	}
+	s.uses = append(s.uses, namespaceUse{server: server, name: name, at: at, set: set})
 }
 
 // A namespaceKey identifies the uses that can share a variable.
@@ -32,7 +45,7 @@ type namespaceKey struct {
 
 // namespaceUses returns the uses of a source in its order.
 func (s *source) namespaceUses() []namespaceUse {
-	var uses []namespaceUse
+	uses := s.uses
 	s.each(func(n ast.Node) {
 		call, id, name := s.call(n)
 		if name != "socketio.Server.Of" {
@@ -40,9 +53,10 @@ func (s *source) namespaceUses() []namespaceUse {
 		}
 		if sel, ok := call.Fun.(*ast.SelectorExpr); ok {
 			s.claim(id)
-			uses = append(uses, namespaceUse{sel.X, call.Args[0], call})
+			uses = append(uses, namespaceUse{server: sel.X, name: call.Args[0], at: call, of: call})
 		}
 	})
+	slices.SortStableFunc(uses, func(a, b namespaceUse) int { return cmp.Compare(a.at.Pos(), b.at.Pos()) })
 	return uses
 }
 
@@ -81,14 +95,14 @@ func rewriteNamespaces(s *source) {
 // namespaceKey returns the key of a use whose server and name have the same value for the whole
 // function.
 func (s *source) namespaceKey(use namespaceUse) (namespaceKey, bool) {
-	key := namespaceKey{fn: s.declarationAround(use.call)}
+	key := namespaceKey{fn: s.declarationAround(use.at)}
 	var ok bool
 	if key.root, key.server, ok = s.path(use.server); !ok || key.fn == nil {
 		return key, false
 	}
 	if v := s.value(use.name); v != nil && v.Kind() == constant.String {
-		if key.name = constant.StringVal(v); key.name == "" {
-			key.name = "/"
+		if key.name = constant.StringVal(v); !strings.HasPrefix(key.name, "/") {
+			key.name = "/" + key.name
 		}
 		return key, true
 	}
@@ -136,6 +150,10 @@ func (s *source) writes(root ast.Node, v types.Object) []ast.Node {
 					list = append(list, n)
 				}
 			}
+		case *ast.IncDecStmt:
+			if id, ok := ast.Unparen(n.X).(*ast.Ident); ok && s.pass.TypesInfo.Uses[id] == v {
+				list = append(list, n)
+			}
 		case *ast.RangeStmt:
 			for _, e := range []ast.Expr{n.Key, n.Value} {
 				if id, ok := e.(*ast.Ident); ok && s.pass.TypesInfo.Uses[id] == v {
@@ -171,9 +189,29 @@ func (s *source) fieldWrites(root ast.Node, path string) []ast.Node {
 
 // rewriteAlone rewrites a use in place.
 func (s *source) rewriteAlone(use namespaceUse) {
-	f := s.find(mechanical, namespacesAnchor, use.call, "Of becomes Server.Namespace, which takes a context and returns an error")
-	s.replace(f, use.server.End(), use.call.Lparen+1, ".Namespace("+s.contextAt(use.call, use.call.Pos())+", ")
-	s.fallible(f, use.call, "nsp", func(token.Pos) string { return "*" + s.root(use.call) + "Namespace" })
+	if use.of == nil {
+		panics(s.find(mechanical, namespacesAnchor, use.at, "the namespace becomes the result of Server.Namespace"))
+		use.set("func() *" + s.root(use.at) + "Namespace {\nnsp, err := " + s.namespaceCall(use, use.at) + "\nif err != nil {\npanic(err)\n}\nreturn nsp\n}()")
+		return
+	}
+	f := s.find(mechanical, namespacesAnchor, use.of, "Of becomes Server.Namespace, which takes a context and returns an error")
+	s.replace(f, use.server.End(), use.of.Lparen+1, ".Namespace("+s.textOf(s.contextAt(use.of, nil, false))+", ")
+	s.fallible(f, use.of, "nsp", func(token.Pos) string { return "*" + s.root(use.of) + "Namespace" })
+}
+
+// namespaceCall returns the call that finds or creates the namespace of a use, for the code at a
+// node.
+func (s *source) namespaceCall(use namespaceUse, at ast.Node) string {
+	return s.text(use.server) + ".Namespace(" + s.textOf(s.contextAt(at, nil, false)) + ", " + s.text(use.name) + ")"
+}
+
+// textOf joins parts that are strings.
+func (s *source) textOf(parts []any) string {
+	var text string
+	for _, part := range parts {
+		text += part.(string)
+	}
+	return text
 }
 
 // rewriteGroup declares one variable ahead of the statement of the first use, in the innermost
@@ -196,12 +234,11 @@ func (s *source) rewriteGroup(key namespaceKey, uses []namespaceUse, several boo
 	if variable, ok := s.defines(stmt, uses); ok {
 		s.rewriteAlone(first)
 		for _, use := range uses[1:] {
-			f := s.find(mechanical, namespacesAnchor, use.call, "Of becomes the variable %s", variable)
-			s.replace(f, use.call.Pos(), use.call.End(), variable)
+			s.replaceUse(use, variable)
 		}
 		return
 	}
-	if parent, ok := s.parents[first.call].(ast.Stmt); ok && parent == stmt && len(uses) == 1 {
+	if first.of != nil && len(uses) == 1 && s.parents[first.of] == ast.Node(stmt) {
 		s.rewriteAlone(first)
 		return
 	}
@@ -211,30 +248,46 @@ func (s *source) rewriteGroup(key namespaceKey, uses []namespaceUse, several boo
 	}
 	places := make([]token.Pos, len(uses))
 	for i, use := range uses {
-		places[i] = use.call.Pos()
+		places[i] = use.at.Pos()
 	}
 	variable := s.fresh(stmt, stmt.Pos(), base, places...)
 	err, _ := s.errorName(stmt)
-	f := s.find(mechanical, namespacesAnchor, first.call, "Of becomes the variable %s with the result of Server.Namespace", variable)
-	s.insert(f, stmt.Pos(), before, variable+", "+err+" := "+s.text(first.server)+".Namespace("+s.contextAt(stmt, stmt.Pos())+", "+s.text(first.name)+")\n"+
-		s.checkText(f, stmt, err)+"\n")
+	what := "Of"
+	if first.of == nil {
+		what = "the namespace"
+	}
+	f := s.find(mechanical, namespacesAnchor, first.at, "%s becomes the variable %s with the result of Server.Namespace", what, variable)
+	s.insert(f, stmt.Pos(), before, variable+", "+err+" := "+s.namespaceCall(first, stmt)+"\n"+s.checkText(f, stmt, err)+"\n")
 	for i, use := range uses {
-		if i > 0 {
-			f = s.find(mechanical, namespacesAnchor, use.call, "Of becomes the variable %s", variable)
-		}
-		if parent, ok := s.parents[use.call].(*ast.ExprStmt); ok {
-			s.replace(f, parent.Pos(), parent.End(), "_ = "+variable)
+		if i == 0 && use.of != nil {
+			s.replaceOf(f, use, variable)
 			continue
 		}
-		s.replace(f, use.call.Pos(), use.call.End(), variable)
+		s.replaceUse(use, variable)
 	}
+}
+
+func (s *source) replaceUse(use namespaceUse, variable string) {
+	if use.of == nil {
+		use.set(variable)
+		return
+	}
+	s.replaceOf(s.find(mechanical, namespacesAnchor, use.of, "Of becomes the variable %s", variable), use, variable)
+}
+
+func (s *source) replaceOf(f *finding, use namespaceUse, variable string) {
+	if parent, ok := s.parents[use.of].(*ast.ExprStmt); ok {
+		s.replace(f, parent.Pos(), parent.End(), "_ = "+variable)
+		return
+	}
+	s.replace(f, use.of.Pos(), use.of.End(), variable)
 }
 
 // defines returns the variable of the statement x := server.Of(name) when the other uses can
 // refer to x.
 func (s *source) defines(stmt ast.Stmt, uses []namespaceUse) (string, bool) {
 	definition, ok := stmt.(*ast.AssignStmt)
-	if !ok || definition.Tok != token.DEFINE || len(definition.Lhs) != 1 || definition.Rhs[0] != ast.Expr(uses[0].call) {
+	if !ok || definition.Tok != token.DEFINE || len(definition.Lhs) != 1 || uses[0].of == nil || definition.Rhs[0] != ast.Expr(uses[0].of) {
 		return "", false
 	}
 	id := definition.Lhs[0].(*ast.Ident)
@@ -243,7 +296,7 @@ func (s *source) defines(stmt ast.Stmt, uses []namespaceUse) (string, bool) {
 		return "", false
 	}
 	for _, use := range uses[1:] {
-		if _, obj := s.scopeAt(use.call.Pos()).LookupParent(id.Name, use.call.Pos()); obj != v {
+		if _, obj := s.scopeAt(use.at.Pos()).LookupParent(id.Name, use.at.Pos()); obj != v {
 			return "", false
 		}
 	}
@@ -256,9 +309,9 @@ func (s *source) place(key namespaceKey, uses []namespaceUse) ast.Stmt {
 	if stmt := s.placeIn(key.fn, key, uses); stmt != nil {
 		return stmt
 	}
-	fn := s.function(uses[0].call)
+	fn := s.function(uses[0].at)
 	for _, use := range uses {
-		if s.function(use.call) != fn {
+		if s.function(use.at) != fn {
 			return nil
 		}
 	}
@@ -271,7 +324,7 @@ func (s *source) placeIn(fn ast.Node, key namespaceKey, uses []namespaceUse) ast
 	paths := make([][]ast.Stmt, len(uses)) // the statements around each use, from the outermost
 	for i, use := range uses {
 		direct := true
-		for n := ast.Node(use.call); n != nil && n != body; n = s.parents[n] {
+		for n := use.at; n != nil && n != body; n = s.parents[n] {
 			if _, ok := n.(*ast.FuncLit); ok {
 				direct = false
 				paths[i] = nil

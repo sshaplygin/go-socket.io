@@ -108,7 +108,7 @@ const (
 // reconnect starts a loop. mu is held.
 func (c *Client) reconnect() {
 	ctx, cancel := context.WithCancel(context.Background())
-	c.link = &link{cancel}
+	c.link = &link{cancel: cancel, again: true}
 	go (&loop{c: c, link: c.link, n: 1}).run(ctx)
 }
 

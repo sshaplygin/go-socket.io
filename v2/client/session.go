@@ -228,9 +228,9 @@ func (ses *session) handle(p parser.Packet) error {
 }
 
 // receive does what the state of the namespace of p demands (docs/ROADMAP.md, 2.3 v1 continuity,
-// Packets by state). It reports whether p had a receiver, and errDisconnected for a DISCONNECT in
-// place of the ack of a reconnection. A session that the client has left drops everything, without
-// a record.
+// Packets by state, and 2.3F, End during a CONNECT). It reports whether p had a receiver, and
+// errDisconnected for a DISCONNECT in place of the ack of a reconnection. A session that the client
+// has left drops everything, without a record.
 func (ses *session) receive(p parser.Packet, id socketio.SocketID, refusal *socketio.ConnectError) (taken bool, err error) {
 	c := ses.c
 	c.mu.Lock()
@@ -239,10 +239,20 @@ func (ses *session) receive(p parser.Packet, id socketio.SocketID, refusal *sock
 		return true, nil
 	}
 	s := c.sockets[p.Namespace]
-	if s == nil || s.conn == nil {
+	if s == nil {
 		return false, nil
 	}
 	pending := s.state == pending
+	if s.unanswered && !pending { // the socket has given up the CONNECT
+		switch p.Type {
+		case parser.Connect, parser.ConnectError, parser.Disconnect:
+			s.answered(p.Type == parser.Connect)
+		}
+		return p.Type == parser.Connect, nil
+	}
+	if s.conn == nil {
+		return false, nil
+	}
 	switch p.Type {
 	case parser.Connect:
 		if !pending {
@@ -258,15 +268,16 @@ func (ses *session) receive(p parser.Packet, id socketio.SocketID, refusal *sock
 		}
 		s.refused(refusal)
 	case parser.Disconnect:
-		if pending && ses.recovers {
+		if pending && (s.attempt == nil || !s.attempt.first) {
 			err = errDisconnected
 		}
-		c.shut(errDisconnected, socketio.DisconnectReasonServerDisconnect, false)
+		s.unanswered = false
+		s.quit(errDisconnected, socketio.DisconnectReasonServerDisconnect, false)
 		return true, err
 	case parser.Event:
 		return true, s.arrived(p)
 	case parser.Ack:
-		return s.answered(p), nil
+		return s.complete(p), nil
 	}
 	return true, nil
 }

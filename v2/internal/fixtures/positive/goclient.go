@@ -16,7 +16,10 @@ import (
 	"github.com/sshaplygin/go-socket.io/v2/parser"
 )
 
-var _ sio.ClientRegistration = (*client.Client)(nil)
+var (
+	_ sio.ClientRegistration = (*client.Client)(nil)
+	_ sio.ClientRegistration = (*client.Socket)(nil)
+)
 
 // UseGoClient sets every option and callback of the Go client and uses the event descriptors on it.
 func UseGoClient(ctx context.Context) error {
@@ -76,5 +79,39 @@ func UseGoClient(ctx context.Context) error {
 	if _, err := c.RequestAck(ctx, parser.Packet{Type: parser.Event}); err != nil {
 		return err
 	}
+	assertType[sio.Endpoint](c.Volatile())
+	if err := useSocket(ctx, c.Socket("/news")); err != nil {
+		return err
+	}
 	return c.Close()
+}
+
+// useSocket sets every callback of another namespace on the connection of a client.
+func useSocket(ctx context.Context, s *client.Socket) error {
+	s.SetAuth(json.RawMessage(`{"token":"value"}`))
+	s.OnConnect(func(ctx context.Context, s *client.Socket) error { return MessageEvent.Emit(ctx, s, Message{}) })
+	s.OnDisconnect(func(_ context.Context, s *client.Socket, reason string) { _, _ = s.ID(), reason })
+	s.OnError(func(context.Context, *client.Socket, error) {})
+	if err := MessageEvent.HandleClient(s, func(context.Context, sio.Endpoint, Message) error { return nil }); err != nil {
+		return err
+	}
+	if err := s.RegisterEvent("raw", func(context.Context, sio.Endpoint, sio.RawEvent) error { return nil }); err != nil {
+		return err
+	}
+	if err := s.Connect(ctx); err != nil {
+		return err
+	}
+	assertType[string](s.Name())
+	assertType[bool](s.Connected())
+	assertType[sio.SocketID](s.ID())
+	if _, err := Send.EmitWithAck(ctx, s.Volatile(), Message{}); err != nil && !errors.Is(err, sio.ErrVolatileDropped) {
+		return err
+	}
+	if err := s.SendPacket(ctx, parser.Packet{Type: parser.Event}); err != nil {
+		return err
+	}
+	if _, err := s.RequestAck(ctx, parser.Packet{Type: parser.Event}); err != nil {
+		return err
+	}
+	return s.Disconnect()
 }

@@ -31,6 +31,10 @@ type Queue interface {
 	// budget closes the queue and returns socketio.ErrWriteBufferFull, to that one caller only,
 	// who then ends the session.
 	Push(g Group) error
+	// PushVolatile is Push for a g that is worth nothing late: unless nothing is queued or being
+	// written, and g fits beside the reservations, it queues nothing and returns
+	// socketio.ErrVolatileDropped. It never closes the queue.
+	PushVolatile(g Group) error
 	// Hold reserves the budget of one group of size bytes, which Settle returns. Its errors are
 	// those of Push, but a group that does not fit changes nothing: a client that has no session
 	// has none to end.

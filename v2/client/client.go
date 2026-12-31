@@ -12,25 +12,28 @@ import (
 	"github.com/sshaplygin/go-socket.io/v2/parser"
 )
 
-// Client is a connection to one namespace of a Socket.IO server. New returns one; the zero value is
-// not usable. Its methods are safe for concurrent use, also in the callbacks, the handlers and the
-// log handler. It implements socketio.ClientRegistration, so event descriptors register handlers
-// on it and emit to it.
+// Client is a connection to a Socket.IO server. Its methods act on one namespace, that of the
+// address of New, except Close and those that begin with OnReconnect; Socket gives the others. New
+// returns one; the zero value is not usable. Its methods are safe for concurrent use, also in the
+// callbacks, the handlers and the log handler. It implements socketio.ClientRegistration, so event
+// descriptors register handlers on it and emit to it.
 type Client struct {
 	options *options
 	dialer  engineclient.Dialer
 	url     string // for the dialer: with the query, so for no log
 	log     *slog.Logger
-	base    *socket // of the namespace of the address
+	base    *Socket // of the namespace of the address
 
 	// mu guards everything that changes, the sockets, connections and the session included, so a
 	// change of the state is one step. The lock of a queue is taken under it, and nothing else.
 	// No code of the application, dial, close of a connection or wait for a channel is under it.
 	mu      sync.Mutex
-	sockets map[string]*socket // by namespace
+	sockets map[string]*Socket // by namespace
+	last    *Socket            // of the list that begins with base (Socket.after)
 	out     sio.Queue          // of the open session, or of the next one
 	ses     *session           // the open one, nil without
 	link    *link              // the dial or the reconnection that runs, nil without
+	ends    int                // connections of all sockets that have ended (Socket.post)
 
 	observers observers
 	// turn has room for one: a reconnection that has begun has its element until its last callback
@@ -60,14 +63,6 @@ func New(addr string, opts ...Option) (*Client, error) {
 	if err != nil {
 		return nil, err
 	}
-	hello, err := o.connectPacket(namespace)
-	if err != nil {
-		return nil, err
-	}
-	farewell, err := sio.Encode(parser.Packet{Type: parser.Disconnect, Namespace: namespace}, o.limits, o.limits.MaxEventBytes)
-	if err != nil {
-		return nil, err
-	}
 	c := &Client{
 		options: o,
 		dialer:  engineclient.Dialer{Transports: o.transports, Logger: o.logger},
@@ -76,8 +71,11 @@ func New(addr string, opts ...Option) (*Client, error) {
 		out:     sio.NewQueue(o.writeBufferSize, o.queueBytes),
 		turn:    make(chan struct{}, 1),
 	}
-	c.base = &socket{c: c, name: namespace, hello: hello, farewell: farewell, handlers: make(map[string]socketio.ClientRawHandler)}
-	c.sockets = map[string]*socket{namespace: c.base}
+	c.base = c.newSocket(namespace, o.auth)
+	if c.base.invalid != nil {
+		return nil, c.base.invalid
+	}
+	c.sockets, c.last = map[string]*Socket{namespace: c.base}, c.base
 	return c, nil
 }
 
@@ -91,6 +89,9 @@ func New(addr string, opts ...Option) (*Client, error) {
 // OnReconnectAttempt, OnReconnect and OnReconnectError, for which the reconnection waits, it
 // therefore returns only when its ctx ends or the client is closed.
 //
+// With other namespaces (Socket), Connect uses the session, the dial or the reconnection that runs
+// for them, and only the error of a dial ends them too: Socket.Connect has the rules.
+//
 // The error is that of ctx when ctx ends first, ErrConnectTimeout after WithTimeout, a
 // *socketio.ConnectError with the message and the data of a server that rejects the client, that
 // of the dial, whose text can have the address with its query, or one that matches
@@ -102,10 +103,11 @@ func New(addr string, opts ...Option) (*Client, error) {
 // A ctx that ends after Connect has returned has no effect. Connect waits neither for a connection
 // that Close still drains nor for a callback that still runs, so callbacks and handlers can call
 // it.
-func (c *Client) Connect(ctx context.Context) error { return c.base.connect(ctx) }
+func (c *Client) Connect(ctx context.Context) error { return c.base.Connect(ctx) }
 
-// Close ends the client: it sends a DISCONNECT behind what is queued and then closes the
-// connection, and it ends an attempt of Connect and a reconnection. Before it returns, the client is no longer
+// Close ends the client with all its namespaces: it sends each that is connected a DISCONNECT
+// behind what is queued and then closes the connection, and it ends an attempt of Connect and a
+// reconnection. Socket.Disconnect ends one namespace. Before it returns, the client is no longer
 // connected and the ctx of its callbacks and handlers is done. An event that has not started is
 // discarded, and a pending EmitWithAck returns an error that matches socketio.ErrSocketClosed.
 // OnDisconnect gets "client namespace disconnect".
@@ -130,25 +132,23 @@ func (c *Client) Connected() bool { return c.ID() != "" }
 
 // ID returns the socket ID that the server gave to the connection, or "" while the client is not
 // connected. Each connection has another one. It is not the session ID of the log records.
-func (c *Client) ID() socketio.SocketID {
-	c.mu.Lock()
-	defer c.mu.Unlock()
-	if c.base.state != connected {
-		return ""
-	}
-	return c.base.conn.id
-}
+func (c *Client) ID() socketio.SocketID { return c.base.ID() }
 
 // OnConnect sets the function that runs after each CONNECT ack, that of a reconnection too; nil
 // removes it. A later call replaces the function of an earlier one, here and in the other setters,
 // which can be called at any time: the client reads each function when it is due.
 //
 // Events of the server that arrive meanwhile wait until f has returned. An error of f goes to
-// OnError and closes the client as Close does, without OnDisconnect and without a reconnection. When
-// the connection has ended while f ran, there is nothing left to close: a reconnection goes on, and
-// OnError does not get an error that matches that of ctx or socketio.ErrSocketClosed.
+// OnError and ends the namespace as Socket.Disconnect does, without OnDisconnect and without a
+// reconnection. When the connection has ended while f ran, there is nothing left to close: a
+// reconnection goes on, and OnError does not get an error that matches that of ctx or
+// socketio.ErrSocketClosed.
 func (c *Client) OnConnect(f func(ctx context.Context, cl *Client) error) {
-	c.set(func(calls *callbacks) { calls.onConnect = f })
+	if f == nil {
+		c.base.OnConnect(nil)
+		return
+	}
+	c.base.OnConnect(func(ctx context.Context, _ *Socket) error { return f(ctx, c) })
 }
 
 // OnDisconnect sets the function that runs once after the end of each connection whose OnConnect
@@ -158,7 +158,11 @@ func (c *Client) OnConnect(f func(ctx context.Context, cl *Client) error) {
 // timeout" for a lost session, and "parse error", "write buffer full" or "handler queue full" for
 // one that the client has given up. After the last six a client with reconnection reconnects.
 func (c *Client) OnDisconnect(f func(ctx context.Context, cl *Client, reason string)) {
-	c.set(func(calls *callbacks) { calls.onDisconnect = f })
+	if f == nil {
+		c.base.OnDisconnect(nil)
+		return
+	}
+	c.base.OnDisconnect(func(ctx context.Context, _ *Socket, reason string) { f(ctx, c, reason) })
 }
 
 // OnError sets the function that gets the errors that no caller gets; nil removes it. These are the
@@ -169,13 +173,11 @@ func (c *Client) OnDisconnect(f func(ctx context.Context, cl *Client, reason str
 // reconnection that fails goes to OnReconnectError. An error is logged at
 // DEBUG when this function or Connect gets it, and at WARN otherwise.
 func (c *Client) OnError(f func(ctx context.Context, cl *Client, err error)) {
-	c.set(func(calls *callbacks) { calls.onError = f })
-}
-
-func (c *Client) set(change func(*callbacks)) {
-	c.mu.Lock()
-	defer c.mu.Unlock()
-	change(&c.base.calls)
+	if f == nil {
+		c.base.OnError(nil)
+		return
+	}
+	c.base.OnError(func(ctx context.Context, _ *Socket, err error) { f(ctx, c, err) })
 }
 
 // RegisterEvent implements socketio.ClientRegistration. It registers h for the event called name,
@@ -187,7 +189,10 @@ func (c *Client) set(change func(*callbacks)) {
 // The Endpoint that h gets is c, also when the connection of the event has ended, so what it emits
 // goes to the connection of that time. RawEvent.Ack belongs to the connection of the event.
 func (c *Client) RegisterEvent(name string, h socketio.ClientRawHandler) error {
-	return c.base.register(name, h)
+	if h == nil {
+		return errNilHandler
+	}
+	return c.base.RegisterEvent(name, func(ctx context.Context, _ socketio.Endpoint, e socketio.RawEvent) error { return h(ctx, c, e) })
 }
 
 // SendPacket implements socketio.Endpoint. It accepts an EVENT without an acknowledgement ID and
@@ -200,7 +205,9 @@ func (c *Client) RegisterEvent(name string, h socketio.ClientRawHandler) error {
 // ctx has ended. socketio.ErrMessageTooLarge and socketio.ErrTooManyAttachments report a packet
 // past the limits, and the client goes on. socketio.ErrWriteBufferFull reports one that finds the
 // queue full; on a connected client it ends the session (WithWriteBufferSize).
-func (c *Client) SendPacket(ctx context.Context, p parser.Packet) error { return c.base.send(ctx, p) }
+func (c *Client) SendPacket(ctx context.Context, p parser.Packet) error {
+	return c.base.SendPacket(ctx, p)
+}
 
 // RequestAck implements socketio.Endpoint. It sends p as SendPacket does, with an acknowledgement
 // ID of its own, and waits for the answer of the server.
@@ -210,5 +217,8 @@ func (c *Client) SendPacket(ctx context.Context, p parser.Packet) error { return
 // socketio.ErrSocketClosed when the connection ends, or the error of ctx. A request that ends
 // before the CONNECT ack is not sent. An answer that arrives later is dropped.
 func (c *Client) RequestAck(ctx context.Context, p parser.Packet) (parser.Arguments, error) {
-	return c.base.request(ctx, p)
+	return c.base.RequestAck(ctx, p)
 }
+
+// Volatile is Socket.Volatile for the namespace of the client.
+func (c *Client) Volatile() socketio.Endpoint { return c.base.Volatile() }

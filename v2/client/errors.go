@@ -11,16 +11,16 @@ var (
 	// ErrEmptyAddr is returned by New for an empty address.
 	ErrEmptyAddr = errors.New("client: empty addr")
 
-	// ErrConnectTimeout is returned by Client.Connect when the server has not acknowledged the
-	// CONNECT within WithTimeout, and given to the callback of Client.OnReconnectError when a dial
-	// has not opened a session within it.
+	// ErrConnectTimeout is returned by Client.Connect and Socket.Connect when the server has not
+	// acknowledged the CONNECT within WithTimeout, and given to the callback of
+	// Client.OnReconnectError when a dial has not opened a session within it.
 	ErrConnectTimeout = errors.New("client: connect timeout")
 )
 
 var (
 	errNoTransport       = errors.New("client: WithTransports needs at least one transport and no nil")
-	errInvalidAuth       = errors.New("client: WithAuth needs a JSON object")
-	errAuthTooLarge      = fmt.Errorf("client: the payload of WithAuth: %w", socketio.ErrMessageTooLarge)
+	errInvalidAuth       = errors.New("client: the payload of WithAuth or SetAuth is no JSON object")
+	errAuthTooLarge      = fmt.Errorf("client: the payload of WithAuth or SetAuth: %w", socketio.ErrMessageTooLarge)
 	errNilHandler        = errors.New("client: nil handler")
 	errAlreadyRegistered = errors.New("client: a handler is already registered")
 	errAnswered          = errors.New("client: the event has been acknowledged")

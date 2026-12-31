@@ -41,14 +41,35 @@
 // too, within WithWriteBufferSize. When the client ends, everything that waits is discarded, and
 // until the next Connect an emit returns an error that matches socketio.ErrSocketClosed.
 //
+// # Several namespaces
+//
+// Client.Socket returns the socket of another namespace. All sockets of a client share its session
+// and its reconnection:
+//
+//	news := cl.Socket("/news")
+//	news.SetAuth(json.RawMessage(`{"token":"n"}`))
+//	news.OnConnect(func(ctx context.Context, s *client.Socket) error { return nil })
+//	if err := headline.HandleClient(news, show); err != nil {
+//		return err
+//	}
+//	if err := news.Connect(ctx); err != nil {
+//		return err
+//	}
+//
+// A socket has a life of its own, as described above for the client: Socket.Disconnect, a DISCONNECT
+// or a rejection of the server and an error of its OnConnect end that socket, and the session goes
+// on as long as another one is connected or to be connected. The methods of Client act on the socket
+// of the namespace in the address. Client.Close ends all of them, and so do a first dial that fails,
+// a reconnection that gives up, and the loss of the session with WithReconnection(false).
+//
 // # Callbacks
 //
-// The callbacks and the event handlers of a client run one at a time, on a goroutine of the
-// client that reads no packet: heartbeats and acknowledgements go on meanwhile, so all of them can
+// The callbacks and the event handlers of a namespace run one at a time, on a goroutine of the
+// namespace that reads no packet: heartbeats and acknowledgements go on meanwhile, so all of them can
 // call EmitWithAck and every other method. For each connection OnConnect comes first, then the
 // events in the order in which they arrived, then OnDisconnect, and then the next connection. The
 // events that wait are bounded: one more than 1024, or than 8 MiB of payloads, ends the session
-// with "handler queue full" and discards those that wait.
+// with "handler queue full" and discards those that wait in this namespace.
 //
 // An event that arrived before the server disconnected the client, or before the session was
 // lost, is handled all the same, with a ctx that is done. After Close, and after an error of

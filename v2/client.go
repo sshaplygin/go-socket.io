@@ -45,7 +45,12 @@ func (g *group) Messages() []payload.Packet { return messages([]group{*g}) }
 type clientQueue struct{ q *outbound }
 
 func (c clientQueue) Push(g sio.Group) error { return c.q.push(*g.(*group)) }
-func (c clientQueue) Hold(size int) error    { return c.q.hold(size) }
+func (c clientQueue) PushVolatile(g sio.Group) error {
+	volatile := *g.(*group)
+	volatile.volatile = true
+	return c.q.push(volatile)
+}
+func (c clientQueue) Hold(size int) error { return c.q.hold(size) }
 func (c clientQueue) Settle(held, size int, groups ...sio.Group) {
 	c.q.settle(held, size, own(groups)...)
 }

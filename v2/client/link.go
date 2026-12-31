@@ -12,19 +12,36 @@ import (
 
 // link is a dial of Connect, or a reconnection, that runs. The one that finds itself in Client.link
 // when it has a result owns the client; for any other the client has ended meanwhile.
-type link struct{ cancel context.CancelFunc }
+type link struct {
+	cancel context.CancelFunc
+	again  bool // a reconnection
+}
 
 // attempt is what the calls of Connect for one socket wait for.
 type attempt struct {
-	first bool        // Connect dials for it, and no reconnection
+	first bool        // of a Connect that no reconnection connects: the last call that leaves ends the socket
 	calls int         // that wait
 	limit *time.Timer // of WithTimeout, nil without
 	done  chan struct{}
 	err   error // the result, set before done is closed
 }
 
-// connect is Client.Connect for s.
-func (s *socket) connect(ctx context.Context) error {
+// Connect connects the socket as Client.Connect does its namespace, on the session of the other
+// sockets: it dials when there is none and no dial or reconnection runs.
+//
+// When ctx or WithTimeout ends a Connect that no other call for the socket shares, the socket has
+// ended. The dial and the session go on for the other sockets. The server can still accept the
+// CONNECT then: the client answers with a DISCONNECT, and a Connect meanwhile waits for that and
+// sends its CONNECT after it.
+//
+// A Connect that finds a reconnection, or whose session is lost after the server had accepted any
+// namespace on it, waits for the reconnection. WithTimeout does not bound that, and when ctx ends,
+// the socket is connected all the same later, until Disconnect.
+//
+// The errors are those of Client.Connect, and one for a name that no namespace can have or for a
+// payload of SetAuth that cannot be sent. An error ends this socket only, except that of a first
+// dial, which ends every socket that waits for it.
+func (s *Socket) Connect(ctx context.Context) error {
 	left := ctx.Done() // before the call counts: a context can be code of the application
 	a, err := s.join(ctx.Err())
 	if a == nil {
@@ -41,9 +58,10 @@ func (s *socket) connect(ctx context.Context) error {
 	return ctx.Err()
 }
 
-// join returns the attempt that connects s, or nil and the result of Connect. It starts a dial
-// unless one or a reconnection runs. gone is the error of the context of the caller.
-func (s *socket) join(gone error) (*attempt, error) {
+// join returns the attempt that connects s, or nil and the result of Connect. It uses the open
+// session, waits for the dial or the reconnection that runs, or starts a dial. gone is the error of
+// the context of the caller.
+func (s *Socket) join(gone error) (*attempt, error) {
 	s.c.mu.Lock()
 	defer s.c.mu.Unlock()
 	switch {
@@ -51,22 +69,50 @@ func (s *socket) join(gone error) (*attempt, error) {
 		return nil, nil
 	case gone != nil:
 		return nil, gone
+	case !s.wanted() && s.invalid != nil:
+		return nil, s.invalid
 	}
 	if s.attempt == nil {
 		s.attempt = &attempt{done: make(chan struct{})}
 	}
-	if s.state == fresh || s.state == ended {
-		s.attempt.first = true
-		s.state = expected
-		s.c.start(s)
-	}
 	s.attempt.calls++
-	return s.attempt, nil
+	if s.wanted() {
+		return s.attempt, nil
+	}
+	s.state = expected
+	a := s.attempt
+	if s.c.link == nil || !s.c.link.again {
+		a.first = true
+		s.bound(a)
+	}
+	switch {
+	case s.c.link != nil: // which greets
+	case s.c.ses != nil:
+		s.greet(s.c.ses)
+	default:
+		s.c.start()
+	}
+	return a, nil
+}
+
+// bound ends s after WithTimeout, unless a has its result then or waits for a reconnection. mu is
+// held.
+func (s *Socket) bound(a *attempt) {
+	if s.c.options.timeout <= 0 {
+		return
+	}
+	a.limit = time.AfterFunc(s.c.options.timeout, func() {
+		s.c.mu.Lock()
+		defer s.c.mu.Unlock()
+		if s.attempt == a && a.first {
+			s.quit(ErrConnectTimeout, "", false)
+		}
+	})
 }
 
 // leave takes a call out of a and reports whether a has a result. The last call that leaves ends
-// the client, as a dial that fails does. A reconnection goes on without it.
-func (s *socket) leave(a *attempt) (settled bool) {
+// the socket. A reconnection goes on without it.
+func (s *Socket) leave(a *attempt) (settled bool) {
 	s.c.mu.Lock()
 	defer s.c.mu.Unlock()
 	if s.attempt != a {
@@ -76,7 +122,7 @@ func (s *socket) leave(a *attempt) (settled bool) {
 	switch {
 	case a.calls > 0:
 	case a.first:
-		s.c.shut(socketio.ErrSocketClosed, "", false) // nobody is left who gets the error
+		s.quit(socketio.ErrSocketClosed, "", false) // nobody is left who gets the error
 	default:
 		s.attempt = nil
 	}
@@ -84,7 +130,7 @@ func (s *socket) leave(a *attempt) (settled bool) {
 }
 
 // settle gives err to the calls of Connect that wait for s. mu is held.
-func (s *socket) settle(err error) {
+func (s *Socket) settle(err error) {
 	a := s.attempt
 	if a == nil {
 		return
@@ -97,20 +143,10 @@ func (s *socket) settle(err error) {
 	close(a.done)
 }
 
-// start starts the dial for the attempt of s. mu is held.
-func (c *Client) start(s *socket) {
-	a := s.attempt
-	if c.options.timeout > 0 {
-		a.limit = time.AfterFunc(c.options.timeout, func() {
-			c.mu.Lock()
-			defer c.mu.Unlock()
-			if s.attempt == a {
-				c.shut(ErrConnectTimeout, "", false)
-			}
-		})
-	}
+// start starts a dial. mu is held.
+func (c *Client) start() {
 	ctx, cancel := context.WithCancel(context.Background())
-	c.link = &link{cancel}
+	c.link = &link{cancel: cancel}
 	go c.dial(ctx, c.link)
 }
 
@@ -161,7 +197,7 @@ func (c *Client) adopt(l *link, conn engineio.Conn) bool {
 func (c *Client) greet() {
 	c.link.cancel()
 	c.link = nil
-	for _, s := range c.sockets {
+	for s := c.base; s != nil; s = s.after {
 		if s.state == expected {
 			s.greet(c.ses)
 		}
@@ -182,7 +218,7 @@ func (c *Client) lose(ses *session, reason string) (open bool) {
 		return true
 	}
 	c.detach()
-	for _, s := range c.sockets {
+	for s := c.base; s != nil; s = s.after {
 		s.interrupt(reason)
 	}
 	if c.link == nil { // else OnReconnect runs, and its loop goes on
@@ -206,7 +242,7 @@ func (c *Client) shut(err error, reason string, own bool) {
 		c.detach()
 	}
 	var farewells []sio.Group
-	for _, s := range c.sockets {
+	for s := c.base; s != nil; s = s.after {
 		if own && s.state == connected {
 			farewells = append(farewells, s.farewell)
 		}
@@ -222,7 +258,8 @@ func (c *Client) shut(err error, reason string, own bool) {
 func (c *Client) detach() {
 	c.ses = nil
 	c.out = sio.NewQueue(c.options.writeBufferSize, c.options.queueBytes)
-	for _, s := range c.sockets {
+	for s := c.base; s != nil; s = s.after {
+		s.unanswered = false // on that session
 		for _, e := range s.held {
 			_ = c.out.Hold(e.group.Size()) // it fits: it had the same budget in the last queue
 		}

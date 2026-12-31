@@ -88,14 +88,16 @@ func WithHeader(value http.Header) Option {
 
 // WithAuth sets the payload of the CONNECT, a JSON object, that is auth of the Node client. The
 // server gets it in its middleware. The client sends it with every CONNECT and writes it to no
-// log. An empty value sends none, which is the default.
+// log. An empty value sends none, which is the default. It is for the namespace of the address only:
+// Socket.SetAuth sets the payload of another one.
 func WithAuth(value json.RawMessage) Option {
 	return func(o *options) { o.auth = value }
 }
 
 // WithTimeout bounds Client.Connect: the dial and the wait for the CONNECT ack together. When it
 // expires, Connect returns ErrConnectTimeout. Zero means 20 s, the default, and a negative value
-// no bound. At a reconnection it bounds each dial, up to the opening of the session.
+// no bound. At a reconnection it bounds each dial, up to the opening of the session. It bounds
+// Socket.Connect too, each call on its own.
 //
 // Within it each transport that the dial tries has 10 s until the server has opened the
 // Engine.IO session (HandshakeTimeout of the Engine.IO Dialer), also with a negative value.
@@ -106,9 +108,9 @@ func WithTimeout(value time.Duration) Option {
 // WithWriteBufferSize bounds the messages that are sent and not written yet, an event with its
 // attachments being one. Those that wait for the connection count too. The default, also for a
 // value that is not positive, is 1024, as that of socketio.Options.OutboundQueueGroups, where v1
-// has 64. Everything that an application emits before Client.Connect has to fit together with
-// what it emits right after it. The bound of the memory is 8 MiB, or that of WithMaxMessageSize
-// when it is larger.
+// has 64. It is one bound for all namespaces of the client. Everything that an application emits
+// before Client.Connect has to fit together with what it emits right after it. The bound of the
+// memory is 8 MiB, or that of WithMaxMessageSize when it is larger.
 //
 // One message more returns socketio.ErrWriteBufferFull. While the client waits for its
 // connection, that changes nothing else; on a connected client it ends the session with the
@@ -161,7 +163,7 @@ func WithMaxMessageSize(bytes int64) Option {
 }
 
 // WithReconnection sets whether the client reconnects after the loss of a session that the server
-// had acknowledged; true is the default. With false the loss ends the client. A failed
+// had acknowledged; true is the default. With false the loss ends every namespace. A failed
 // Client.Connect, a DISCONNECT or a rejection of the server, and Client.Close end it in both cases.
 func WithReconnection(value bool) Option {
 	return func(o *options) { o.reconnection = value }
@@ -269,17 +271,18 @@ func (o *options) address(addr string) (endpoint, namespace string, err error) {
 	return u.String(), namespace, nil
 }
 
-// connectPacket encodes the CONNECT for namespace, which the client sends as often as it connects.
-func (o *options) connectPacket(namespace string) (sio.Group, error) {
+// connectPacket encodes the CONNECT for namespace, which the client sends as often as it connects,
+// with auth unless that is empty.
+func (o *options) connectPacket(namespace string, auth json.RawMessage) (sio.Group, error) {
 	p := parser.Packet{Type: parser.Connect, Namespace: namespace}
 	g, err := sio.Encode(p, o.limits, o.limits.MaxEventBytes)
 	if err != nil {
 		return nil, fmt.Errorf("client: %q cannot be the name of a namespace: %w", namespace, err)
 	}
-	if len(o.auth) == 0 {
+	if len(auth) == 0 {
 		return g, nil
 	}
-	p.Data = o.auth
+	p.Data = auth
 	g, err = sio.Encode(p, o.limits, o.limits.MaxEventBytes)
 	switch {
 	case err == nil:

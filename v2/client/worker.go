@@ -24,7 +24,7 @@ const (
 // enlist gives conn, which the server has just answered, to the worker. An ended connection whose
 // callbacks have not started goes without them: callbacks that block pile up nothing, however
 // often the client connects meanwhile. mu is held.
-func (s *socket) enlist(conn *connection) {
+func (s *Socket) enlist(conn *connection) {
 	s.lives = slices.DeleteFunc(s.lives, func(old *connection) bool {
 		if old.phase != unstarted {
 			return false
@@ -37,7 +37,7 @@ func (s *socket) enlist(conn *connection) {
 }
 
 // wake starts the worker unless it runs or nothing is left to do. mu is held.
-func (s *socket) wake() {
+func (s *Socket) wake() {
 	if !s.working && len(s.lives) > 0 {
 		s.working = true
 		go s.work(nil)
@@ -49,7 +49,7 @@ func (s *socket) wake() {
 //
 // Code of the application can end the goroutine with runtime.Goexit wherever it runs. Another
 // goroutine then goes on, first with what is left to do for current.
-func (s *socket) work(current *job) {
+func (s *Socket) work(current *job) {
 	rested := false
 	defer func() {
 		if rested {
@@ -94,14 +94,14 @@ const (
 	connecting kind = iota
 	handling
 	disconnecting
-	refusing // a CONNECT_ERROR, which has no callback but OnError
+	refusing // connection.refusal, which has no callback but OnError
 )
 
 // step is one of the steps that follow a callback.
 type step int
 
 const (
-	settling  step = iota // answer the event, or end the client after an error of OnConnect
+	settling  step = iota // answer the event, or end the socket after an error of OnConnect
 	reporting             // to OnError
 	logging
 	concluded
@@ -109,7 +109,7 @@ const (
 
 // next returns what the worker does next, or nil when it ends. What it returns has started: Close
 // can return before the first line of the handler runs, but nothing starts after that.
-func (s *socket) next() *job {
+func (s *Socket) next() *job {
 	s.c.mu.Lock()
 	defer s.c.mu.Unlock()
 	for len(s.lives) > 0 {
@@ -154,19 +154,19 @@ func (s *socket) next() *job {
 }
 
 // run calls the callback of j.
-func (s *socket) run(j *job) {
+func (s *Socket) run(j *job) {
 	switch j.kind {
 	case connecting:
-		j.err = j.calls.onConnect(j.conn.ctx, s.c)
+		j.err = j.calls.onConnect(j.conn.ctx, s)
 	case handling:
 		j.err = s.handle(j)
 	case disconnecting:
-		j.calls.onDisconnect(context.WithoutCancel(j.conn.ctx), s.c, j.conn.reason)
+		j.calls.onDisconnect(context.WithoutCancel(j.conn.ctx), s, j.conn.reason)
 	}
 }
 
 // handle calls the handler of the event of j.
-func (s *socket) handle(j *job) error {
+func (s *Socket) handle(j *job) error {
 	p := j.event
 	j.event = nil                              // the handler holds what it needs
 	name, args, _ := parser.EventArguments(*p) // no error: the assembler has accepted it
@@ -182,13 +182,13 @@ func (s *socket) handle(j *job) error {
 	if h == nil {
 		return sio.UnknownEvent(name)
 	}
-	return h(j.conn.ctx, s.c, raw)
+	return h(j.conn.ctx, s, raw)
 }
 
 // conclude does what follows the callback of j. When code of the application ends the goroutine in
 // one of the steps, the next call of conclude goes on behind that step. Only settling starts again,
 // with the error for that.
-func (s *socket) conclude(j *job) {
+func (s *Socket) conclude(j *job) {
 	if j.step == settling {
 		err := j.err
 		j.err = errCallbackExited
@@ -207,7 +207,7 @@ func (s *socket) conclude(j *job) {
 
 // settled gives err, the result of the callback of j, its effect, and returns what is left to
 // report.
-func (s *socket) settled(j *job, err error) *sio.Failure {
+func (s *Socket) settled(j *job, err error) *sio.Failure {
 	switch j.kind {
 	case connecting:
 		if s.settledConnect(j.conn, err) {
@@ -226,11 +226,11 @@ func (s *socket) settled(j *job, err error) *sio.Failure {
 }
 
 // settledConnect takes err, the result of OnConnect: nil opens conn for its events, and an error ends
-// the client as Close does, without OnDisconnect. It reports whether err is left to report.
+// the socket as Disconnect does, without OnDisconnect. It reports whether err is left to report.
 //
-// When conn had ended meanwhile, the client goes on as it was. An emit that failed because of that
+// When conn had ended meanwhile, the socket goes on as it was. An emit that failed because of that
 // end is then no error of the application.
-func (s *socket) settledConnect(conn *connection, err error) (failed bool) {
+func (s *Socket) settledConnect(conn *connection, err error) (failed bool) {
 	s.c.mu.Lock()
 	gone := conn.ended
 	if err == nil {
@@ -239,7 +239,7 @@ func (s *socket) settledConnect(conn *connection, err error) (failed bool) {
 		conn.phase = over
 		s.discard(conn)
 		if !gone {
-			s.c.shut(socketio.ErrSocketClosed, socketio.DisconnectReasonClientDisconnect, true)
+			s.quit(socketio.ErrSocketClosed, socketio.DisconnectReasonClientDisconnect, true)
 		}
 	}
 	s.c.mu.Unlock()
@@ -250,7 +250,7 @@ func (s *socket) settledConnect(conn *connection, err error) (failed bool) {
 }
 
 // report gives the failure of j to OnError.
-func (s *socket) report(j *job) {
+func (s *Socket) report(j *job) {
 	if j.fail == nil {
 		return
 	}
@@ -259,12 +259,12 @@ func (s *socket) report(j *job) {
 	s.c.mu.Unlock()
 	if onError != nil {
 		j.told = true
-		onError(j.conn.ctx, s.c, j.fail.Err)
+		onError(j.conn.ctx, s, j.fail.Err)
 	}
 }
 
 // logFailure logs the failure of j, at DEBUG when the application gets it.
-func (s *socket) logFailure(j *job) {
+func (s *Socket) logFailure(j *job) {
 	if j.fail == nil {
 		return
 	}
@@ -279,8 +279,8 @@ func (s *socket) logFailure(j *job) {
 		args = append(args, "event", j.name)
 	}
 	text := sio.Logged(j.fail.Err)
-	if j.kind == refusing {
-		text = j.conn.refusal.Message // the error has the data too
+	if e, ok := j.conn.refusal.(*socketio.ConnectError); ok && j.kind == refusing {
+		text = e.Message // the error has the data too
 	}
 	s.c.log.Log(j.conn.ctx, level, message, append(args, "err", text)...)
 }

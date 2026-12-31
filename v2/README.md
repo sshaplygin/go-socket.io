@@ -9,9 +9,10 @@ sub-package.
 package declares the typed v2 API (signatures in [docs/API.md](../docs/API.md)). A server
 accepts Engine.IO sessions over polling and websocket, connects their clients to the
 namespaces it has created and shuts down. The application can authenticate a client, accept
-or reject it, send events to it with `Socket.SendPacket` and learn of its end. Events that
-arrive are dropped, and the operations for typed events, acknowledgements, rooms and
-broadcasts return `ErrNotImplemented`. The working v1 server and client are the module at the
+or reject it and learn of its end, handle its events with typed handlers, send events, wait for
+acknowledgements, broadcast to rooms, read the handshake of a socket and store data with it,
+handle the errors, close the connection of a client and observe all of it with hooks. The client
+is missing; its operations return `ErrNotImplemented`. The working v1 server and client are the module at the
 repository root, `github.com/sshaplygin/go-socket.io`: see the [v1 README](../README.md).
 
 This is a maintained fork of the archived `googollee/go-socket.io`. The plan for v2 is in
@@ -26,9 +27,12 @@ This is a maintained fork of the archived `googollee/go-socket.io`. The plan for
 | Server | Socket.IO protocol | Engine.IO protocol | JavaScript client |
 | --- | --- | --- | --- |
 | v1 (repository root) | v4 | v3 | `socket.io-client` 1.x and 2.x |
-| v2 (this module, in development, no events yet) | v5 | v4 | `socket.io-client` 3.x and 4.x |
+| v2 (this module, in development) | v5 | v4 | `socket.io-client` 3.x and 4.x |
 
 Details and deviations: [docs/V2_PROTOCOL.md](../docs/V2_PROTOCOL.md).
+
+Hooks for metrics and traces, log records and payload previews:
+[docs/OBSERVABILITY.md](../docs/OBSERVABILITY.md).
 
 ## Install
 

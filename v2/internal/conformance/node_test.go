@@ -9,6 +9,7 @@ import (
 	"fmt"
 	"io"
 	"maps"
+	"net/http"
 	"net/http/httptest"
 	"os"
 	"os/exec"
@@ -18,6 +19,7 @@ import (
 	"slices"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -70,6 +72,12 @@ type nodeCase struct {
 	// of the pending one (docs/ROADMAP.md, "Packets by state"): the events of the two sockets
 	// must not mix.
 	replaced bool
+
+	// restart is a case with a second Go server of the same setup for the same address. With the
+	// step "restart" it takes over the address, and then Shutdown ends the first one. With "stop"
+	// Shutdown ends the first one, which refuses clients until "start" brings the second one.
+	// Every other step is that of the server at the address.
+	restart bool
 
 	// reference is the same server for testdata/socket.io/server.mjs. The case then runs
 	// against Node too, with the same expected events. It is empty where Node differs.
@@ -390,17 +398,43 @@ type goServer struct {
 
 func startGo(t *testing.T, c nodeCase) *server {
 	t.Helper()
+	events := newJournal()
+	events.apart = c.replaced
+	var current atomic.Pointer[goServer]
+	ts := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { current.Load().ServeHTTP(w, r) }))
+	t.Cleanup(ts.Close) // after the Close of the servers, which ends the open requests
+	s := newGoServer(t, c, events)
+	current.Store(s)
+	steps := s.steps // run copies them before the client starts
+	if c.restart {
+		next := newGoServer(t, c, events)
+		steps = map[string]step{
+			"restart": func(ctx context.Context) error {
+				current.Store(next) // first, so that a client that comes back finds a server that accepts it
+				return s.Shutdown(ctx)
+			},
+			"stop":  s.Shutdown,
+			"start": func(context.Context) error { current.Store(next); return nil },
+		}
+		for name := range s.steps {
+			steps[name] = func(ctx context.Context) error { return current.Load().steps[name](ctx) }
+		}
+	}
+	return &server{url: ts.URL, events: events, steps: steps, end: func() error {
+		ctx, cancel := context.WithTimeout(context.Background(), caseLimit)
+		defer cancel()
+		return current.Load().Shutdown(ctx)
+	}}
+}
+
+func newGoServer(t *testing.T, c nodeCase, events *journal) *goServer {
+	t.Helper()
 	srv, err := socketio.NewServer(c.options)
 	if err != nil {
 		t.Fatal(err)
 	}
-	ts := httptest.NewServer(srv)
-	t.Cleanup(func() {
-		_ = srv.Close()
-		ts.Close()
-	})
-	s := &goServer{Server: srv, journal: newJournal(), t: t, running: make(chan struct{}, 1)}
-	s.apart = c.replaced
+	t.Cleanup(func() { _ = srv.Close() })
+	s := &goServer{Server: srv, journal: events, t: t, running: make(chan struct{}, 1)}
 	s.steps = map[string]step{"pending": func(ctx context.Context) error {
 		select {
 		case <-s.running:
@@ -410,11 +444,7 @@ func startGo(t *testing.T, c nodeCase) *server {
 		}
 	}}
 	c.setup(s)
-	return &server{url: ts.URL, events: s.journal, steps: s.steps, end: func() error {
-		ctx, cancel := context.WithTimeout(context.Background(), caseLimit)
-		defer cancel()
-		return srv.Shutdown(ctx)
-	}}
+	return s
 }
 
 // namespace creates a namespace that records the end of its sockets. A CONNECT to it is

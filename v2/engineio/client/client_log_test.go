@@ -95,7 +95,7 @@ func TestClientPeerCloseRecords(t *testing.T) {
 			require.NoError(t, conn.Close())
 			require.Error(t, readAll(cl))
 			for _, m := range rec.Find("") {
-				assert.Equal(t, slog.LevelDebug.String(), m["level"], "%v", m)
+				assert.Contains(t, []string{slog.LevelDebug.String(), logger.LevelTrace.String()}, m["level"], "%v", m)
 			}
 		})
 	}

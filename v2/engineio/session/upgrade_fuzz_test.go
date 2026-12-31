@@ -183,6 +183,7 @@ func FuzzUpgradeSequence(f *testing.F) {
 		if err != nil {
 			t.Fatal(err)
 		}
+		logged(s, rec)
 		if err := s.InitSession(); err != nil {
 			t.Fatal(err)
 		}

@@ -3,6 +3,7 @@ package engineio_test
 import (
 	"io"
 	"log/slog"
+	"net/http"
 	"net/http/httptest"
 	"net/url"
 	"testing"
@@ -103,4 +104,35 @@ func testServerHeartbeat(t *testing.T, tr transport.Transport, interval, timeout
 	require.Eventually(t, func() bool { return len(rec.Find("engineio: session close")) == 1 },
 		5*time.Second, time.Millisecond)
 	require.Equal(t, "ping timeout", rec.Find("engineio: session close")[0]["reason"])
+}
+
+// TestPongInOverlappingPost: a client that answers a PING while the server still has its last POST
+// loses that PONG. The session ends then, as on the Node server; it does not go on without a
+// heartbeat until PingTimeout, here an hour. The message that was received before is delivered.
+func TestPongInOverlappingPost(t *testing.T) {
+	f := newGuardFixture(t, &engineio.Options{PingInterval: 10 * time.Millisecond, PingTimeout: time.Hour})
+	conn := f.openPolling(t)
+	u := f.url + "/?EIO=4&transport=polling&sid=" + conn.ID()
+
+	first := make(chan int, 1)
+	go func() {
+		status, _ := request(t, http.MethodPost, u, "4one\x1e4two", nil)
+		first <- status
+	}()
+	_, r, err := conn.NextReader() // the POST is answered when "two" has been read
+	require.NoError(t, err)
+	require.NoError(t, r.Close())
+
+	_, body := request(t, http.MethodGet, u, "", nil)
+	require.Equal(t, "2", body)
+	status, _ := request(t, http.MethodPost, u, "3", nil)
+	require.Equal(t, http.StatusBadRequest, status)
+
+	_, r, err = conn.NextReader()
+	require.NoError(t, err)
+	require.NoError(t, r.Close())
+	require.Equal(t, http.StatusOK, <-first)
+	_, _, err = conn.NextReader()
+	require.ErrorContains(t, err, "data request overlap from client")
+	require.Equal(t, "transport error", conn.(engineio.Lifecycle).CloseReason())
 }

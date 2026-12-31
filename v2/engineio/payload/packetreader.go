@@ -35,6 +35,10 @@ func (d *decoder) NextReader() (frame.Type, packet.Type, io.ReadCloser, error) {
 	return first.Frame, first.Type, d, nil
 }
 
+// PacketData returns the whole payload of the current packet, also after a Read. The caller
+// must not change it.
+func (d *decoder) PacketData() []byte { return d.packets[0].Data }
+
 func (d *decoder) Read(p []byte) (int, error) {
 	return d.data.Read(p)
 }

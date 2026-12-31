@@ -73,4 +73,7 @@ var ErrOverlap = errors.New("overlap")
 // that of the Node server.
 var errPollCancelled = errors.New("poll connection closed prematurely")
 
+// errNotOpened ends the poll that opens a session when its request ends before the OPEN packet came.
+var errNotOpened = errors.New("no packet for the poll that opens the session")
+
 var errDetached = errors.New("writer detached")

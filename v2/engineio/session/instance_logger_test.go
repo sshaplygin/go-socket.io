@@ -94,6 +94,7 @@ func TestInstanceLoggerOpenRecord(t *testing.T) {
 				}
 				s, err := New(newPeerConn(), "sid1", "websocket", transport.ConnParameters{PingInterval: time.Hour, PingTimeout: time.Hour}, slog.New(h))
 				require.NoError(t, err)
+				logged(s, h)
 				returns(t, "InitSession", func() { _ = s.InitSession() })
 				require.Equal(t, []string{"engineio: session open", "engineio: session close"}, h.records())
 				require.Equal(t, "forced close", s.CloseReason())
@@ -172,19 +173,16 @@ func newDisabledSession(tb testing.TB) *Session {
 	return s
 }
 
-// TestInstanceLoggerDisabledNoAlloc: the open and the close record and that of a failure cost
-// no allocation while their level is off.
+// TestInstanceLoggerDisabledNoAlloc: the record of a failure costs no allocation while its level
+// is off.
 func TestInstanceLoggerDisabledNoAlloc(t *testing.T) {
 	s := newDisabledSession(t)
-	s.observe(reasonTransportError, errWriteFailed)
-	require.Zero(t, testing.AllocsPerRun(100, func() { logOpen(s.logger(), s.conn) }))
-	require.Zero(t, testing.AllocsPerRun(100, s.logClose))
 	require.Zero(t, testing.AllocsPerRun(100, func() { s.logger().Debug("engineio: close reader failed", "err", errWriteFailed) }))
 	require.NoError(t, s.Close())
 }
 
-// BenchmarkLogDisabled opens and closes a session whose logger has DEBUG, the level of its open
-// and close records, off. The allocations are those of the session, its logger and its timer.
+// BenchmarkLogDisabled opens and closes a session whose logger has DEBUG off. The allocations are
+// those of the session, its logger and its timer.
 func BenchmarkLogDisabled(b *testing.B) {
 	b.ReportAllocs()
 	for i := 0; i < b.N; i++ {

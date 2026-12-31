@@ -91,7 +91,7 @@ func JSON[T any](limits Limits) ArgumentCodec[T] {
 			}
 			var out T
 			if err := json.Unmarshal(raw, &out); err != nil {
-				return zero, fmt.Errorf("%w: %v", ErrInvalid, err)
+				return zero, fmt.Errorf("%w: %w", ErrInvalid, err)
 			}
 			return out, nil
 		},

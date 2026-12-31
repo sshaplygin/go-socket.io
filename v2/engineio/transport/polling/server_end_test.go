@@ -71,6 +71,22 @@ func TestServerWaitingPollAtEnd(t *testing.T) {
 			_, _, _, err := conn.NextReader()
 			require.ErrorContains(t, err, "overlap from client", "the session ends")
 		}},
+		{"overlapping POST", "1", "data request overlap from client", func(t *testing.T, conn *serverConn) {
+			first := make(chan *httptest.ResponseRecorder, 1)
+			go func() { first <- post(conn, "4a\x1e4b") }()
+			_, _, r, err := conn.NextReader() // the first POST lasts until "b" is read
+			require.NoError(t, err)
+			require.NoError(t, r.Close())
+			w := post(conn, "3")
+			assert.Equal(t, http.StatusBadRequest, w.Code)
+			assert.JSONEq(t, `{"code":3,"message":"Bad request"}`, w.Body.String())
+			_, _, r, err = conn.NextReader()
+			require.NoError(t, err, "a POST received in full is delivered")
+			require.NoError(t, r.Close())
+			assert.Equal(t, http.StatusOK, (<-first).Code)
+			_, _, _, err = conn.NextReader()
+			require.ErrorContains(t, err, "data request overlap from client", "the session ends")
+		}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			conn := handshakeConn()

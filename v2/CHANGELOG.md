@@ -10,6 +10,123 @@ are recorded in Git commits and PRs; see the [contribution policy](../CONTRIBUTI
 
 ### Added
 
+- The observation of a server (roadmap stage 5, B1). `Server.Observe` reports each namespace that is
+  created, each socket that connects or ends, each room joined or left and each `SetData`, with a
+  watermark, and on request each event received or sent. `Server.Snapshot` returns the namespaces
+  and up to a limit of connected sockets with their rooms and the watermark of the last change in
+  them, so that an observer registered before it gets every later change exactly once.
+  `Server.Namespaces` returns the namespaces with the number of their connected sockets, and
+  `Socket.Snapshot` the `RemoteSocket` of a socket, also after its end.
+- `BenchmarkServerSnapshot`: a snapshot of 1000 sockets of three rooms, during which every change of
+  the server waits, takes 121 us with 1000 connected sockets, 123 us with 10 000 and 130 us with
+  100 000 (medians of 10), with 135 KiB and 1005 allocations each. The longest of the `Join` calls
+  that ran all the time took 0.4 to 2.9 ms in a run. `BenchmarkEventDispatch/no-hooks`, against
+  `05f3295b` in turns, 10 samples of each side: 7.22 to 7.20 us/op, no significant difference, with
+  the same bytes and 101 allocs/op. Apple M1 Max (10 cores), macOS 26.7.3 (Darwin 25.6.0), Go 1.26.0
+  darwin/arm64, GOMAXPROCS 10, load average 7.8 before, 4.7 between and 3.2 after the runs.
+- The hooks of the Socket.IO layer (roadmap 2.4, stage 2.4S). The server calls `Options.Hooks` for
+  CONNECTs, events, emits, acknowledgements, broadcasts, overflows and the end of a socket, with
+  one End for each Start, under none of its locks and off the goroutine that reads the connection.
+  The middleware and handlers get the values of the context that the Start hook returned.
+  `ChainHooks` combines hooks, `LoggingHooks` writes the records of `docs/OBSERVABILITY.md`, which
+  every server has, and `Namespace.Hooks` returns the hooks of the server with every field set, for
+  the adapters of other modules. `Server.Shutdown` waits for the hooks of both layers that report a
+  connection, from its handshake to its end, as for handlers. For those of Engine.IO it does so with
+  and without `Options.Engine.Hooks`: a handshake is either refused with 503 or awaited with its
+  session.
+- `engineio.RejectServerClosed`: a handshake that comes after `engineio.Server.Close`, or after
+  `Shutdown` or `Close` of a Socket.IO server began, is answered 503 before its `RequestChecker`,
+  and has the hooks and the record of a rejected handshake, with the result `closed`.
+- `BenchmarkEventDispatch` has the sub-benchmarks `logging-hooks-at-error` and `recording-hooks`.
+  Against the server without hooks (`9ab5b8c1`), 20 samples of each side in turns: `no-hooks`
+  7570 to 7513 ns/op, 12543 to 12719 B/op and 101 allocs/op on both sides. In a run of 10 samples,
+  `no-hooks` has 7488, `logging-hooks-at-error` 7547 and `recording-hooks` 7534 ns/op, with the same
+  bytes and allocations. Apple M1 Max (10 cores), macOS 26.7.3 (Darwin 25.6.0), Go 1.26.0
+  darwin/arm64, GOMAXPROCS 10, load average 4.2 before and 5.8 between the two runs.
+- Payload previews of a Socket.IO server need only `Options.Engine.PayloadPreviewBytes`. The
+  credentials of a CONNECT are never shown, and `Options.PreviewExclude` names namespaces whose
+  packets have no preview in either direction, attachments included.
+- The constants `DisconnectReason...` for the reasons of `Namespace.OnDisconnect`,
+  `AdapterResultOK` and `AdapterResultError`, and `ErrUnknownNamespace`, the error of a CONNECT to a
+  namespace that the application has not created.
+- `MemoryAdapter`, the `AdapterFactory` that a nil `Options.Adapter` selects, for a factory that
+  wraps it.
+- `Namespace.Logger` (roadmap 2D-R) returns the logger of the server, for the records of an
+  adapter or another extension, also in the `AdapterFactory`. It is `Options.Logger`, else
+  `Options.Engine.Logger`, else `logger.Log`; the root and its Engine.IO server use the same one.
+- The official Socket.IO v5 test suite (32 tests, `socketio/socket.io` at `867e752`) runs against
+  `Server` in `make conformance` and in CI (roadmap 2.3, stage S5). So do a `socket.io-client`
+  that goes through a `Shutdown` and a restart of the server without code of its own, and a
+  comparison of `RemoteSocket.Handshake` with that of `socket.io` 4.8.4 on `engine.io` 6.6.13.
+- `BenchmarkPollingDrain` and `BenchmarkEventDispatch/no-hooks`: one event of 64 characters with an
+  acknowledgement, from the message to the queued answer, without a transport and without the
+  start of the goroutine of the socket. It is the baseline for the hooks of stage 2.4S:
+  7509 ns/op (median of 10; 7461 to 7558), 12543 B/op and 101 allocs/op at `9ab5b8c1`. Apple M1
+  Max (10 cores), macOS 26.7.3 (Darwin 25.6.0), Go 1.26.0 darwin/arm64, GOMAXPROCS 10, with
+
+  ```sh
+  go test -run '^$' -bench '^BenchmarkEventDispatch$' -benchmem -count 10 .
+  ```
+
+  The machine was not idle: the load average was 10.6 before and 9.9 after, most of it system
+  services (`fseventsd` at 1.7 cores, XProtect). A second run a minute later gave a median of
+  7503 ns/op and the same bytes and allocations.
+- Commands on a selection of sockets (roadmap stage 5, B2). `Namespace.Commands` returns the
+  `SocketCommander` of the adapter, an optional capability that the in-memory adapter has:
+  `SocketsJoin`, `SocketsLeave` and `DisconnectSockets`, which ends the sockets or closes their
+  connections. `LocalCommander`, which `Namespace.LocalSockets` implements, applies a command to
+  one socket for an adapter of another module.
+- `BroadcastOperator.SendPacket` broadcasts an event with any number of arguments.
+- `Socket.Flush` waits until the messages queued before it are written, so that a sender can stay
+  below the limits of the outbound queue.
+- The state of a socket (roadmap 2.3, stage S3). `Socket.Handshake` returns a copy of the
+  request that opened the connection, which an upgrade does not change, and the `auth` payload;
+  `RemoteHeader` and `URL` return its header and URL, `RemoteAddr` and `LocalAddr` the addresses
+  of the current transport connection. `SetData` stores a value with the socket and `Data`
+  returns it. `Socket.Rooms`, `Socket.LeaveAll` and `Socket.To`, which leaves the sender out;
+  `Namespace.RoomLen` and `Namespace.Sockets`, which ask the adapter.
+- `LocalSockets.Snapshot`, and with it `FetchSockets` of the in-memory adapter, returns the
+  handshake with the names and value forms of Node, without `auth`, `authorization`, `cookie`
+  and `proxy-authorization`, and the value of `SetData` as JSON. A value without an encoding
+  gives an entry without data and one `socketio: unhandled error` record.
+- `Namespace.OnError` (roadmap 2.3, stage S2) gets the failures that no caller gets: the error of
+  an event handler, a payload that does not decode, an event without a handler, a result that
+  cannot be sent and the error of `OnConnect`. The record of a failure that it gets is DEBUG, any
+  other WARN. The record of a payload that does not decode has the position and the Go type and
+  no value of the payload.
+- `AckError`. A handler that returns one, also wrapped, answers with its code and message in place
+  of `internal_error`, and `AckEvent.EmitWithAck` returns the failure of the peer as one.
+- `Event.PlainAck` and `AckEvent.PlainAck` return a descriptor whose acknowledgement has the
+  results alone, as in v1. A Node client that calls `emitWithAck()` needs it: the promise has the
+  first argument only, which is `null` for an error-first success.
+- `ConnectError` rejects a client with `data`, which a Node client reads as `err.data`.
+- `Socket.Close` ends every namespace of a client connection, writes what is queued and then
+  closes the connection, after `Options.Engine.PingTimeout` at the latest (roadmap 2.3, stage
+  S4). The client gets a DISCONNECT in each namespace and does not connect again by itself.
+  `Server.Count` returns the number of open connections.
+- `Server.Shutdown` returns when its context ends also while an `Adapter.Close`, a `SessionClose`
+  hook of Engine.IO or a log handler blocks, with every socket ended; a later
+  `Shutdown` or `Close` waits for that one and returns its error. The adapters of different
+  namespaces are closed at the same time.
+- `engineio.Lifecycle.SetCloseReason` records the reason of an end that the owner of the
+  connection carries out later. The close reason of a connection that `Socket.Close` or
+  `Server.Shutdown` ends no longer depends on whether the client leaves first.
+- Events, acknowledgements, rooms and broadcasts of the server (roadmap 2.3, stage S1b).
+  `Event.Handle`, `AckEvent.Handle` and `Namespace.OnRaw` handle the events of the clients:
+  those of one socket one after another in the order of arrival, on a goroutine that exists
+  only while there is an event. A client that asks for an acknowledgement gets `[null, ...]`
+  or an error with the code `internal_error`, `invalid_payload` or `unknown_event`.
+  `Event.Emit`, `AckEvent.EmitWithAck` and `Socket.RequestAck` send to one socket, with one
+  end for each request: the answer, `Options.AckTimeout`, its `ctx` or the end of the socket.
+  A namespace uses an acknowledgement ID once for all its sockets, so an answer that a client
+  sends after it has connected again completes no other request.
+- `Socket.Join`, `Socket.Leave` and `Event.EmitTo`. A broadcast is encoded once and its
+  recipients share the bytes. `Namespace.LocalSockets` reaches the sockets that every
+  middleware has accepted. A room joined in a middleware takes effect when all have passed,
+  and what a broadcast sends before the CONNECT ack waits behind it.
+- `Options.HandlerQueueEvents` (1024) and `HandlerQueueBytes` (8 MiB) bound the events of a
+  socket that wait for its handler. One more closes the connection with `handler queue full`;
+  so does the 65th socket of a connection that has ended and whose handler still runs.
 - `Namespace.Use` and `Auth` authenticate a client, `Namespace.OnConnect` accepts or rejects
   it before it gets its CONNECT ack, and `Namespace.OnDisconnect` runs once for each socket
   whose `OnConnect` returned nil (roadmap 2.3, stage SC). An error rejects the client with a
@@ -25,7 +142,7 @@ are recorded in Git commits and PRs; see the [contribution policy](../CONTRIBUTI
 - The server accepts clients (roadmap 2.3, stage S1a). `Server.ServeHTTP` is the Engine.IO
   endpoint. A CONNECT to a namespace that `Server.Namespace` has created is answered with a
   new socket ID, one to any other name with a CONNECT_ERROR `Invalid namespace` and a WARN
-  record. Events and acknowledgements that arrive are dropped with a DEBUG record.
+  record.
 - `Socket.Context`, with the values of the context of the handshake request and cancelled
   when the socket ends; `Socket.Connected`; `Socket.Disconnect`, which sends a DISCONNECT
   behind the packets already sent, also past a full queue, and leaves the session open;
@@ -41,6 +158,15 @@ are recorded in Git commits and PRs; see the [contribution policy](../CONTRIBUTI
   with the reason of the transport (`docs/V2_PROTOCOL.md`).
 - `Server.Shutdown` sends what is queued until its deadline, closes the sessions without a
   DISCONNECT and answers new handshakes with 503; `Server.Close` discards the queues.
+- The Engine.IO hooks (roadmap 2.4E). `engineio.Server` calls every field of
+  `Options.Hooks`: one start and one terminal call for each handshake, session and upgrade, and
+  a call for each rejected request, packet, `PING` and `PONG`. `ChainHooks` and `LoggingHooks`
+  have their behaviour, and the server installs `LoggingHooks` for its logger, which adds the
+  records `engineio: upgrade start` and `upgrade end` (DEBUG), and `handshake start`,
+  `handshake end`, `packet`, `ping` and `pong` (TRACE). `Options.PayloadRedactor` with the types
+  `PayloadRedactor`, `PacketPayload` and `Direction` fills `PacketInfo.Preview`. New constants
+  name the upgrade results (`UpgradeResult`) and the reasons of a rejected request (`Reject...`).
+  `docs/OBSERVABILITY.md` states the contract.
 - `NewServer`, `Server.Namespace`, `Server.Shutdown` and `Server.Close` have a body for
   namespaces and their adapters (roadmap 2.3, stage S0N). `Server.Namespace` creates a
   namespace once with the `Options.Adapter` factory, waits for a creation in progress until
@@ -49,9 +175,7 @@ are recorded in Git commits and PRs; see the [contribution policy](../CONTRIBUTI
   error is closed exactly once, also when the factory returns after `Shutdown` or `Close`
   began; one returned together with an error stays with the factory. A nil
   `Options.Adapter` selects the in-memory adapter. `Namespace.LocalSockets` is not nil for a
-  namespace of a server; it does not reach the sockets yet, so `Deliver` returns
-  `ErrSocketClosed` and `Snapshot` false. The operations that register a handler, emit,
-  broadcast or change rooms return `ErrNotImplemented`.
+  namespace of a server.
 - The godoc of `Adapter` and `LocalSockets` states the lock rule for adapters: `AddAll`,
   `Del`, `DelAll` and `SocketRooms` neither block nor call `LocalSockets`, and an adapter
   holds no lock that they need while it calls `LocalSockets`. Methods called after `Close`
@@ -150,7 +274,7 @@ are recorded in Git commits and PRs; see the [contribution policy](../CONTRIBUTI
   `ErrUnexpectedFrame`, `ErrAttachmentTimeout`. The codec comes from the
   `_experiments/sio5-codec` module, which this change deletes together with its tests,
   fuzz targets and Node oracle (now `parser/testdata/oracle`, pinned to
-  `socket.io-parser` 4.2.7). Nothing in the root package calls it yet.
+  `socket.io-parser` 4.2.7). The sessions of `Server` use it.
 - `make conformance` also runs `socket.io-client` 4.8.4 against `Server` (roadmap 2.3, stage
   SN), over polling, over websocket and with the upgrade: how a client connects, authenticates,
   is rejected and leaves, and when it connects again.
@@ -236,6 +360,36 @@ are recorded in Git commits and PRs; see the [contribution policy](../CONTRIBUTI
 
 ### Changed
 
+- A polling POST may have any `Content-Type`, or none, except `application/octet-stream`, as on the
+  Node server. Before, it needed `text/plain` with the charset UTF-8, so that `python-socketio`, which
+  sends no charset, could not connect over polling.
+- `engineio/transport/websocket`: `Close` ends an open connection with a close frame without a
+  status and a FIN, as the Node server does, and closes the socket when the peer has closed its
+  end, at most two seconds later. Before, it closed the socket at once.
+- A `PONG` counts only as the answer to a `PING` that was written (roadmap 2.4E). A polling
+  client that sends `PONG`s and never polls loses its session with `ping timeout`; before, it
+  kept the session and each `pingInterval` added a goroutine that waited to send a `PING`.
+- `engineio.Server.Accept` returns a session only when its `ConnInitor` has returned. Before, it could
+  return a websocket session earlier, and `Conn.Context` raced with the `SetContext` of the `ConnInitor`.
+- A polling handshake that ends without `OPEN`, because the deadline of its request has passed or its
+  session was closed, is answered with HTTP 400 and code 3, and has one `RequestRejected`, with the
+  reason `init`. Before, the answer after the deadline was a `NOOP` with status 200, so that the
+  client waited for its own timeout, and a session closed by `ConnInitor` had a second
+  `RequestRejected`, with `unknown sid`.
+- A polling handshake whose request ends before the `OPEN` packet is in its answer fails, and a
+  session whose `ConnInitor` panics is closed, also on websocket; both leave the server. Before, such
+  a polling session waited for ever for a poll that could not come.
+- Every `engineio: request rejected` record of a request with a `sid` has it. A refused polling
+  POST has such a record, at DEBUG, with the reason `content type`, `too large` or `post`, and a poll
+  after the one with the reason `flush` has `flush again`.
+- The records of an `engineio.Server` have the context of the request, session or upgrade, with
+  the values that the hooks added, so that a log handler finds the trace; before, they had
+  `context.Background()`.
+- A session whose `OPEN` packet is larger than `MaxPayload` on websocket ends with `transport
+  error`; before, with `forced close`.
+- A client leaves all detail about a redirect to a URL that does not parse out of its records,
+  redacts errors inside groups and `slog.LogValuer` values, searches at most 8 KiB of an error text
+  for credentials, and logs no failure to read a response that it has cancelled itself.
 - The polling connections of an `engineio.Server` log to `Options.Logger` (roadmap 2D). Before,
   their records went to `logger.Log`, that is to `slog.Default()`, whatever logger the server
   had. The options and the transports of the caller are not changed. `packet.Encoder` logs
@@ -253,8 +407,7 @@ are recorded in Git commits and PRs; see the [contribution policy](../CONTRIBUTI
   and the fragment of a URL, and `engineio: parse url failed` has no detail; the errors
   returned to the caller are unchanged.
 - The default of `Options.OutboundQueueGroups` is 1024 (was 64): everything emitted within
-  one poll round trip has to fit into the queue. The queue itself does not exist yet: the
-  server has no sessions.
+  one poll round trip has to fit into the queue.
 - A server without `engineio.Options.Transports` reads each websocket connection through a
   buffer of 4 KiB (stage 2.3); before, it read unbuffered, which `websocket.Default` and a
   zero `ReadBufferSize` of a transport in `Transports` still do. `BenchmarkWebsocketRead`
@@ -449,6 +602,33 @@ are recorded in Git commits and PRs; see the [contribution policy](../CONTRIBUTI
 
 ### Fixed
 
+- A websocket connection over TLS whose peer does not read is closed at most two seconds after
+  `Close`, as over TCP. Before, it could stay open for six, because `crypto/tls` gives its
+  `close_notify` five seconds.
+- A `SessionOpen` hook that ends its goroutine, as `t.FailNow` does, closes the session. Before, the
+  session stayed in the server for ever, and an upgrade request for it was never answered.
+- However many upgrades of a polling session fail after their probe, one goroutine with one `NOOP`
+  waits for the next poll. Before, each of them left one until that poll or the end of the session.
+- The `NOOP`s that answer the polls of a connection which an upgrade has paused, or whose request has
+  reached its deadline, no longer pile up behind a slow `PacketWrite`: such a poll ends when the hook
+  has had its `NOOP`.
+- A client that sent `UPGRADE` while the body of a POST was not complete held the upgrade, its
+  websocket connection and `SessionClose` until the read deadline of the body, without a bound behind a
+  `ResponseWriter` that has none, also when the session was closed meanwhile. The upgrade does not wait
+  for such a body any more, and drops it; one that waits for the application or for a write ends when
+  the session closes.
+- A CONNECT or DISCONNECT whose namespace ends the packet without a comma, such as `0/random`, is
+  read as by Node. Before, it closed the connection as malformed. The official Socket.IO v5 test
+  suite sends such packets.
+- A client that moves from polling to websocket notices at once that the server closes the
+  session. The websocket connection stays open for its `UPGRADE`, for at most
+  `Options.UpgradeTimeout`; before, `socket.io-client` could read the close of it first, give the
+  upgrade up and stay connected until its own ping timeout.
+- A POST that arrives while the server has not answered another one ends the session with
+  `transport error`, as on the Node server. Before, it was only refused: a `PONG` in it was lost,
+  and the session sent no `PING` and ended after `PingTimeout`.
+- On macOS a Node client that was sending could miss that the server closed the websocket
+  connection, and stayed connected until its ping timeout.
 - `websocket.Transport.Dial` leaves the fragment of a URL out of the request; before, a server
   read it as a part of the last query parameter and answered 400.
 - `polling.Transport.Dial` returns a nil `transport.Conn` with its error; before, it was a nil

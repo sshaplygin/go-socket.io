@@ -1,11 +1,11 @@
 package polling
 
 import (
-	"log/slog"
 	"net/http"
 	"net/http/httptest"
 	"os"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -13,11 +13,9 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"github.com/sshaplygin/go-socket.io/v2/engineio/frame"
-	"github.com/sshaplygin/go-socket.io/v2/engineio/internal/logtest"
+	"github.com/sshaplygin/go-socket.io/v2/engineio/internal"
 	"github.com/sshaplygin/go-socket.io/v2/engineio/packet"
 )
-
-const rejected = "engineio: request rejected"
 
 func pollRequest(method string) *http.Request {
 	r := httptest.NewRequest(method, "/?transport=polling&EIO=4&sid=abc", nil)
@@ -31,13 +29,29 @@ func handshakeConn() *serverConn {
 	return newServerConn(Default, httptest.NewRequest(http.MethodGet, "/?transport=polling&EIO=4", nil))
 }
 
-// TestServerBadMethod checks the invalid-method answer: HTTP 400 with the Engine.IO
-// error body code 3, and one request-rejected record.
-func TestServerBadMethod(t *testing.T) {
-	rec := logtest.NewRecorder()
-	logtest.SetDefault(t, rec)
+// rejections keeps the reasons of the requests that a connection answers with an error, as it
+// tells them to its server.
+type rejections struct {
+	mu      sync.Mutex
+	reasons []string
+}
 
-	conn := handshakeConn()
+func (l *rejections) of(t *testing.T, c *serverConn) *serverConn {
+	internal.SetRejected(c, func(r *http.Request, reason string, err error) {
+		l.mu.Lock()
+		defer l.mu.Unlock()
+		assert.Equal(t, "abc", r.URL.Query().Get("sid"))
+		assert.Equal(t, reason == "flush" || reason == "flush again", err != nil)
+		l.reasons = append(l.reasons, reason)
+	})
+	return c
+}
+
+// TestServerBadMethod checks the invalid-method answer: HTTP 400 with the Engine.IO
+// error body code 3, and the one rejection.
+func TestServerBadMethod(t *testing.T) {
+	var got rejections
+	conn := got.of(t, handshakeConn())
 	w := httptest.NewRecorder()
 	conn.ServeHTTP(w, pollRequest(http.MethodPut))
 
@@ -45,19 +59,13 @@ func TestServerBadMethod(t *testing.T) {
 	assert.JSONEq(t, `{"code":3,"message":"Bad request"}`, w.Body.String())
 	assert.Equal(t, "application/json", w.Header().Get("Content-Type"))
 
-	got := rec.Find(rejected)
-	require.Len(t, got, 1)
-	assert.Equal(t, "bad method", got[0]["reason"])
-	assert.Equal(t, slog.LevelWarn.String(), got[0]["level"])
-	assert.Equal(t, "polling", got[0]["transport"])
-	assert.Equal(t, "192.0.2.1:4000", got[0]["remote_addr"])
-	assert.Equal(t, "abc", got[0]["sid"])
+	require.Equal(t, []string{"bad method"}, got.reasons)
 }
 
-// TestServerFlushLevels checks the record that a failed poll leaves: reason "flush", at WARN
-// for an overlapping poll and for the first report of a passed write deadline and at DEBUG
-// for its repeats; reason "unknown sid" at DEBUG once the connection has ended.
-func TestServerFlushLevels(t *testing.T) {
+// TestServerFlushReasons checks the reason of a failed poll: "flush" for an overlapping poll and
+// for the first report of a passed write deadline, "flush again" for its repeats, and "unknown
+// sid" once the connection has ended.
+func TestServerFlushReasons(t *testing.T) {
 	poll := func(conn *serverConn, status int) {
 		w := httptest.NewRecorder()
 		conn.ServeHTTP(w, pollRequest(http.MethodGet))
@@ -67,52 +75,36 @@ func TestServerFlushLevels(t *testing.T) {
 	expired := func(conn *serverConn) {
 		require.NoError(t, conn.SetWriteDeadline(time.Now().Add(-time.Second)))
 	}
-	levels := func(rec *logtest.Recorder) (out []string) {
-		for _, m := range rec.Find(rejected) {
-			assert.Equal(t, "abc", m["sid"])
-			if m["reason"] == "flush" {
-				assert.NotEmpty(t, m["err"])
-			}
-			out = append(out, m["reason"]+" "+m["level"])
-		}
-		return out
-	}
-	warn, debug, unknown := "flush "+slog.LevelWarn.String(), "flush "+slog.LevelDebug.String(), "unknown sid "+slog.LevelDebug.String()
-
 	t.Run("failure then repeat", func(t *testing.T) {
-		rec := logtest.NewRecorder()
-		logtest.SetDefault(t, rec)
-		conn := handshakeConn()
+		var got rejections
+		conn := got.of(t, handshakeConn())
 		expired(conn)
 		poll(conn, failed)
 		poll(conn, failed)
-		assert.Equal(t, []string{warn, debug}, levels(rec))
+		assert.Equal(t, []string{"flush", "flush again"}, got.reasons)
 	})
 
 	t.Run("closed", func(t *testing.T) {
-		rec := logtest.NewRecorder()
-		logtest.SetDefault(t, rec)
-		conn := handshakeConn()
+		var got rejections
+		conn := got.of(t, handshakeConn())
 		require.NoError(t, conn.Close())
 		poll(conn, refused)
-		assert.Equal(t, []string{unknown}, levels(rec))
+		assert.Equal(t, []string{"unknown sid"}, got.reasons)
 	})
 
 	t.Run("failed then closed", func(t *testing.T) {
-		rec := logtest.NewRecorder()
-		logtest.SetDefault(t, rec)
-		conn := handshakeConn()
+		var got rejections
+		conn := got.of(t, handshakeConn())
 		expired(conn)
 		poll(conn, failed)
 		require.NoError(t, conn.Close())
 		poll(conn, refused)
-		assert.Equal(t, []string{warn, unknown}, levels(rec))
+		assert.Equal(t, []string{"flush", "unknown sid"}, got.reasons)
 	})
 
 	t.Run("failure of an accepted packet", func(t *testing.T) {
-		rec := logtest.NewRecorder()
-		logtest.SetDefault(t, rec)
-		conn := handshakeConn()
+		var got rejections
+		conn := got.of(t, handshakeConn())
 		done := make(chan struct{})
 		go func() { defer close(done); poll(conn, failed) }()
 		w, err := conn.NextWriter(frame.String, packet.MESSAGE) // returns once that poll waits
@@ -120,14 +112,13 @@ func TestServerFlushLevels(t *testing.T) {
 		expired(conn)
 		require.ErrorIs(t, w.Close(), os.ErrDeadlineExceeded)
 		<-done
-		assert.Equal(t, []string{warn}, levels(rec))
+		assert.Equal(t, []string{"flush"}, got.reasons)
 	})
 
 	// The overlap ends the connection; the waiting poll gets its last packet and no record.
 	t.Run("overlap", func(t *testing.T) {
-		rec := logtest.NewRecorder()
-		logtest.SetDefault(t, rec)
-		conn := handshakeConn()
+		var got rejections
+		conn := got.of(t, handshakeConn())
 		done := make(chan struct{})
 		go func() { defer close(done); conn.ServeHTTP(httptest.NewRecorder(), pollRequest(http.MethodGet)) }()
 		w, err := conn.NextWriter(frame.String, packet.MESSAGE) // returns once that poll waits
@@ -136,17 +127,16 @@ func TestServerFlushLevels(t *testing.T) {
 		require.ErrorContains(t, w.Close(), "overlap from client")
 		<-done
 		poll(conn, refused)
-		assert.Equal(t, []string{warn, unknown}, levels(rec))
+		assert.Equal(t, []string{"flush", "unknown sid"}, got.reasons)
 	})
 
 	t.Run("read failure then closed", func(t *testing.T) {
-		rec := logtest.NewRecorder()
-		logtest.SetDefault(t, rec)
-		conn := handshakeConn()
+		var got rejections
+		conn := got.of(t, handshakeConn())
 		require.NoError(t, conn.SetReadDeadline(time.Now().Add(-time.Second)))
 		require.Error(t, conn.FeedIn(strings.NewReader("4hello")))
 		require.NoError(t, conn.Close())
 		poll(conn, refused)
-		assert.Equal(t, []string{unknown}, levels(rec))
+		assert.Equal(t, []string{"unknown sid"}, got.reasons)
 	})
 }

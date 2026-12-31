@@ -6,10 +6,21 @@ package graph that parallel work (2.1 to 2.4) builds against. The G2 gate (ROADM
 explicitly not. Operations that need the runtime return `socketio.ErrNotImplemented`
 until their stage lands. Implemented are `RedactHandshake` (2.2), the creation and the end
 of namespaces (2.3S, stage S0N: `NewServer`, `Server.Namespace`, `Server.Shutdown`,
-`Server.Close` and a `Namespace.LocalSockets` that knows no socket), the sessions (2.3S,
+`Server.Close`), the sessions (2.3S,
 stage S1a: `Server.ServeHTTP`, `Socket.Context`, `Socket.Connected`, `Socket.SendPacket` and
-`Socket.Disconnect`) and the CONNECT task (2.3S, stage SC: `Namespace.Use`, `Auth`,
-`Namespace.OnConnect` and `Namespace.OnDisconnect`).
+`Socket.Disconnect`), the CONNECT task (2.3S, stage SC: `Namespace.Use`, `Auth`,
+`Namespace.OnConnect` and `Namespace.OnDisconnect`) and the events, acknowledgements, rooms
+and broadcasts of the server (2.3S, stage S1b: the methods of `Event` and `AckEvent` except
+`HandleClient`, `Namespace.OnRaw`, `Socket.RequestAck`, `Socket.Join`, `Socket.Leave` and
+`Namespace.LocalSockets`), the state of a socket (2.3S, stage S3: `Socket.Handshake`,
+`Socket.RemoteHeader`, `Socket.RemoteAddr`, `Socket.LocalAddr`, `Socket.URL`, `Socket.Rooms`,
+`Socket.LeaveAll`, `Socket.To`, `SetData`, `Data`, `Namespace.RoomLen`, `Namespace.Sockets`), the
+errors of the application (2.3S, stage S2: `Namespace.OnError`, `AckError`, `ConnectError` and
+`PlainAck` of both descriptors), the close of a connection by the application (2.3S, stage S4:
+`Socket.Close` and `Server.Count`), the commands of the Admin UI (5L-B, stage B2:
+`Namespace.Commands`, `BroadcastOperator.SendPacket` and `Socket.Flush`), the factory of the
+in-memory adapter (5L-B, stage B3: `MemoryAdapter`) and the observation of the server (5L-B,
+stage B1: `Server.Observe`, `Server.Snapshot`, `Server.Namespaces` and `Socket.Snapshot`).
 Behaviour is specified in
 [ROADMAP.md](ROADMAP.md) (sections 2.0 to 2.4) and, once it exists, in the godoc of each
 declaration. This file lists signatures and does not restate behaviour. A signature
@@ -34,12 +45,14 @@ from the declaration, and `make graph` checks the package graph.
 | --- | --- | --- |
 | `event.go` | `NewEvent` | `NewEvent[T any](name string) Event[T]` |
 | `event.go` | `Event.Name` | `(Event[T]) Name() string` |
+| `event.go` | `Event.PlainAck` | `(Event[T]) PlainAck() Event[T]`; a copy |
 | `event.go` | `Event.Handle` | `(Event[T]) Handle(*Namespace, func(ctx, *Socket, T) error) error` |
 | `event.go` | `Event.HandleClient` | `(Event[T]) HandleClient(ClientRegistration, func(ctx, Endpoint, T) error) error` |
 | `event.go` | `Event.Emit` | `(Event[T]) Emit(ctx, Endpoint, T) error` |
 | `event.go` | `Event.EmitTo` | `(Event[T]) EmitTo(ctx, BroadcastOperator, T) (BroadcastResult, error)` |
 | `event.go` | `NewAckEvent` | `NewAckEvent[T, R any](name string) AckEvent[T, R]` |
 | `event.go` | `AckEvent.Name` | `(AckEvent[T, R]) Name() string` |
+| `event.go` | `AckEvent.PlainAck` | `(AckEvent[T, R]) PlainAck() AckEvent[T, R]`; a copy |
 | `event.go` | `AckEvent.Handle` | `(AckEvent[T, R]) Handle(*Namespace, func(ctx, *Socket, T) (R, error)) error` |
 | `event.go` | `AckEvent.HandleClient` | `(AckEvent[T, R]) HandleClient(ClientRegistration, func(ctx, Endpoint, T) (R, error)) error` |
 | `event.go` | `AckEvent.EmitWithAck` | `(AckEvent[T, R]) EmitWithAck(ctx, Endpoint, T) (R, error)` |
@@ -57,17 +70,39 @@ from the declaration, and `make graph` checks the package graph.
 | `server.go` | `Server.Namespace` | `(*Server) Namespace(ctx, name string) (*Namespace, error)`; the creating call (ROADMAP 2.2 *Readiness*) |
 | `server.go` | `Server.Shutdown` | `(*Server) Shutdown(ctx) error` |
 | `server.go` | `Server.Close` | `(*Server) Close() error` |
+| `server.go` | `Server.Count` | `(*Server) Count() int`; open Engine.IO sessions |
 | `server.go` | `Server.ServeHTTP` | `(*Server) ServeHTTP(http.ResponseWriter, *http.Request)`; implements `http.Handler`; the Engine.IO endpoint |
 | `server.go` | `Server` | server type |
 | `namespace.go` | `Namespace.Name` | `(*Namespace) Name() string` |
 | `namespace.go` | `Namespace.Use` | `(*Namespace) Use(Middleware) error` |
 | `namespace.go` | `Namespace.OnConnect` | `(*Namespace) OnConnect(func(ctx, *Socket) error) error`; one function per namespace |
 | `namespace.go` | `Namespace.OnDisconnect` | `(*Namespace) OnDisconnect(func(ctx, *Socket, reason string)) error`; one function per namespace |
+| `namespace.go` | `Namespace.OnError` | `(*Namespace) OnError(func(ctx, *Socket, error)) error`; one function per namespace |
 | `namespace.go` | `Namespace.OnRaw` | `(*Namespace) OnRaw(RawHandler) error` |
 | `namespace.go` | `Namespace.To` | `(*Namespace) To(...Room) BroadcastOperator` |
-| `namespace.go` | `Namespace.Hooks` | `(*Namespace) Hooks() *Hooks`; nil-safe, for adapters in other modules |
+| `namespace.go` | `Namespace.Hooks` | `(*Namespace) Hooks() *Hooks`; never nil and every field is set, for adapters in other modules |
 | `namespace.go` | `Namespace.LocalSockets` | `(*Namespace) LocalSockets() LocalSockets`; nil-safe, the adapter's seam to local sockets |
-| `namespace.go` | `Namespace.Logger` | `(*Namespace) Logger() *slog.Logger`; nil-safe |
+| `namespace.go` | `Namespace.Logger` | `(*Namespace) Logger() *slog.Logger`; the logger of the server (2D: `Options.Logger`, else `Options.Engine.Logger`, else `logger.Log`), nil for a nil or zero `Namespace` |
+| `rooms.go` | `Namespace.RoomLen` | `(*Namespace) RoomLen(ctx, Room) (int, error)`; cluster-wide |
+| `rooms.go` | `Namespace.Sockets` | `(*Namespace) Sockets(ctx, ...Room) ([]SocketID, error)`; cluster-wide |
+| `commands.go` | `Namespace.Commands` | `(*Namespace) Commands() SocketCommander`; nil when the adapter has no such capability |
+| `commands.go` | `BroadcastOperator.SendPacket` | `(BroadcastOperator) SendPacket(ctx, parser.Packet) (BroadcastResult, error)` |
+| `commands.go` | `Socket.Flush` | `(*Socket) Flush(ctx) error`; waits until the queued messages are written |
+| `commands.go` | `SocketCommander` | optional capability of an `Adapter`: `SocketsJoin(ctx, BroadcastOptions, []Room) (CommandResult, error)`; `SocketsLeave(ctx, BroadcastOptions, []Room) (CommandResult, error)`; `DisconnectSockets(ctx, BroadcastOptions, closeSession bool) (CommandResult, error)` |
+| `commands.go` | `CommandResult` | `{LocalSockets int; Published bool}` |
+| `commands.go` | `LocalCommander` | implemented by the value of `Namespace.LocalSockets`: `Join(SocketID, []Room) error`; `Leave(SocketID, []Room) error`; `Disconnect(SocketID, closeSession bool) error` |
+| `observer.go` | `Server.Observe` | `(*Server) Observe(Observer) (func(), error)`; the function ends the registration |
+| `observer.go` | `Server.Snapshot` | `(*Server) Snapshot(limit int, include ...*Socket) Snapshot` |
+| `observer.go` | `Server.Namespaces` | `(*Server) Namespaces() []NamespaceInfo`; sorted by name |
+| `local.go` | `Socket.Snapshot` | `(*Socket) Snapshot() RemoteSocket`; also after the end of the socket |
+| `observer.go` | `Observer` | `{Notify func(Observation); Events bool}` |
+| `observer.go` | `Observation` | `{Kind ObservationKind; Watermark Watermark; Time time.Time; Info SocketInfo; Socket *Socket; Rooms []Room; Room Room; Reason string; Packet parser.Packet}` |
+| `observer.go` | `ObservationKind` | `type ObservationKind int`; constants below |
+| `observer.go` | `ObserveNamespaceCreated`, `ObserveSocketConnected`, `ObserveSocketDisconnected`, `ObserveRoomJoined`, `ObserveRoomLeft`, `ObserveDataUpdated`, `ObserveEventReceived`, `ObserveEventSent` | the kinds of `ObservationKind`; the last two only for `Observer.Events` |
+| `observer.go` | `Watermark` | `type Watermark uint64`; the order of the state changes of one `Server` |
+| `observer.go` | `Snapshot` | `{Watermark Watermark; Namespaces []NamespaceInfo; Sockets []SocketSnapshot}` |
+| `observer.go` | `SocketSnapshot` | `{Info SocketInfo; Socket *Socket; Rooms []Room}` |
+| `observer.go` | `NamespaceInfo` | `{Name string; Sockets int}` |
 | `namespace.go` | `Namespace` | namespace type |
 | `namespace.go` | `Middleware` | `func(ctx, *Socket, json.RawMessage) error` |
 | `namespace.go` | `Auth` | `Auth[T any](func(ctx, *Socket, T) error) Middleware`; nil for a nil function |
@@ -80,33 +115,50 @@ from the declaration, and `make graph` checks the package graph.
 | `socket.go` | `Socket.Context` | `(*Socket) Context() context.Context`; the lifecycle context |
 | `socket.go` | `Socket.Connected` | `(*Socket) Connected() bool` |
 | `socket.go` | `Socket.Disconnect` | `(*Socket) Disconnect() error` |
+| `socket.go` | `Socket.Close` | `(*Socket) Close() error`; the whole connection, after the queued messages |
 | `socket.go` | `Socket.SendPacket` | `(*Socket) SendPacket(ctx, parser.Packet) error` |
 | `socket.go` | `Socket.RequestAck` | `(*Socket) RequestAck(ctx, parser.Packet) (parser.Arguments, error)` |
 | `socket.go` | `Socket.Join` | `(*Socket) Join(...Room) error` |
 | `socket.go` | `Socket.Leave` | `(*Socket) Leave(...Room) error` |
+| `rooms.go` | `Socket.Rooms` | `(*Socket) Rooms() []Room` |
+| `rooms.go` | `Socket.LeaveAll` | `(*Socket) LeaveAll() error`; keeps the room of the socket ID |
+| `rooms.go` | `Socket.To` | `(*Socket) To(...Room) BroadcastOperator`; without the socket itself |
+| `handshake.go` | `Socket.Handshake` | `(*Socket) Handshake() Handshake`; a copy, not redacted |
+| `handshake.go` | `Socket.RemoteHeader` | `(*Socket) RemoteHeader() http.Header` |
+| `handshake.go` | `Socket.URL` | `(*Socket) URL() url.URL` |
+| `handshake.go` | `Socket.RemoteAddr`, `Socket.LocalAddr` | `(*Socket) RemoteAddr() net.Addr`; `(*Socket) LocalAddr() net.Addr`; of the current transport connection |
+| `handshake.go` | `Handshake` | `{Headers http.Header; Time time.Time; Address string; XDomain, Secure bool; URL url.URL; Query url.Values; Auth json.RawMessage}` |
+| `data.go` | `SetData` | `SetData[T any](*Socket, T)` |
+| `data.go` | `Data` | `Data[T any](*Socket) (T, bool)` |
 | `socket.go` | `Room` | `type Room string` |
 | `socket.go` | `SocketID` | `type SocketID = Room`, so `nsp.To("room").Except(s.ID())` compiles |
 | `adapter.go` | `Adapter` | `AddAll(SocketID, []Room)`; `Del(SocketID, Room)`; `DelAll(SocketID)`; `Broadcast(ctx, parser.Packet, BroadcastOptions) (BroadcastResult, error)`; `Sockets(ctx, []Room) ([]SocketID, error)`; `SocketRooms(SocketID) []Room`; `FetchSockets(ctx, BroadcastOptions) ([]RemoteSocket, error)`; `ServerSideEmit(ctx, string, ...any) error`; `Close() error` |
 | `adapter.go` | `LocalSockets` | `Deliver(ctx, SocketID, parser.Packet) error`; `Snapshot(SocketID) (RemoteSocket, bool)` |
 | `adapter.go` | `AdapterFactory` | `func(ctx, nsp *Namespace) (Adapter, error)` |
 | `adapter.go` | `BroadcastOptions` | `{Rooms, Except []Room; Flags BroadcastFlags}` |
+| `memory.go` | `MemoryAdapter` | `MemoryAdapter(ctx, *Namespace) (Adapter, error)`; the `AdapterFactory` of a nil `Options.Adapter` (added by 5L-B, stage B3) |
 | `adapter.go` | `RedactHandshake` | `RedactHandshake(json.RawMessage) (json.RawMessage, error)`; drops `auth` and the three headers (names compared without case), keeps every other member byte for byte; nil yields nil, a value that is not an object an error |
 | `adapter.go` | `BroadcastFlags` | `{Local bool}`; other flags are later additive fields, so literals use field names |
 | `adapter.go` | `RemoteSocket` | `{ID SocketID; Rooms []Room; Handshake, Data json.RawMessage}`; `Handshake` omits `auth` and three headers only (see *Frozen at G2*), `Data` is nil or valid JSON |
-| `options.go` | `Options` | `{Logger *slog.Logger; Engine engineio.Options; Hooks *Hooks; Adapter AdapterFactory; AckTimeout time.Duration; OutboundQueueGroups, OutboundQueueBytes, HandlerQueueEvents, HandlerQueueBytes, MaxPendingAcks, MaxAttachments, MaxEventBytes, MaxConcurrentConnects int; AttachmentTimeout, ConnectTimeout time.Duration}`; defaults and units in the godoc |
+| `options.go` | `Options` | `{Logger *slog.Logger; Engine engineio.Options; Hooks *Hooks; Adapter AdapterFactory; AckTimeout time.Duration; OutboundQueueGroups, OutboundQueueBytes, HandlerQueueEvents, HandlerQueueBytes, MaxPendingAcks, MaxAttachments, MaxEventBytes, MaxConcurrentConnects int; AttachmentTimeout, ConnectTimeout time.Duration; PreviewExclude []string}`; defaults and units in the godoc; `PreviewExclude` in [OBSERVABILITY.md](OBSERVABILITY.md#previews-of-a-socketio-server) (2.4S) |
 | `options.go` | `Options.Normalize` | `(Options) Normalize() (Options, error)` |
-| `options.go` | `Hooks` | 16 fields, signatures below |
-| `options.go` | `ChainHooks` | `ChainHooks(...*Hooks) *Hooks`; the skeleton returns nil |
-| `options.go` | `LoggingHooks` | `LoggingHooks(*slog.Logger) *Hooks`; the skeleton returns nil |
+| `options.go` | `Hooks` | 16 fields, signatures below; behaviour in [OBSERVABILITY.md](OBSERVABILITY.md) (2.4S) |
+| `hooks.go` | `ChainHooks` | `ChainHooks(...*Hooks) *Hooks`; nil when no hook is set (2.4S) |
+| `hooks.go` | `LoggingHooks` | `LoggingHooks(*slog.Logger) *Hooks`; every field is set (2.4S) |
 | `options.go` | `SocketInfo` | `{SID, SocketID, Namespace string}` |
 | `options.go` | `EventInfo` | `{Socket SocketInfo; Event string; AckID uint64; NeedAck, HandlerFound bool}` |
 | `options.go` | `EventResult` | `{Result string; Err error; AckQueued bool; Duration time.Duration}` |
 | `options.go` | `EmitInfo` | `{Socket SocketInfo; Event string; AckID uint64}` |
 | `options.go` | `BroadcastInfo` | `{Namespace, Event string; Rooms, Except []Room; Local bool}` |
 | `options.go` | `AdapterMessage` | `{Namespace, Kind string; Bytes int}` |
-| `options.go` | result values | `EventResultOK`, `EventResultError`, `EventResultNoHandler`, `EventResultDecodeError`, `EventResultClosed`; `ConnectResultOK`, `ConnectResultError`, `ConnectResultUnknownNamespace`; `AckResultOK`, `AckResultTimeout`, `AckResultClosed`, `AckResultCanceled`, `AckResultError`; `AdapterMessageBroadcast`, `AdapterMessageRequest`, `AdapterMessageResponse` |
+| `options.go` | result values | `EventResultOK`, `EventResultError`, `EventResultNoHandler`, `EventResultDecodeError`, `EventResultClosed`; `ConnectResultOK`, `ConnectResultError`, `ConnectResultUnknownNamespace`; `AckResultOK`, `AckResultTimeout`, `AckResultClosed`, `AckResultCanceled`, `AckResultError`; `AdapterMessageBroadcast`, `AdapterMessageRequest`, `AdapterMessageResponse`; `AdapterResultOK`, `AdapterResultError` (2.4S) |
+| `options.go` | disconnect reasons | `DisconnectReasonTransportClose`, `DisconnectReasonTransportError`, `DisconnectReasonPingTimeout`, `DisconnectReasonParseError`, `DisconnectReasonShutdown`, `DisconnectReasonClientDisconnect`, `DisconnectReasonServerDisconnect`, `DisconnectReasonConnectTimeout`, `DisconnectReasonWriteBufferFull`, `DisconnectReasonHandlerQueueFull` (2.4S) |
 | `errors.go` | `ErrNotImplemented` | returned by every skeleton operation that needs the runtime |
-| `errors.go` | runtime errors | `ErrNamespaceClosed`, `ErrAckTimeout`, `ErrWriteBufferFull`, `ErrSocketClosed`, `ErrTooManyPendingAcks`, `ErrMessageTooLarge`, `ErrTooManyAttachments`, `ErrAckIDExhausted`; match with `errors.Is` |
+| `errors.go` | runtime errors | `ErrNamespaceClosed`, `ErrAckTimeout`, `ErrWriteBufferFull`, `ErrSocketClosed`, `ErrTooManyPendingAcks`, `ErrMessageTooLarge`, `ErrTooManyAttachments`, `ErrAckIDExhausted`, `ErrUnknownNamespace` (2.4S; for `Hooks.ConnectEnd` only); match with `errors.Is` |
+| `errors.go` | `AckError` | `{Code, Message string}`; the pointer is an error, match with `errors.As` |
+| `errors.go` | `AckError.Error` | `(*AckError) Error() string` |
+| `errors.go` | `ConnectError` | `{Message string; Data json.RawMessage}`; the pointer is an error, match with `errors.As` |
+| `errors.go` | `ConnectError.Error` | `(*ConnectError) Error() string` |
 
 Socket.IO hook fields (`socketio.Hooks`):
 
@@ -132,14 +184,19 @@ Additions only; nothing existing changed.
 
 | File | Declaration | Signature |
 | --- | --- | --- |
-| `engineio/hooks.go` | `Hooks` | 11 fields, signatures below |
+| `engineio/hooks.go` | `Hooks` | 11 fields, signatures below; behaviour in [OBSERVABILITY.md](OBSERVABILITY.md) (2.4E) |
 | `engineio/hooks.go` | `SessionInfo`, `PacketInfo`, `HandshakeResult` | `{SID, Transport, RemoteAddr string}`; `{Type packet.Type; Frame frame.Type; Bytes int; Preview []byte}`; `{Result string; Err error; Duration time.Duration}` |
 | `engineio/hooks.go` | `CloseReason` | `type CloseReason string` with `CloseTransportClose`, `CloseTransportError`, `ClosePingTimeout`, `CloseForced`, `CloseServerShuttingDown`, `CloseParseError`; handshake results `HandshakeResultOK`, `HandshakeResultBadTransport`, `HandshakeResultChecker`, `HandshakeResultAccept`, `HandshakeResultNoHijacker`, `HandshakeResultInit`, `HandshakeResultTimeout`, `HandshakeResultClosed` |
-| `engineio/hooks.go` | `ChainHooks`, `LoggingHooks` | `ChainHooks(...*Hooks) *Hooks`; `LoggingHooks(*slog.Logger) *Hooks`; the skeleton returns nil |
+| `engineio/hooks.go` | `ChainHooks`, `LoggingHooks` | `ChainHooks(...*Hooks) *Hooks`; `LoggingHooks(*slog.Logger) *Hooks`; `ChainHooks` returns nil when no hook is set (2.4E) |
+| `engineio/hooks.go` | `Direction` | `type Direction int` with `DirectionIn`, `DirectionOut` and `String() string` (2.4E) |
+| `engineio/hooks.go` | `PacketPayload` | `{SID string; Direction Direction; Type packet.Type; Frame frame.Type; Payload []byte}`, borrowed for the call (2.4E) |
+| `engineio/hooks.go` | `PayloadRedactor` | `type PayloadRedactor func(PacketPayload) []byte` (2.4E) |
+| `engineio/hooks.go` | `UpgradeResult` | `UpgradeResult(error) string`, one of the constants `UpgradeResultOK`, `UpgradeResultTimeout`, `UpgradeResultRejected`, `UpgradeResultClosed`, `UpgradeResultError` (2.4E) |
+| `engineio/hooks.go` | reasons of `RequestRejected` | the constants `RejectBadEIO`, `RejectBadTransport`, `RejectChecker`, `RejectUnknownSID`, `RejectBadHandshakeMethod`, `RejectAccept`, `RejectNoHijacker`, `RejectInit`, `RejectBadUpgrade`, `RejectBadMethod`, `RejectFlush`, `RejectFlushAgain`, `RejectContentType`, `RejectTooLarge`, `RejectPost` (2.4E), `RejectServerClosed` (2.4S) |
 | `engineio/conn.go` | `BatchWriter` | optional interface of a `Conn`: `WriteBatch(take func() []payload.Packet) (n int, err error)` (2.1; one polling response for all the messages `take` returns, `errors.ErrUnsupported` on websocket) |
-| `engineio/conn.go` | `Lifecycle` | optional interface of a `Conn`, which the connections of `Server` implement: `LifetimeContext() context.Context`; `CloseReason() string`; `CloseWithReason(reason string) error`; `HandshakeRequest() HandshakeRequest` (2.3) |
+| `engineio/conn.go` | `Lifecycle` | optional interface of a `Conn`, which the connections of `Server` implement: `LifetimeContext() context.Context`; `CloseReason() string`; `CloseWithReason(reason string) error`; `SetCloseReason(reason string)`; `HandshakeRequest() HandshakeRequest` (2.3) |
 | `engineio/session/lifecycle.go` | `HandshakeRequest` | `{URL url.URL; Header http.Header; Host, RemoteAddr string; TLS *tls.ConnectionState}` (2.3), with the alias `engineio.HandshakeRequest` in `engineio/conn.go`; `Session` has the methods of `engineio.Lifecycle` |
-| `engineio/options.go` | `Options` fields | `Hooks *Hooks`; `PayloadPreviewBytes int` (0 to 256); `UpgradeTimeout time.Duration` (2.1; zero means 10 s, a negative value is rejected by `Normalize` and treated as zero by `NewServer`); `MaxPayload int` (2.1; a positive value replaces the transport limits on the server, zero keeps them, a negative value is rejected by `Normalize` and treated as zero by `NewServer`); `WriteTimeout time.Duration` (2.1; the same rule over the transports' `WriteTimeout`); `DisableCORS bool` (2.1; sets `DisableCORS` on the server's polling transport). An empty `Transports` means `polling.Default` and a copy of `websocket.Default` with a `ReadBufferSize` of 4 KiB when that has none |
+| `engineio/options.go` | `Options` fields | `Hooks *Hooks`; `PayloadPreviewBytes int` (0 to 256); `PayloadRedactor PayloadRedactor` (2.4E; previews need both); `UpgradeTimeout time.Duration` (2.1; zero means 10 s, a negative value is rejected by `Normalize` and treated as zero by `NewServer`); `MaxPayload int` (2.1; a positive value replaces the transport limits on the server, zero keeps them, a negative value is rejected by `Normalize` and treated as zero by `NewServer`); `WriteTimeout time.Duration` (2.1; the same rule over the transports' `WriteTimeout`); `DisableCORS bool` (2.1; sets `DisableCORS` on the server's polling transport). An empty `Transports` means `polling.Default` and a copy of `websocket.Default` with a `ReadBufferSize` of 4 KiB when that has none |
 | `engineio/options.go` | `Options.Normalize` | `(Options) Normalize() (Options, error)`; rejects a preview limit outside 0..256 and a negative `UpgradeTimeout`, `MaxPayload` or `WriteTimeout` |
 | `engineio/transport/polling/transport.go` | `Transport` fields | `WriteTimeout time.Duration` (2.1; bounds a server response body write, zero means 10 s, a negative value means no bound); `DisableCORS bool` (2.1; no `Access-Control-*` header on any polling response) |
 | `engineio/transport/websocket/transport.go` | `Transport` fields | `WriteTimeout time.Duration` (2.1; bounds each message write on both sides, the pong or close frame that answers the peer's and the 101 response, zero means 10 s, a negative value means no bound) |
@@ -244,19 +301,12 @@ defined by the stage named; all are additions to the frozen declarations.
 
 | Item | Defined by |
 | --- | --- |
-| Payload preview redaction: the `engineio` redactor type and its `Options` field | 2.4E, with the Socket.IO supplier and `socketio.Options.PreviewExclude` in 2.4S |
-| Binding a codec to an event descriptor; constructors without handler reflection | 2.3S |
-| Lifecycle context of `Namespace` | 2.3S |
-| `AckError`, the typed form of the acknowledgement error envelope ([ROADMAP 2.3](ROADMAP.md#23-socketio-v5-and-the-generic-api), *Typed ack errors*), and `ConnectError`, a rejection with `data` (*Identity and connect order*) | 2.3S (S2) |
-| The v1 continuity declarations of the root ([ROADMAP 2.3](ROADMAP.md#23-socketio-v5-and-the-generic-api), *v1 continuity*): `Namespace.OnError`, `Namespace.RoomLen`, `Namespace.Sockets`; `Socket.Close`, `Socket.Handshake`, `Socket.RemoteHeader`, `Socket.RemoteAddr`, `Socket.LocalAddr`, `Socket.URL`, `Socket.To`, `Socket.Rooms`, `Socket.LeaveAll`; the type `Handshake`; `SetData` and `Data`; `Server.Count`; `Event.PlainAck` and `AckEvent.PlainAck` | 2.3S |
-| Delivery of a received `ServerSideEmit` to application handlers, and acknowledgements of server-side emits | 4b, additively, with 2.3S for the namespace side |
+| Delivery of a received `ServerSideEmit` to application handlers, and acknowledgements of server-side emits | 4b, additively |
 | Further broadcast flags: compress, timeout | a later stage, additive |
 | The v1 features required by M3 ([ROADMAP 2.3F](ROADMAP.md#23f-v1-features-required-by-m3)): `Socket.LastRooms`; `Socket.Volatile`, `BroadcastOperator.Volatile`, `BroadcastFlags.Volatile`, `VolatileDeliverer`, `ErrVolatileDropped`; `DynamicNamespace`, `Server.NamespaceFunc`, `Server.DynamicNamespaces`, `Namespace.Pattern`, `ObserveNamespaceRemoved`, the `Pattern` field of `SocketInfo`, `BroadcastInfo` and `AdapterMessage`; in `client/`, `Client.Socket`, `Client.Volatile` and `Socket` | 2.3F |
-| Upgrade results, request-rejection reasons, disconnect reasons (values in ROADMAP 2.3, *Disconnect reasons*) and adapter results as constants | 2.4 (`docs/OBSERVABILITY.md`) |
-| Behaviour of `ChainHooks` and `LoggingHooks`, and every hook fire point | 2.4E and 2.4S |
-| The in-memory adapter and the runtime behind every declaration | 2.2, 2.1 to 2.4 |
+| The runtime of `Event.HandleClient` and `AckEvent.HandleClient` | 2.3C |
 | `client/`, with the v1 names of ROADMAP 2.3 *v1 continuity*: `New`, the v1 `With*` options except `WithPerMessageDeflate`, with `WithAuth` and the reconnection options, `Client.Connect`, `Client.Close`, `Client.OnConnect`, `Client.OnDisconnect`, `Client.OnError` and the reconnect callbacks; `*Client` implements `ClientRegistration` | 2.3C |
-| The root additions of the Admin UI: `Server.Observe`, `Server.Snapshot`, `Server.Namespaces`, `Socket.Snapshot`, `Socket.Flush`, `BroadcastOperator.SendPacket`, `Namespace.Commands`, `SocketCommander`, `LocalCommander` and their types, and `MemoryAdapter`; `docs/ADMIN_UI.md`, written by 5L-A, owns their contract | 5L-B (B1, B2; `MemoryAdapter` B3) |
+| The root additions of the Admin UI, all declared: the declarations of `observer.go`, `commands.go` and `MemoryAdapter`, and `Socket.Snapshot`; `docs/ADMIN_UI.md`, written by 5L-A, owns their contract | 5L-B (B1 to B3) |
 | The legacy fields of `engineio.Options` outside the two above, including `WriteBufferSize` | 2.1 |
 | `parser.Format` with `FormatJSON` (the zero value) and `FormatMessagePack`, `parser.EncodeMessagePack` and `parser.DecodeMessagePack`; the field `Options.Parser` and the client option `WithParser` ([ROADMAP 2.3M](ROADMAP.md#23m-opt-in-messagepack-parser)) | 2.3M, after M3A |
 
@@ -284,6 +334,7 @@ adapter/codec ──> parser, github.com/vmihailenco/msgpack/v5 (never socketio)
 internal/fixtures/{positive,externaladapter,clientstub} ──> socketio, parser
 internal/fixtures/positive ──> engineio, engineio/{client,frame,packet,payload,session,transport}
 logger ──> standard library only
+socketio (.), engineio ──> internal/eio ──> standard library only
 ```
 
 Rules, enforced by `TestPackageGraph` (also a depth-first cycle search; the rules
@@ -307,7 +358,11 @@ packages that do not exist yet):
 - `engineio/...` never imports `parser`: the Socket.IO layer supplies payload
   redaction;
 - `parser` may import only `engineio/frame` and `logger` (today it imports neither);
-  `logger` imports nothing of this module.
+  `logger` imports nothing of this module;
+- `internal/eio` imports nothing of this module. It holds what the root uses of its Engine.IO
+  server without exporting it: the channel that tells `Server.Shutdown` that Engine.IO has no
+  handshake and no session left whose hooks or records run. `engineio` sets it and the root reads
+  it.
 
 Command: `make graph` (runs `go test -count=1 -run '^(TestPackageGraph|TestForbiddenEdge)$' .`; set
 `SOCKETIO_PRINT_GRAPH=1` and `-v` to print every edge).

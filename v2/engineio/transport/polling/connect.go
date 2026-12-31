@@ -399,8 +399,9 @@ func discardBody(body io.ReadCloser) (d discarded) {
 	return d
 }
 
+// logDiscarded logs the failures of d, except that of a read which this side has cancelled.
 func (c *clientConn) logDiscarded(d discarded) {
-	if d.readErr != nil {
+	if d.readErr != nil && (c.ctx.Err() == nil || !errors.Is(d.readErr, context.Canceled)) {
 		c.log.Debug("engineio: discard body failed", "err", d.readErr)
 	}
 	if d.closeErr != nil {

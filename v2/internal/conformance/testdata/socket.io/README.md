@@ -15,11 +15,21 @@ make conformance-deps conformance
 | `server.mjs` | the reference server of a case |
 | `../../node_test.go` | the Go server, the processes and the comparison |
 | `../../connect_test.go` | cases: how a client connects, is rejected and leaves |
+| `../../events_test.go` | cases: events, acknowledgements in both directions, binary data, rooms and broadcasts |
+| `../../errors_test.go` | cases: failures, both conventions of an acknowledgement, `OnError` and the data of a rejection |
+| `../../end_test.go` | cases: `Socket.Close`, and a restart of the server after `Shutdown` |
+| `../../handshake_test.go` | the handshake of a socket on both servers; no case and no client of Node |
 
 A case is a `nodeCase`: `setup` for the Go server, `script` for the client, the expected
 events of both sides by namespace and, where Node does the same, `reference` for its server.
 A stage adds a file `<name>_test.go` with the build tag `conformance` and one test that calls
 `runNodeCases`.
+
+A case with `restart` has a second Go server with the same `setup`. With the step `restart` it
+takes over the address, and then `Shutdown` ends the first one, so the client finds a server at
+once. With the step `stop` `Shutdown` ends the first one, which then refuses every client with
+503 until the step `start` brings the second one. The other steps are those of the server that
+has the address.
 
 A script is the body of an async function. It ends when it has awaited what the case is about.
 A failed assertion or a `throw` fails the case with its message; that is how a script checks a
@@ -38,8 +48,9 @@ value that is not a recorded event, such as the result of an acknowledgement.
 Recorded events of the client are `connect`, `disconnect <reason>`, `event <arguments>` and
 `connect_error <message> <data>`, without the data if there is none and with ` (active)` if the
 client tries again by itself. Those of the server are `middleware <auth>`, `connect` (the start
-of `OnConnect`), `replaced` (the end of a callback whose CONNECT a later one has replaced) and
-`disconnect <reason>`.
+of `OnConnect`), `replaced` (the end of a callback whose CONNECT a later one has replaced),
+`error <text>` (`OnError`) and `disconnect <reason>`. A callback for an acknowledgement is an
+argument of the event and is recorded as `null`.
 
 ## Order of the events of the server
 
@@ -74,10 +85,3 @@ then, the steps that have not returned and the end of the stderr of the process.
 is a failure too.
 
 Apart from the 200 ms, wait for an event or a `call`, never for a time.
-
-## Not covered
-
-A close by the server while the client moves from polling to websocket. The client can miss it:
-it then stays connected, without a `disconnect`, until its own ping timeout
-(`docs/V2_PROTOCOL.md`). A case in which the server closes the session therefore waits first:
-what makes the server close follows `upgraded()`, or a CONNECT that was sent after it.

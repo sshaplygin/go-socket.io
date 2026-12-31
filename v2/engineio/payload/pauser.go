@@ -17,6 +17,7 @@ type pauser struct {
 	pausing chan struct{}
 	paused  chan struct{}
 	status  pauserStatus
+	ended   bool // Pause waits for nobody
 }
 
 func newPauser() *pauser {
@@ -29,6 +30,7 @@ func newPauser() *pauser {
 	return ret
 }
 
+// Pause waits until no worker is left, or until end. It reports whether this call has paused p.
 func (p *pauser) Pause() bool {
 	p.l.Lock()
 	defer p.l.Unlock()
@@ -41,11 +43,11 @@ func (p *pauser) Pause() bool {
 		p.status = statusPausing
 	}
 
-	for p.worker != 0 {
+	for p.worker != 0 && !p.ended {
 		p.c.Wait()
 	}
 
-	if p.status == statusPaused {
+	if p.status == statusPaused || p.worker != 0 {
 		return false
 	}
 	close(p.paused)
@@ -53,6 +55,14 @@ func (p *pauser) Pause() bool {
 	p.c.Broadcast()
 
 	return true
+}
+
+// end releases the calls of Pause that wait for a worker.
+func (p *pauser) end() {
+	p.l.Lock()
+	defer p.l.Unlock()
+	p.ended = true
+	p.c.Broadcast()
 }
 
 func (p *pauser) Resume() {

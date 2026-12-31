@@ -74,10 +74,11 @@ gate fails under wasm. `bench-browser` runs `BenchmarkBrowserConnect` of
 and failure checks. Both targets also fail when `--- FAIL` appears anywhere in the output,
 because `go test` exits 0 when a benchmark fails in a repetition after the first.
 For v2, use `make -C v2 <target>`; `graph`, `freeze` and `fixtures` check its API
-contract, and `experiments` validates its standalone modules. `conformance` runs the
-official Engine.IO v4 test suite and cases of `socket.io-client` 4 against the v2 server under
-Node, after `conformance-deps` has installed their pinned npm packages. The v2 examples
-are not built by its current `examples` target.
+contract, and `experiments` lints and tests its standalone modules. `conformance` runs the
+official Engine.IO v4 and Socket.IO v5 test suites and cases of `socket.io-client` 4 against the
+v2 server under Node, and compares the handshake of a socket with that of `socket.io` 4, after
+`conformance-deps` has installed the pinned npm packages. The v2
+examples do not build: its `examples` target compares their shared files.
 
 ### Interoperability
 
@@ -121,8 +122,8 @@ modules fully. Pull requests and pushes use Linux; scheduled and manual runs
 also test on macOS and Windows.
 
 Markdown files consumed by checks select their gate jobs: the v1 architecture
-contract and README quick start, and the v2 API inventory. Other Markdown does
-not select runtime tests.
+contract and README quick start, and the v2 API inventory and observability reference.
+Other Markdown does not select runtime tests.
 Gate tests run in their own job when selected package tests do not already cover
 them. The architecture check runs both in the gate job and alongside selected
 v1 package tests; `make architecture-check` also checks the js/wasm package graph.
@@ -219,6 +220,7 @@ Each fact has one owner; other documents link to it.
 | `CLAUDE.md` | Development commands and repository conventions |
 | `v2/README.md`, `docs/V2_PROTOCOL.md` | V2 status and protocol behavior |
 | `docs/API.md` | V2 API inventory and compile fixtures |
+| `docs/OBSERVABILITY.md` | V2 hooks: contract, results and reasons, record keys, payload previews |
 | `docs/ADMIN_UI.md` | V2 contract with the Socket.IO Admin UI: events, features, modes, security, buffering, API of stage 5L-B |
 | `docs/ROADMAP.md` | Future v2 work and its acceptance criteria |
 | `v2/CHANGELOG.md` | V2 changes |

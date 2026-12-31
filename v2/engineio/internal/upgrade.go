@@ -16,6 +16,16 @@ const DefaultUpgradeTimeout = 10 * time.Second
 // the accept. Package session sets it; engineio.Server calls it.
 var ReserveUpgrade func(session io.Closer, timeout time.Duration) bool
 
+// StartUpgrade calls the UpgradeStart hook of a reserved upgrade to transport to, after the
+// hooks of the opening of the session and of an upgrade before it have returned. It reports
+// false, without a call, when the session is closed by then. After true, either
+// Session.Upgrade or EndUpgrade must follow. Package session sets it; engineio.Server calls it.
+var StartUpgrade func(session io.Closer, to string) bool
+
+// EndUpgrade calls the UpgradeEnd hook of a started upgrade whose connection was not accepted.
+// Package session sets it; engineio.Server calls it.
+var EndUpgrade func(session io.Closer, err error)
+
 // Closed reports whether session, a *session.Session, has been closed. Package session
 // sets it; engineio.Server calls it.
 var Closed func(session io.Closer) bool

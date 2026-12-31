@@ -4,8 +4,10 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"log/slog"
 	"sync"
+	"sync/atomic"
 
 	"github.com/sshaplygin/go-socket.io/v2/parser"
 )
@@ -20,18 +22,37 @@ import (
 // a goroutine of their own, at most Options.MaxConcurrentConnects of them for one client
 // connection, within Options.ConnectTimeout.
 //
-// Use, OnConnect and OnDisconnect can be called at any time, also by the AdapterFactory on
+// Use, OnConnect, OnDisconnect and OnError can be called at any time, also by the AdapterFactory on
 // the namespace it receives. A registration applies to the sockets whose middleware starts
 // after it returned. They return an error for a nil function, and one that matches
-// ErrNamespaceClosed once Shutdown or Close of the server has begun.
+// ErrNamespaceClosed once Shutdown or Close of the server has begun. The same holds for
+// Event.Handle, AckEvent.Handle and OnRaw, except that a handler also gets the events of the
+// sockets that are connected already.
+//
+// A panic of any of these functions is not recovered: it ends the process.
 type Namespace struct {
-	srv     *Server // nil only in the zero Namespace
-	name    string
-	local   LocalSockets // nil only in the zero Namespace
-	adapter Adapter      // set before the namespace is registered
+	srv        *Server // nil only in the zero Namespace
+	name       string
+	local      LocalSockets // nil only in the zero Namespace
+	adapter    Adapter      // set before registered
+	registered atomic.Bool
+	acks       atomic.Uint64 // the acknowledgement IDs taken (ackID)
 
-	mu    sync.Mutex // see session for the lock order
-	calls callbacks
+	mu       sync.RWMutex // see session for the lock order
+	calls    callbacks
+	handlers map[string]handler // of the descriptors, by event name
+	raw      RawHandler
+	sockets  map[SocketID]*Socket // that the middleware has accepted and that have not ended
+
+	// connected are those whose CONNECT ack is queued, in no order (Socket.place). Unlike a map
+	// it gives its first sockets in a time that does not depend on how many it has or had.
+	connected []*Socket
+}
+
+func newNamespace(srv *Server, name string) *Namespace {
+	n := &Namespace{srv: srv, name: name, handlers: make(map[string]handler), sockets: make(map[SocketID]*Socket)}
+	n.local = localSockets{n}
+	return n
 }
 
 // callbacks are the functions that the application has registered on a namespace. A socket
@@ -40,6 +61,7 @@ type callbacks struct {
 	middleware   []Middleware // only ever appended to, so the copies can share it
 	onConnect    func(context.Context, *Socket) error
 	onDisconnect func(context.Context, *Socket, string)
+	onError      func(context.Context, *Socket, error)
 }
 
 var (
@@ -58,9 +80,38 @@ func (n *Namespace) register(set func(*callbacks) error) error {
 }
 
 func (n *Namespace) callbacks() callbacks {
-	n.mu.Lock()
-	defer n.mu.Unlock()
+	n.mu.RLock()
+	defer n.mu.RUnlock()
 	return n.calls
+}
+
+// handle registers the handler of a descriptor.
+func (n *Namespace) handle(name string, h handler) error {
+	return n.register(func(*callbacks) error {
+		if n.handlers[name] != nil {
+			return fmt.Errorf("%w for the event %q", errAlreadyRegistered, name)
+		}
+		n.handlers[name] = h
+		return nil
+	})
+}
+
+// handler returns the handler of the event called name, or nil, and that of OnRaw.
+func (n *Namespace) handler(name string) (handler, RawHandler) {
+	n.mu.RLock()
+	defer n.mu.RUnlock()
+	return n.handlers[name], n.raw
+}
+
+// ackID returns the ID of a new request to any socket of the namespace. None is used twice:
+// a client that reconnects can send an old answer over its new connection, and that then
+// completes no other request.
+func (n *Namespace) ackID() (uint64, error) {
+	id := n.acks.Add(1) - 1 // no process counts as far as the overflow of 64 bits
+	if id > parser.MaxID {
+		return 0, ErrAckIDExhausted
+	}
+	return id, nil
 }
 
 // Name returns the namespace name, or "" for a nil Namespace.
@@ -76,7 +127,8 @@ func (n *Namespace) Name() string {
 // It must not modify them.
 //
 // An error rejects the client with a CONNECT_ERROR whose message is the text of the error,
-// cut to 1 KiB. A Node client does not connect again by itself after that.
+// cut to 1 KiB, and with the data of a ConnectError. A Node client does not connect again by
+// itself after that. OnError does not get the error, Hooks.ConnectEnd and its DEBUG record do.
 //
 // The context has the values of Socket.Context and ends with it, at the latest
 // Options.ConnectTimeout after the first middleware started. The client is then rejected with
@@ -86,7 +138,8 @@ func (n *Namespace) Name() string {
 // of its context: until then it occupies one of the Options.MaxConcurrentConnects of the
 // client connection and delays Server.Shutdown. A panic is not recovered.
 //
-// The socket is in no room until every middleware has accepted it.
+// The socket is in no room until every middleware has accepted it. Socket.Join in a middleware
+// takes effect then, together with the room of the socket ID.
 type Middleware func(context.Context, *Socket, json.RawMessage) error
 
 // Auth adapts a typed credentials handler to a Middleware without reflecting over
@@ -121,8 +174,9 @@ func (n *Namespace) Use(m Middleware) error {
 }
 
 // OnConnect registers the function that runs after the middleware has accepted a socket and
-// before the client gets its CONNECT ack. An error rejects the client as a middleware does,
-// and ctx is the one that the middleware got. A second registration returns an error.
+// before the client gets its CONNECT ack. An error rejects the client as a middleware does and
+// goes to OnError, and ctx is the one that the middleware got. A second registration returns an
+// error.
 //
 // The socket is in the room of its ID. What f sends waits behind the CONNECT ack, in order,
 // and is discarded when f returns an error. The client therefore cannot answer while f runs:
@@ -151,8 +205,10 @@ func (n *Namespace) OnConnect(f func(ctx context.Context, s *Socket) error) erro
 // returned nil or, on a namespace without OnConnect, that was connected. It does not run when
 // a middleware or OnConnect returned an error. A client that was rejected at
 // Options.ConnectTimeout gets it when OnConnect returns nil after that. It runs after every
-// other callback of the socket has returned. The socket has left its rooms, and its context
-// has ended; ctx has the values of Socket.Context and is not cancelled.
+// other callback and handler of the socket has returned; the events that have not started by
+// then are discarded. The socket has left its rooms, so Socket.Leave does nothing and
+// Socket.Join returns ErrSocketClosed, and its context has ended; ctx has the values of
+// Socket.Context and is not cancelled.
 //
 // The reason is one of "transport close", "transport error", "ping timeout", "parse error",
 // "client namespace disconnect", "server namespace disconnect", "connect timeout", "server
@@ -172,9 +228,63 @@ func (n *Namespace) OnDisconnect(f func(ctx context.Context, s *Socket, reason s
 	})
 }
 
-// OnRaw registers the raw event handler of the namespace. The skeleton always
-// returns ErrNotImplemented.
-func (*Namespace) OnRaw(RawHandler) error { return ErrNotImplemented }
+// OnError registers the function that gets the failures of the namespace that no caller gets. A
+// second registration returns an error. These are:
+//
+//   - the error of an event handler or of the function of OnRaw, also when the client got an
+//     acknowledgement;
+//   - a payload that does not decode, an event without a handler, and a result that cannot be
+//     sent;
+//   - the error of OnConnect. When Options.ConnectTimeout passed before OnConnect returned, it is
+//     called after that return, with the error of the context if OnConnect returned nil. It is
+//     not called when the CONNECT ended without an answer, because the client left or the server
+//     shut down, and OnConnect returned the error or the cause of its context for that reason.
+//
+// It is not called for the error of a middleware, for one that a method returns to its caller,
+// nor for the end of a session: OnDisconnect gets the reason of that.
+//
+// s is never nil and can have ended. f runs after the answer to the client was queued, where the
+// function runs that failed: for an event in the order of the events of the socket, before the
+// next one starts; for OnConnect in its place, which OnConnect still holds in
+// Options.MaxConcurrentConnects, and before OnDisconnect. ctx is that of the function that
+// failed. The text of err can quote the payload of a client.
+//
+// The server logs a failure of an event at WARN, and at DEBUG when f gets it.
+func (n *Namespace) OnError(f func(ctx context.Context, s *Socket, err error)) error {
+	if f == nil {
+		return errNilCallback
+	}
+	return n.register(func(c *callbacks) error {
+		if c.onError != nil {
+			return errAlreadyRegistered
+		}
+		c.onError = f
+		return nil
+	})
+}
+
+// OnRaw registers the function that gets the events for which no descriptor is registered,
+// with the arguments as they arrived. It is called as the handler of a descriptor is
+// (Event.Handle), in the same order. A second registration returns an error.
+//
+// The runtime does not acknowledge an event for which h returned nil: h does it with
+// RawEvent.Ack, in the convention of the application. When h returns an error and has not
+// answered, the client gets the error-first answer of a failed handler.
+//
+// Without h, an event that has no handler goes to OnError or the log, and a client that asked for an
+// acknowledgement gets [{"code": "unknown_event", "message": "unknown event"}].
+func (n *Namespace) OnRaw(h RawHandler) error {
+	if h == nil {
+		return errNilCallback
+	}
+	return n.register(func(*callbacks) error {
+		if n.raw != nil {
+			return errAlreadyRegistered
+		}
+		n.raw = h
+		return nil
+	})
+}
 
 // BroadcastResult reports what a broadcast achieved: LocalRecipients counts
 // successful local enqueues after room union, deduplication and exclusions, and
@@ -187,16 +297,20 @@ type BroadcastResult struct {
 
 // BroadcastOperator is an immutable selection builder: every method returns a
 // modified copy and none performs I/O. Rooms are the union of the To rooms; an empty
-// selection means every socket of the namespace.
+// selection means every socket of the namespace. Event.EmitTo sends to the selection.
 type BroadcastOperator struct {
+	nsp    *Namespace
 	rooms  []Room
 	except []Room
 	local  bool
 }
 
-// To selects the sockets in any of rooms.
-func (*Namespace) To(rooms ...Room) BroadcastOperator {
-	return BroadcastOperator{rooms: append([]Room(nil), rooms...)}
+// To selects the sockets in any of rooms, or every socket of the namespace when there is none.
+// A socket can be selected from the moment every middleware has accepted it; what is sent to
+// it before it has its CONNECT ack waits behind the ack. An AdapterFactory must not broadcast
+// on the namespace it receives, which has no adapter yet.
+func (n *Namespace) To(rooms ...Room) BroadcastOperator {
+	return BroadcastOperator{nsp: n, rooms: append([]Room(nil), rooms...)}
 }
 
 // Except excludes the sockets in any of rooms, including the automatic room named by
@@ -212,17 +326,28 @@ func (b BroadcastOperator) Local() BroadcastOperator {
 	return b
 }
 
-// Hooks returns the observer hooks of the server that owns the namespace, for
-// adapters in other modules. It returns nil for every Namespace, also one that a server
-// with Options.Hooks created, until the server fires hooks (roadmap 2.4S); it will then
-// return a nil-safe wrapper.
-func (*Namespace) Hooks() *Hooks { return nil }
+// Hooks returns the observer hooks of the server that owns the namespace, for adapters in other
+// modules: those of Options.Hooks and the ones that write the records of the server. The result
+// is never nil and has every field set, so an adapter calls them without a test; those of a nil
+// or zero Namespace do nothing. It is shared: the caller must not modify it.
+//
+// An adapter with a broker calls AdapterPublishStart and AdapterPublishEnd around each message
+// that it publishes and AdapterReceiveStart and AdapterReceiveEnd around each that it receives,
+// its decoding and local delivery included. The End hook gets the context that the Start hook
+// returned, the error and the time between the two calls. The adapter holds no lock during
+// these calls. The other hooks are called by the server.
+func (n *Namespace) Hooks() *Hooks {
+	if n == nil || n.srv == nil {
+		return silentHooks()
+	}
+	return n.srv.hooks
+}
 
 // LocalSockets returns the seam an adapter uses to reach the sockets of this server,
 // for adapters in other modules. It is never nil for a namespace that Server.Namespace
 // creates, from the call of the adapter factory on, and nil for a nil or zero Namespace.
-// It does not reach the connected sockets yet (roadmap 2.3S): Deliver returns
-// ErrSocketClosed and Snapshot false for every ID, as for a socket that is gone.
+// It reaches the sockets that every middleware has accepted and that have not ended. The value
+// also implements LocalCommander.
 func (n *Namespace) LocalSockets() LocalSockets {
 	if n == nil {
 		return nil
@@ -230,15 +355,14 @@ func (n *Namespace) LocalSockets() LocalSockets {
 	return n.local
 }
 
-// noSockets is the LocalSockets of a namespace until roadmap 2.3S connects it to the sockets.
-type noSockets struct{}
-
-func (noSockets) Deliver(context.Context, SocketID, parser.Packet) error { return ErrSocketClosed }
-
-func (noSockets) Snapshot(SocketID) (RemoteSocket, bool) { return RemoteSocket{}, false }
-
-// Logger returns the instance logger of the server that owns the namespace, for
-// adapter and contrib diagnostics. It returns nil for every Namespace, also one that a
-// server created, until the server resolves its logger (roadmap 2D-R): a caller tests it
-// before use.
-func (*Namespace) Logger() *slog.Logger { return nil }
+// Logger returns the logger of the server that owns the namespace, for the records of an
+// adapter or of another extension; Options.Logger says how the server selects it. It passes
+// through logger.Wrap, so logger.Level applies to those records too, and an AdapterFactory can
+// use it on the namespace it receives. The namespace is not among its attributes. Logger
+// returns nil only for a nil or zero Namespace, which has no server.
+func (n *Namespace) Logger() *slog.Logger {
+	if n == nil || n.srv == nil {
+		return nil
+	}
+	return n.srv.log
+}

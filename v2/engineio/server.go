@@ -1,9 +1,7 @@
 package engineio
 
 import (
-	"context"
 	"errors"
-	"fmt"
 	"io"
 	"log/slog"
 	"net"
@@ -44,8 +42,12 @@ type Server struct {
 	connChan  chan *session.Session // hands sessions to Accept; never closed
 	closed    chan struct{}         // closed by Close
 	closeOnce sync.Once
+	pending   pending // what the hooks and records of the handshakes and sessions still run for
 
-	log *slog.Logger
+	log          *slog.Logger
+	hooks        *Hooks // of the application and LoggingHooks; every field is set
+	sessionHooks *internal.SessionHooks
+	onRejected   func(r *http.Request, reason string, err error) // for the polling connections
 }
 
 // NewServer returns a server. It keeps private copies of the *polling.Transport and
@@ -53,7 +55,7 @@ type Server struct {
 // later changes to those structs have no effect on the server.
 func NewServer(opts *Options) *Server {
 	transports := serverTransports(opts)
-	return &Server{
+	s := &Server{
 		transports:     transport.NewManager(transports),
 		pingInterval:   opts.getPingInterval(),
 		pingTimeout:    opts.getPingTimeout(),
@@ -64,17 +66,24 @@ func NewServer(opts *Options) *Server {
 		sessions:       session.NewManager(opts.getSessionIDGenerator()),
 		connChan:       make(chan *session.Session, 1),
 		closed:         make(chan struct{}),
+		pending:        pending{settled: make(chan struct{})},
 		log:            opts.getLogger(),
 	}
+	s.observe(opts)
+	return s
 }
 
-// Close closes server. Accept returns io.EOF from then on. Every session not yet
-// returned by Accept, and every session whose handshake completes later, is closed
+// Close closes server. Accept returns io.EOF from then on, and a request that would open a
+// session is answered 503 Service Unavailable. Every session not yet
+// returned by Accept, and every session whose handshake has begun and completes later, is closed
 // and removed; sessions already accepted stay open. Close can be called several times,
 // also at the same time: a call that finds another one at work on the waiting session
 // does not wait for it.
 func (s *Server) Close() error {
-	s.closeOnce.Do(func() { close(s.closed) })
+	s.closeOnce.Do(func() {
+		close(s.closed)
+		s.pending.close()
+	})
 	s.dropUnaccepted() // logs, so not inside closeOnce: a handler can call Close
 	return nil
 }
@@ -121,25 +130,45 @@ func (s *Server) Addr() net.Addr {
 
 func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	query := r.URL.Query()
+	sid, reqTransport := query.Get("sid"), query.Get("transport")
 
-	reqTransport := query.Get("transport")
+	var hs *handshake // nil for a request of a session and for a preflight
+	if sid == "" && r.Method != http.MethodOptions {
+		var started handshake
+		hs = &started
+		// Before the hook, whose Close comes to a handshake that has begun. The request is in the
+		// count of the server from here until it returns, whatever the application does in it.
+		closed := !s.pending.enter()
+		if !closed {
+			defer s.pending.leave()
+		}
+		s.startHandshake(hs, r, reqTransport)
+		defer func() { hs.end(hs.stage, errPanicked) }() // no effect unless something panics
+
+		if closed {
+			http.Error(w, "server shutting down", http.StatusServiceUnavailable)
+			s.refuse(hs, r, RejectServerClosed, nil)
+			return
+		}
+	}
+
 	if query.Get("EIO") != protocolVersion {
 		internal.WriteError(w, http.StatusBadRequest, internal.CodeUnsupportedProto)
-		s.reject(reqTransport, r.RemoteAddr, "bad eio", nil)
+		s.refuse(hs, r, RejectBadEIO, nil)
 		return
 	}
 
 	srvTransport, ok := s.transports.Get(reqTransport)
 	if !ok {
 		internal.WriteError(w, http.StatusBadRequest, internal.CodeUnknownTransport)
-		s.reject(reqTransport, r.RemoteAddr, "bad transport", nil)
+		s.refuse(hs, r, RejectBadTransport, nil)
 		return
 	}
 
 	header, err := s.requestChecker(r)
 	if err != nil {
 		internal.WriteError(w, http.StatusForbidden, internal.CodeForbidden)
-		s.reject(reqTransport, r.RemoteAddr, "checker", err)
+		s.refuse(hs, r, RejectChecker, err)
 		return
 	}
 
@@ -147,47 +176,13 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		w.Header()[k] = v
 	}
 
-	sid := query.Get("sid")
+	if sid == "" {
+		s.serveNew(w, r, hs, srvTransport)
+		return
+	}
 	reqSession, ok := s.sessions.Get(sid)
-	// if we can't find session in current session pool, let's create this. behaviour for new connections
 	if !ok {
-		if sid != "" {
-			internal.WriteError(w, http.StatusBadRequest, internal.CodeUnknownSID)
-			s.reject(reqTransport, r.RemoteAddr, "unknown sid", nil)
-			return
-		}
-
-		// A handshake is a GET. An OPTIONS preflight reaches the transport, which
-		// answers it with the CORS headers, and opens no session.
-		if r.Method != http.MethodGet && r.Method != http.MethodOptions {
-			internal.WriteError(w, http.StatusBadRequest, internal.CodeBadHandshake)
-			s.reject(reqTransport, r.RemoteAddr, "bad handshake method", nil)
-			return
-		}
-
-		transportConn, err := srvTransport.Accept(w, r)
-		if err != nil {
-			s.acceptFailed(w, r, reqTransport, err, "transport accept err: ")
-			return
-		}
-		internal.SetLogger(transportConn, s.log)
-		if r.Method == http.MethodOptions {
-			if handler, ok := transportConn.(http.Handler); ok {
-				handler.ServeHTTP(w, r)
-			}
-			_ = transportConn.Close()
-			return
-		}
-
-		reqSession, err = s.newSession(r, transportConn, reqTransport)
-		if err != nil {
-			internal.WriteError(w, http.StatusBadRequest, internal.CodeBadRequest)
-			s.reject(reqTransport, r.RemoteAddr, "init", err)
-			return
-		}
-
-		s.connInitor(r, reqSession)
-		reqSession.ServeHTTP(w, r)
+		s.refuseUnknown(w, r)
 		return
 	}
 
@@ -202,8 +197,7 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	// Anything else is an upgrade. A closed session cannot make one: as the Node server,
 	// which deletes a closed client, the server answers as for an unknown sid.
 	if internal.Closed(reqSession) {
-		internal.WriteError(w, http.StatusBadRequest, internal.CodeUnknownSID)
-		s.reject(reqTransport, r.RemoteAddr, "unknown sid", nil)
+		s.refuseUnknown(w, r)
 		return
 	}
 
@@ -213,23 +207,95 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	if current == reqTransport || !s.canUpgrade(current, reqTransport) ||
 		!internal.ReserveUpgrade(reqSession, s.upgradeTimeout) {
 		internal.WriteError(w, http.StatusBadRequest, internal.CodeBadRequest)
-		s.reject(reqTransport, r.RemoteAddr, "bad upgrade", nil)
+		s.refuse(nil, r, RejectBadUpgrade, nil)
 		return
 	}
 
-	transportConn, err := srvTransport.Accept(w, r)
-	if err != nil {
-		internal.ReleaseUpgrade(reqSession)
-		s.acceptFailed(w, r, reqTransport, err, "")
+	transportConn := s.acceptUpgrade(w, r, reqSession, srvTransport)
+	if transportConn == nil {
 		return
 	}
-
-	internal.SetLogger(transportConn, s.log)
+	s.own(transportConn)
 	reqSession.Upgrade(reqTransport, transportConn)
 
 	if handler, ok := transportConn.(http.Handler); ok {
 		handler.ServeHTTP(w, r)
 	}
+}
+
+// serveNew serves a request without a sid: hs, which opens a session, or a preflight when hs is
+// nil.
+func (s *Server) serveNew(w http.ResponseWriter, r *http.Request, hs *handshake, t transport.Transport) {
+	// A handshake is a GET. An OPTIONS preflight reaches the transport, which answers it
+	// with the CORS headers, and opens no session.
+	if hs != nil && r.Method != http.MethodGet {
+		internal.WriteError(w, http.StatusBadRequest, internal.CodeBadHandshake)
+		s.refuse(hs, r, RejectBadHandshakeMethod, nil)
+		return
+	}
+
+	if hs != nil {
+		hs.stage = HandshakeResultAccept
+	}
+	conn, err := t.Accept(w, r)
+	if err != nil {
+		s.acceptFailed(w, r, hs, err, "transport accept err: ")
+		return
+	}
+	s.own(conn)
+	if hs == nil {
+		if handler, ok := conn.(http.Handler); ok {
+			handler.ServeHTTP(w, r)
+		}
+		_ = conn.Close()
+		return
+	}
+
+	hs.stage = HandshakeResultInit
+	inited := make(chan bool, 1) // whether ConnInitor has returned
+	newSession, err := s.newSession(hs, conn, t.Name(), inited)
+	if err != nil {
+		internal.WriteError(w, http.StatusBadRequest, internal.CodeBadRequest)
+		s.refuse(hs, r, RejectInit, err)
+		return
+	}
+
+	returned := false
+	defer func() {
+		if !returned { // a panic of the application, which net/http can recover
+			internal.Abort(newSession, errPanicked)
+			s.forget(newSession.ID()) // unless it has been open, initFailed does this too
+			select {
+			case inited <- false:
+			default: // ServeHTTP has panicked
+			}
+		}
+	}()
+	internal.SetHandshake(conn, r)
+	s.connInitor(r, newSession)
+	inited <- true
+	newSession.ServeHTTP(w, r)
+	returned = true
+	internal.RequestEnded(newSession)
+}
+
+// forget removes the session with sid if it is closed. Another one can have this ID.
+func (s *Server) forget(sid string) {
+	if ses, ok := s.sessions.Get(sid); ok && internal.Closed(ses) {
+		s.sessions.Remove(sid)
+	}
+}
+
+// own gives a connection that a transport has accepted the logger and the hooks of the server.
+func (s *Server) own(conn transport.Conn) {
+	internal.SetLogger(conn, s.log)
+	internal.SetRejected(conn, s.onRejected)
+}
+
+// refuseUnknown answers a request for a session that does not exist, or no longer.
+func (s *Server) refuseUnknown(w http.ResponseWriter, r *http.Request) {
+	internal.WriteError(w, http.StatusBadRequest, internal.CodeUnknownSID)
+	s.refuse(nil, r, RejectUnknownSID, nil)
 }
 
 // Count counts connected
@@ -242,7 +308,9 @@ func (s *Server) Remove(sid string) {
 	s.sessions.Remove(sid)
 }
 
-func (s *Server) newSession(r *http.Request, conn transport.Conn, reqTransport string) (*session.Session, error) {
+// newSession creates the session of hs, which ends the handshake unless newSession fails. Accept gets
+// the session once it is open and inited has true; false means that the caller has closed it.
+func (s *Server) newSession(hs *handshake, conn transport.Conn, reqTransport string, inited <-chan bool) (*session.Session, error) {
 	params := transport.ConnParameters{
 		PingInterval: s.pingInterval,
 		PingTimeout:  s.pingTimeout,
@@ -251,21 +319,41 @@ func (s *Server) newSession(r *http.Request, conn transport.Conn, reqTransport s
 	}
 
 	sid := s.sessions.NewID()
+	hs.info.SID = sid
 	newSession, err := session.New(conn, sid, reqTransport, params, s.log)
 	if err != nil {
 		return nil, err
 	}
-	internal.SetHandshake(newSession, r)
+	hs.ended = true
+	internal.Observe(newSession, s.sessionHooks, hs.Handshake)
 
 	// Register before the handshake: the client may send its next request
 	// with this sid as soon as it reads the OPEN packet.
 	s.sessions.Add(newSession)
 
+	// The request is in the count, so the session can enter it. Its opening, which the goroutine
+	// below runs to its end, or the report of its close takes it out (SessionHooks.Settled).
+	s.pending.add()
+	h := hs.Handshake
 	go func(newSession *session.Session) {
-		if err := newSession.InitSession(); err != nil {
-			s.sessions.Remove(newSession.ID())
-			s.reject(reqTransport, fmt.Sprint(conn.RemoteAddr()), "init", err)
-
+		returned := false
+		defer func() {
+			if !returned { // a hook of the application has ended this goroutine, and Open the session
+				s.forget(newSession.ID())
+			}
+		}()
+		err := internal.Open(newSession, h)
+		returned = true
+		if err != nil {
+			return // initFailed has removed it
+		}
+		select {
+		case ok := <-inited:
+			if !ok {
+				return
+			}
+		case <-s.closed:
+			s.drop(newSession)
 			return
 		}
 
@@ -359,36 +447,19 @@ func orDefault(limit int) int {
 // acceptFailed answers a request whose transport refused to accept it. A
 // websocket.HandshakeError has already been answered by the transport; a response
 // writer that cannot be hijacked is answered 501, logged with reason "no hijacker";
-// anything else is a 502 whose body starts with prefix.
-func (s *Server) acceptFailed(w http.ResponseWriter, r *http.Request, reqTransport string, err error, prefix string) {
+// anything else is a 502 whose body starts with prefix. hs is nil for an upgrade.
+func (s *Server) acceptFailed(w http.ResponseWriter, r *http.Request, hs *handshake, err error, prefix string) {
 	var handshake websocket.HandshakeError
 	switch {
 	case errors.As(err, &handshake):
-		s.reject(reqTransport, r.RemoteAddr, "accept", err)
+		s.refuse(hs, r, RejectAccept, err)
 	case errors.Is(err, websocket.ErrNotHijacker):
 		http.Error(w, "websocket upgrade is not supported by this connection", http.StatusNotImplemented)
-		s.reject(reqTransport, r.RemoteAddr, "no hijacker", err)
+		s.refuse(hs, r, RejectNoHijacker, err)
 	default:
 		http.Error(w, prefix+err.Error(), http.StatusBadGateway)
-		s.reject(reqTransport, r.RemoteAddr, "accept", err)
+		s.refuse(hs, r, RejectAccept, err)
 	}
-}
-
-// reject logs a request ServeHTTP rejects or a failed session initialisation: at DEBUG
-// for an unknown sid, at WARN otherwise.
-func (s *Server) reject(transport, addr, reason string, err error) {
-	level := slog.LevelWarn
-	if reason == "unknown sid" {
-		level = slog.LevelDebug
-	}
-	if !s.log.Enabled(context.Background(), level) {
-		return
-	}
-	args := []any{"transport", transport, "remote_addr", addr, "reason", reason}
-	if err != nil {
-		args = append(args, "err", err)
-	}
-	s.log.Log(context.Background(), level, "engineio: request rejected", args...)
 }
 
 // canUpgrade reports whether a session on transport from may move to

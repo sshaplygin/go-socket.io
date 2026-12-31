@@ -24,14 +24,21 @@ import (
 // workers and subscriptions, never an application-owned broker client. The other methods
 // may still be called after Close: they return, with an error or a result, and do not panic.
 // Close must not panic, and must not call Shutdown or Close of its server, which wait for it.
-// No method ends its goroutine with runtime.Goexit, as FailNow of package testing does: the
-// lock of the socket would stay held, and Shutdown and Close of the server would not return.
+// It is called on a goroutine of its own, at the same time as that of other namespaces, after
+// the last socket has left the adapter. Server.Close waits for it without a bound, Shutdown
+// until its ctx ends. No method ends its goroutine with runtime.Goexit, as FailNow of package
+// testing does. In a call that the server makes under the lock of the socket (below), that lock
+// can stay held for ever, and Shutdown and Close of the server then do not return. A Close that
+// does it counts as failed.
 //
 // The server calls AddAll, Del, DelAll and SocketRooms while it holds the lock of the
-// socket, also on the goroutine that reads the connection. These four neither block, on I/O
+// socket, also on the goroutine that reads the connection, and SocketRooms in Server.Snapshot
+// too, while every change of the server waits. These four neither block, on I/O
 // for example, nor call LocalSockets. LocalSockets takes the lock of the socket, so an
 // adapter holds no lock that one of the four needs while it calls LocalSockets: a broadcast
 // that waits for the socket and a join that holds it would deadlock.
+//
+// An adapter may have the capability SocketCommander, which is found by type assertion.
 type Adapter interface {
 	AddAll(sid SocketID, rooms []Room)
 	Del(sid SocketID, room Room)
@@ -56,14 +63,16 @@ type Adapter interface {
 //
 // The server calls the factory on a goroutine of its own and does not recover a panic,
 // which therefore ends the process. A factory that ends that goroutine with runtime.Goexit,
-// as testing.T.FailNow does, has failed.
+// as testing.T.FailNow does, also in the Error method of the error it returned, has failed.
 //
-// A factory may register middleware and callbacks on nsp with Namespace.Use, OnConnect and
-// OnDisconnect. They are in force for the first client, because nsp accepts one only after
-// the factory returned, and are gone with nsp when the factory fails.
+// A factory may register middleware, callbacks and event handlers on nsp with Namespace.Use,
+// OnConnect, OnDisconnect and OnRaw, Event.Handle and AckEvent.Handle. They are in force for
+// the first client, because nsp accepts one only after the factory returned, and are gone with
+// nsp when the factory fails.
 //
-// Until it has returned, a factory must not broadcast through nsp, call Server.Namespace
-// for the name of nsp, or call Shutdown or Close of its server.
+// Until it has returned, a factory must not broadcast through nsp or ask it for its sockets,
+// for which Event.EmitTo, Namespace.RoomLen and Namespace.Sockets return an error, call Server.Namespace for the name of nsp, or call Shutdown or Close of
+// its server.
 type AdapterFactory func(ctx context.Context, nsp *Namespace) (Adapter, error)
 
 // LocalSockets is the seam through which an adapter reaches the sockets of its own
@@ -74,7 +83,9 @@ type AdapterFactory func(ctx context.Context, nsp *Namespace) (Adapter, error)
 //
 // Both methods may wait for the lock of the socket, which the server holds while it calls
 // Adapter.AddAll, Del, DelAll or SocketRooms. An adapter therefore calls neither from these
-// four methods, nor while it holds a lock that one of them needs.
+// four methods, nor while it holds a lock that one of them needs. Snapshot also encodes the
+// data of the socket, whose MarshalJSON method can block and can use the server: an adapter
+// holds no lock at all while it calls Snapshot.
 type LocalSockets interface {
 	// Deliver queues pkt on the local socket sid and returns nil only when it was
 	// enqueued; BroadcastResult.LocalRecipients counts those successes. A socket that
@@ -82,7 +93,8 @@ type LocalSockets interface {
 	Deliver(ctx context.Context, sid SocketID, pkt parser.Packet) error
 	// Snapshot returns the RemoteSocket of the local socket sid, with the Handshake
 	// already passed through RedactHandshake as the RemoteSocket godoc requires; false
-	// when the socket is gone.
+	// when the socket is gone. For data that cannot be encoded it returns true and nil Data,
+	// and the server logs the error once for each value of SetData.
 	Snapshot(sid SocketID) (RemoteSocket, bool)
 }
 
@@ -108,10 +120,12 @@ type BroadcastFlags struct{ Local bool }
 // without case); the producer drops them, which for a snapshot decoded from a peer is
 // the adapter that decoded it, by calling RedactHandshake. Nothing else is redacted: url, query, address and every
 // other header may carry credentials and are passed through as Node does. Data is the slot of Node's socket.data: nil
-// means none, otherwise valid JSON; binary values are not representable. A producer
-// that cannot encode Data returns the entries it can and an error. How an application
-// sets Data is defined by stage 2.3S. Producers copy every slice, and mutating a snapshot must not change
-// adapter state.
+// means none, otherwise valid JSON; binary values are not representable. The application sets
+// it with SetData. A producer that encodes Data itself and cannot do so returns the entries it
+// can and an error. A socket of this server, which LocalSockets.Snapshot encodes, has nil Data
+// also when its value has no encoding; the server logs that, and FetchSockets of the in-memory
+// adapter returns the entry without an error. Producers copy every slice, and mutating a
+// snapshot must not change adapter state.
 type RemoteSocket struct {
 	ID        SocketID
 	Rooms     []Room
@@ -144,7 +158,10 @@ type memoryAdapter struct {
 	sids  map[SocketID]map[Room]struct{}
 }
 
-var _ Adapter = (*memoryAdapter)(nil)
+var (
+	_ Adapter         = (*memoryAdapter)(nil)
+	_ SocketCommander = (*memoryAdapter)(nil)
+)
 
 // newMemoryAdapter returns an empty in-memory adapter that delivers through local.
 func newMemoryAdapter(local LocalSockets) *memoryAdapter {
@@ -260,25 +277,79 @@ func (a *memoryAdapter) selectLocked(rooms, except []Room) []SocketID {
 // ErrWriteBufferFull, ctx.Err() when ctx ended the broadcast, the first
 // maxFailureCauses other causes and the first of the causes after them; those later
 // causes are otherwise only counted.
+//
+// The sockets of a namespace share the bytes of one encoding (groupSender). A packet that
+// cannot be encoded for them is sent to nobody, and its error returned once.
 func (a *memoryAdapter) Broadcast(ctx context.Context, pkt parser.Packet, opts BroadcastOptions) (BroadcastResult, error) {
+	deliver := func(sid SocketID) error { return a.local.Deliver(ctx, sid, pkt) }
+	if local, ok := a.local.(groupSender); ok {
+		g, err := local.encodeEvent(pkt)
+		if err != nil {
+			return BroadcastResult{}, err
+		}
+		name := eventName(pkt.Data)
+		deliver = func(sid SocketID) error { return local.deliver(ctx, sid, name, g) }
+	}
+	n, err := a.forEach(ctx, "broadcast", opts, deliver)
+	return BroadcastResult{LocalRecipients: n}, err
+}
+
+// forEach calls do for each socket that opts selects now, one after another and without a
+// lock, until ctx is done. It returns the number of calls without an error and the error that
+// Broadcast documents, in which operation names the caller.
+func (a *memoryAdapter) forEach(ctx context.Context, operation string, opts BroadcastOptions, do func(SocketID) error) (n int, err error) {
 	a.mu.RLock()
 	ids := a.selectLocked(opts.Rooms, opts.Except)
 	a.mu.RUnlock()
-	var res BroadcastResult
 	var failures deliveryFailures
 	var stopped error
 	for i, sid := range ids {
 		if err := ctx.Err(); err != nil {
-			stopped = fmt.Errorf("socketio: broadcast stopped with %d of %d recipients not tried: %w", len(ids)-i, len(ids), err)
+			stopped = fmt.Errorf("socketio: %s stopped with %d of %d recipients not tried: %w", operation, len(ids)-i, len(ids), err)
 			break
 		}
-		if err := a.local.Deliver(ctx, sid, pkt); err != nil {
+		if err := do(sid); err != nil {
 			failures.add(sid, err)
 			continue
 		}
-		res.LocalRecipients++
+		n++
 	}
-	return res, errors.Join(append(failures.errs(len(ids)), stopped)...)
+	return n, errors.Join(append(failures.errs(operation, len(ids)), stopped)...)
+}
+
+// SocketsJoin implements SocketCommander.
+func (a *memoryAdapter) SocketsJoin(ctx context.Context, opts BroadcastOptions, rooms []Room) (CommandResult, error) {
+	return a.command(ctx, "SocketsJoin", opts, func(l LocalCommander, sid SocketID) error { return l.Join(sid, rooms) })
+}
+
+// SocketsLeave implements SocketCommander.
+func (a *memoryAdapter) SocketsLeave(ctx context.Context, opts BroadcastOptions, rooms []Room) (CommandResult, error) {
+	return a.command(ctx, "SocketsLeave", opts, func(l LocalCommander, sid SocketID) error { return l.Leave(sid, rooms) })
+}
+
+// DisconnectSockets implements SocketCommander.
+func (a *memoryAdapter) DisconnectSockets(ctx context.Context, opts BroadcastOptions, closeSession bool) (CommandResult, error) {
+	return a.command(ctx, "DisconnectSockets", opts, func(l LocalCommander, sid SocketID) error { return l.Disconnect(sid, closeSession) })
+}
+
+// command applies one command to the selected sockets and never publishes. Over a LocalSockets
+// without LocalCommander it returns an error matching errors.ErrUnsupported. The errors of
+// other failures are grouped as those of Broadcast.
+func (a *memoryAdapter) command(ctx context.Context, operation string, opts BroadcastOptions, apply func(LocalCommander, SocketID) error) (CommandResult, error) {
+	local, ok := a.local.(LocalCommander)
+	if !ok {
+		return CommandResult{}, fmt.Errorf("socketio: %s: the LocalSockets of the adapter are no LocalCommander: %w", operation, errors.ErrUnsupported)
+	}
+	gone := 0
+	n, err := a.forEach(ctx, operation, opts, func(sid SocketID) error {
+		err := apply(local, sid)
+		if errors.Is(err, ErrSocketClosed) {
+			gone++
+			return nil
+		}
+		return err
+	})
+	return CommandResult{LocalSockets: n - gone}, err
 }
 
 const (
@@ -290,10 +361,11 @@ const (
 	maxFailureSamples = 3
 )
 
-// deliveryFailures groups the failed deliveries of one broadcast by cause: the two
-// failures of the LocalSockets contract (ErrSocketClosed, ErrWriteBufferFull) by their
-// sentinel, always in a group of their own, any other error by its message. A group
-// keeps its first error, which the reported error wraps, a count and a few socket IDs.
+// deliveryFailures groups the failed deliveries of one broadcast, or the failures of one
+// command, by cause: the two failures of the LocalSockets contract (ErrSocketClosed,
+// ErrWriteBufferFull) by their sentinel, always in a group of their own, any other error by
+// its message. A group keeps its first error, which the reported error wraps, a count and a
+// few socket IDs.
 type deliveryFailures struct {
 	groups   []failureGroup
 	others   int // groups of causes other than the sentinels
@@ -344,14 +416,14 @@ func (f *deliveryFailures) add(sid SocketID, err error) {
 	}
 }
 
-// errs returns one error per group, out of total selected recipients.
-func (f *deliveryFailures) errs(total int) []error {
+// errs returns one error per group, out of total selected recipients of operation.
+func (f *deliveryFailures) errs(operation string, total int) []error {
 	out := make([]error, 0, len(f.groups)+1)
 	for _, g := range f.groups {
-		out = append(out, fmt.Errorf("socketio: broadcast: %d of %d recipients failed (for example %q): %w", g.count, total, g.samples, g.first))
+		out = append(out, fmt.Errorf("socketio: %s: %d of %d recipients failed (for example %q): %w", operation, g.count, total, g.samples, g.first))
 	}
 	if g := f.overflow; g != nil {
-		out = append(out, fmt.Errorf("socketio: broadcast: %d of %d recipients failed with further causes (for example %q): %w", g.count, total, g.samples, g.first))
+		out = append(out, fmt.Errorf("socketio: %s: %d of %d recipients failed with further causes (for example %q): %w", operation, g.count, total, g.samples, g.first))
 	}
 	return out
 }

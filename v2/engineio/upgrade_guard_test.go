@@ -38,6 +38,8 @@ type guardFixture struct {
 	srv *engineio.Server
 	url string
 	rec *logtest.Recorder
+
+	posting sync.Mutex // held for a POST of live and poll: a client sends one at a time
 }
 
 type trackingListener struct {
@@ -104,7 +106,9 @@ func engineGoroutines(skip map[string]string) map[string]string {
 func newGuardFixture(t *testing.T, opts *engineio.Options, wrap ...func(http.Handler) http.Handler) *guardFixture {
 	before := engineGoroutines(nil)
 	f := &guardFixture{rec: logtest.NewRecorder()}
-	opts.Logger = slog.New(f.rec)
+	if opts.Logger == nil {
+		opts.Logger = slog.New(f.rec)
+	}
 	f.srv = engineio.NewServer(opts)
 	var h http.Handler = f.srv
 	for _, w := range wrap {
@@ -191,11 +195,11 @@ func requireRefused(t *testing.T, err error, body string) {
 	require.JSONEq(t, body, string(got))
 }
 
-// rejections returns the records of the requests that the server rejected itself. A record of
-// the polling connection has a sid: the client of a closed session can still poll it.
+// rejections returns the records of rejected requests, except the polls of an unknown sid: the
+// client of a closed session can still poll it.
 func (f *guardFixture) rejections() (out []map[string]string) {
 	for _, m := range f.rec.Find("engineio: request rejected") {
-		if m["sid"] == "" {
+		if m["transport"] != "polling" || m["reason"] != "unknown sid" {
 			out = append(out, m)
 		}
 	}
@@ -332,9 +336,13 @@ func TestUpgradeGuardClosedSession(t *testing.T) {
 	f.srv.ServeHTTP(w, httptest.NewRequest(http.MethodGet, "/?EIO=4&transport=polling&sid="+conn.ID(), nil))
 	require.Equal(t, http.StatusBadRequest, w.Code)
 	require.JSONEq(t, unknownSID, w.Body.String())
-	got := f.rejections()
-	require.Len(t, got, 2)
-	require.Equal(t, "unknown sid", got[1]["reason"])
+	var got []string
+	for _, m := range f.rec.Find("engineio: request rejected") {
+		if m["sid"] == conn.ID() {
+			got = append(got, m["reason"])
+		}
+	}
+	require.Equal(t, []string{"unknown sid"}, got)
 }
 
 // TestUpgradeGuardRejectedAccept: an upgrade request the transport refuses to accept,

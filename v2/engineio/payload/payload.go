@@ -1,6 +1,7 @@
 package payload
 
 import (
+	"context"
 	"errors"
 	"io"
 	"math"
@@ -9,6 +10,7 @@ import (
 	"time"
 
 	"github.com/sshaplygin/go-socket.io/v2/engineio/frame"
+	"github.com/sshaplygin/go-socket.io/v2/engineio/internal"
 	"github.com/sshaplygin/go-socket.io/v2/engineio/packet"
 )
 
@@ -41,6 +43,15 @@ type Payload struct {
 	queue         queue
 	waiting       atomic.Int32 // NextWriter calls waiting for a FlushOut
 	upgrading     atomic.Int32 // SetUpgrading(true) calls not yet undone
+
+	sink internal.PacketSink // gets the packets of the bodies flushed out; nil without an observer
+}
+
+func init() {
+	internal.FlushOpen = func(ctx context.Context, p io.Closer, w io.Writer) error {
+		return p.(*Payload).flushOut(ctx, w, true)
+	}
+	internal.SetPayloadSink = func(p io.Closer, sink internal.PacketSink) { p.(*Payload).sink = sink }
 }
 
 // New returns a new payload. readLimit bounds one body fed in and writeLimit one
@@ -87,7 +98,8 @@ func (p *Payload) SetWriteLimit(n int) {
 // returns its packets before the failure. FeedIn returns nil once they are read, or the
 // error that ended the payload when Close comes first. Close drops a body that NextReader has
 // not started to return; the packets of a started one stay readable.
-// If have Pause-ed when FeedIn, it returns ErrPaused.
+// If have Pause-ed when FeedIn, or before the body has been received in full, it returns
+// ErrPaused and delivers nothing.
 // If NextReader has timeout, it returns ErrTimeout.
 // If the body exceeds the read limit, it returns an error wrapping ErrTooLarge;
 // the payload stays usable, as no packet of the body was delivered.
@@ -109,9 +121,14 @@ func (p *Payload) FeedIn(r io.Reader) error {
 	if ok := p.pauser.Working(); !ok {
 		return newOpError("payload", errPaused)
 	}
-	defer p.pauser.Done()
+	p.pauser.Done()
 
+	// Pause does not wait for the body: the peer alone decides when it ends.
 	packets, err := DecodeReader(r, p.readLimit)
+	if ok := p.pauser.Working(); !ok {
+		return newOpError("payload", errPaused)
+	}
+	defer p.pauser.Done()
 	if err != nil {
 		if errors.Is(err, ErrTooLarge) {
 			return newOpError("read", err)
@@ -202,7 +219,8 @@ func (p *Payload) ReadDeadline() time.Time {
 }
 
 // Pause pauses the payload. It will wait all reader and writer closed which
-// created from NextReader or NextWriter.
+// created from NextReader or NextWriter, but not for a body that FeedIn is still receiving, which
+// is dropped. When the payload closes, Pause returns at once.
 // It can call in multi-goroutine.
 func (p *Payload) Pause() {
 	p.pauser.Pause()
@@ -243,6 +261,7 @@ func (p *Payload) dropBodies() {
 func (p *Payload) end() {
 	p.closeOnce.Do(func() {
 		close(p.close)
+		p.pauser.end()
 	})
 }
 

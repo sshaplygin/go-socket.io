@@ -676,10 +676,12 @@ are recorded in Git commits and PRs; see the [contribution policy](../CONTRIBUTI
 ### Fixed
 
 - A websocket write that fails on one connection no longer closes others. Before, after a message of 65532
-  bytes (the type byte of a text message included) could not be written, because the client was gone or did
-  not read within `WriteTimeout`, messages of 32755 to 65522 bytes on healthy connections of the same process
-  could fail with the error of that connection, and their sessions ended with `transport error`. This
-  concerned every server, and the Go client, with the default `WriteBufferSize`.
+  bytes (the type byte of a text message included) could not be written, for example because the client was
+  gone, did not read within `WriteTimeout` or was disconnected by the server during the write, messages of
+  32755 to 65522 bytes on healthy connections of the same process could fail with the error of that
+  connection, and their sessions ended with `transport error`. One failed write could close many connections,
+  one after another, for as long as its writer stayed in the pool that all connections share. This concerned
+  every server, and the Go client, with the default `WriteBufferSize`.
 - The Go client masks the close frame with which it answers an invalid close frame of the server. Before,
   that frame was unreadable: its payload was masked, and its header did not say so.
 - The records `socketio: unhandled error`, at WARN, and `socketio: packet dropped`, at DEBUG, of every

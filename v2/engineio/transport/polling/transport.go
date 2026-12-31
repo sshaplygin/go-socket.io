@@ -68,8 +68,8 @@ type Transport struct {
 	// from the start of the read, when the server has the head of the request. It is the
 	// httpRequestBodyTimeout of the Node server. A body that is not complete then is dropped: the POST is
 	// answered with HTTP 408, its connection ends, and the session closes with reason "transport
-	// error" and the error "http request timeout". Zero means 30 s; a negative value means no bound.
-	// Without one MaxPayload still bounds the size of a body, and the heartbeat its time: a client
+	// error" and an error whose text contains "http request timeout". Zero means 30 s; a negative
+	// value means no bound. Without one MaxPayload still bounds the size of a body, and the heartbeat its time: a client
 	// cannot send a PONG beside its upload, because a second POST ends the session, so the body must be
 	// complete before the ping timeout.
 	//

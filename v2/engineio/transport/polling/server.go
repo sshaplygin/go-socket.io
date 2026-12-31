@@ -7,6 +7,7 @@ import (
 	"net"
 	"net/http"
 	"net/url"
+	"os"
 	"strconv"
 	"strings"
 	"sync"
@@ -323,7 +324,7 @@ func (c *serverConn) feedBody(w http.ResponseWriter, r *http.Request) error {
 		c.body.Store(b)
 	}()
 	err := c.Payload.FeedIn(b)
-	if err != nil && b.isLate() {
+	if err != nil && errors.Is(b.failure(), errBodyTimeout) {
 		return errBodyTimeout
 	}
 	return err
@@ -356,10 +357,13 @@ func (c *serverConn) deadlineFailed(r *http.Request, err error) {
 
 // bodyBound is the body of a POST whose read ends at serverConn.readBound, also when the read deadline of
 // the session moves meanwhile. The first Read takes the deadline of http.Server.ReadTimeout from the
-// request, and a timer fails the read when the bound has passed. A request whose body has not been
-// read to its end gets a deadline again before its handler returns, because net/http reads on
-// (internal.BoundBody). Without a bound, or with a ResponseWriter that does not support
-// SetReadDeadline, that of ReadTimeout stays in force, and is the only one.
+// request, and a timer fails the read when the bound has passed. Without a bound, or with a
+// ResponseWriter that does not support SetReadDeadline, that of ReadTimeout stays in force, and is
+// the only one.
+//
+// Unless the body of the request is known to be complete, the request has a deadline again when the
+// handler returns, because net/http reads on (internal.BoundBody). The end of Request.Body tells
+// that only while it is the body of net/http: that of a middleware can end earlier.
 //
 // A connection uses one bodyBound, and its timer, for all its POSTs. The timer looks at the bound that
 // the body has when it fires, so one that fires late, for a request that has ended, does no harm to
@@ -371,35 +375,42 @@ type bodyBound struct {
 	w       http.ResponseWriter
 	r       *http.Request
 	started bool      // Read has been called
-	whole   bool      // Read has returned the end of the body
+	ended   bool      // Read has returned the end of Request.Body
 	since   time.Time // when the read began and the deadline of ReadTimeout was replaced; else zero
 
 	mu      sync.Mutex
 	reading bool        // the timer bounds the read
-	late    bool        // RequestBodyTimeout has ended the read
+	expired error       // why the timer has ended the read; nil unless it has
 	timer   *time.Timer // calls expire; nil before the first read
 }
 
-// Read implements io.Reader.
+// Read implements io.Reader. A read that the timer has ended fails with its reason, also when
+// Request.Body reports something else, or its end: net/http reads the connection as soon as it has the
+// whole body, and the deadline that the timer has set at the same moment would then have ended
+// that read, and the context of the connection.
 func (b *bodyBound) Read(p []byte) (int, error) {
 	if !b.started {
 		b.started = true
 		b.start()
 	}
 	n, err := b.r.Body.Read(p)
-	if err == io.EOF {
-		b.whole = true
-		b.stop() // from now on net/http reads the connection, to see that the client leaves
-	} else if err != nil && b.isLate() {
-		err = errBodyTimeout // the session ends because of it, not of the deadline that has failed the read
+	if err == nil {
+		return n, nil
 	}
+	b.stop()
+	if failure := b.failure(); failure != nil {
+		return n, failure
+	}
+	b.ended = err == io.EOF
 	return n, err
 }
 
-func (b *bodyBound) isLate() bool {
+// failure returns why the timer has ended the read: errBodyTimeout, or os.ErrDeadlineExceeded for the
+// read deadline of the session. nil means that it has not.
+func (b *bodyBound) failure() error {
 	b.mu.Lock()
 	defer b.mu.Unlock()
-	return b.late
+	return b.expired
 }
 
 func (b *bodyBound) start() {
@@ -429,18 +440,26 @@ func (b *bodyBound) stop() {
 	}
 }
 
-// end leaves the request with a deadline, unless its body has been read to the end, and forgets it.
+// end leaves the request with a deadline, unless its body is known to be complete, and forgets it.
 func (b *bodyBound) end() {
 	b.stop()
-	if !b.whole {
-		began := b.since
-		if began.IsZero() {
-			began = time.Now()
-		}
-		d, _ := b.conn.readBound(began)
-		b.conn.deadlineFailed(b.r, internal.BoundBody(b.w, b.r, b.since, d))
+	began := b.since
+	if began.IsZero() {
+		began = time.Now()
 	}
-	b.w, b.r, b.started, b.whole, b.since, b.late = nil, nil, false, false, time.Time{}, false
+	d, _ := b.conn.readBound(began)
+	var err error
+	switch {
+	case b.failure() != nil:
+		internal.CloseConnection(b.w, b.r) // the deadline of the timer has passed
+	case !b.ended:
+		err = internal.BoundBody(b.w, b.r, b.since, d)
+	case !b.since.IsZero() && b.r.ProtoMajor < 2 && internal.ReplacedBody(b.r):
+		// That of ReadTimeout does not come back: it can have passed during a read that has succeeded.
+		err = internal.SetBodyDeadline(b.w, b.r, d)
+	}
+	b.conn.deadlineFailed(b.r, err)
+	b.w, b.r, b.started, b.ended, b.since, b.expired = nil, nil, false, false, time.Time{}, nil
 }
 
 // expire fails the read if its bound has passed, and sets the timer to the bound otherwise.
@@ -460,7 +479,10 @@ func (b *bodyBound) check() (*http.Request, error) {
 	left := time.Until(d)
 	switch {
 	case left <= 0:
-		b.reading, b.late = false, late
+		b.reading, b.expired = false, os.ErrDeadlineExceeded
+		if late {
+			b.expired = errBodyTimeout
+		}
 		// A deadline in the past fails the read at once, as progressWriter fails a write.
 		return b.r, http.NewResponseController(b.w).SetReadDeadline(time.Unix(1, 0))
 	case b.timer == nil:

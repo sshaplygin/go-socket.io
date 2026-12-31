@@ -30,7 +30,7 @@ func TestPollingUpload(t *testing.T) {
 	for _, tc := range []struct {
 		name        string
 		init        time.Duration // how long ConnInitor runs, before OPEN
-		readTimeout time.Duration // of the http.Server; the client does not poll then, because it ends polls too
+		readTimeout time.Duration // of the http.Server
 		timeout     time.Duration // RequestBodyTimeout; 30 s when zero
 		start       time.Duration // of the POST, which has one byte at once
 		every       time.Duration // between the other bytes
@@ -50,7 +50,7 @@ func TestPollingUpload(t *testing.T) {
 		{name: "alive, slow ConnInitor", init: 600 * ms, start: -250 * ms, every: 50 * ms, bytes: 10, pong: 300 * ms,
 			delivered: 200 * ms, handled: 200 * ms, pings: []time.Duration{0, 600 * ms}, closed: 1000 * ms, reason: "ping timeout"},
 		{name: "alive, longer than ReadTimeout", readTimeout: 200 * ms, start: 100 * ms, every: 25 * ms, bytes: 11,
-			delivered: 350 * ms, handled: 350 * ms, closed: 750 * ms, reason: "ping timeout"},
+			delivered: 350 * ms, handled: 350 * ms, pings: []time.Duration{0}, closed: 750 * ms, reason: "ping timeout"},
 		{name: "longer than RequestBodyTimeout", timeout: 200 * ms, start: 100 * ms, every: 50 * ms, bytes: 1000,
 			handled: 300 * ms, pings: []time.Duration{0}, closed: 300 * ms, reason: "transport error"},
 		{name: "without an end, no RequestBodyTimeout", timeout: -1, start: -50 * ms, every: 10 * ms, bytes: 1000,
@@ -98,7 +98,7 @@ func TestPollingUpload(t *testing.T) {
 					// net/http keeps a connection for 500 ms after the answer to a body that it has not read.
 					time.Sleep(time.Second)
 				}()
-				peer.open(t, tc.readTimeout > 0)
+				peer.open(t, false)
 				first := time.Now().Add(300 * ms)
 				conn, err := srv.Accept()
 				require.NoError(t, err)

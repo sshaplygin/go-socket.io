@@ -2,6 +2,7 @@ package polling
 
 import (
 	"bufio"
+	"bytes"
 	"context"
 	"fmt"
 	"io"
@@ -354,4 +355,142 @@ func TestServerRequestBodyTimeoutPlainWriter(t *testing.T) {
 		require.Equal(t, http.StatusBadRequest, status)
 		require.InDelta(t, 300, time.Since(start).Milliseconds(), 40)
 	})
+}
+
+// TestServerReplacedBody: a middleware gives the handler another Request.Body, whose end is not that of
+// the request, and the client stops before the end of the request. The POST has its answer, but the
+// connection still ends in time: net/http reads the rest of the request before the answer leaves.
+func TestServerReplacedBody(t *testing.T) {
+	limited := func(r *http.Request) { r.Body = io.NopCloser(io.LimitReader(r.Body, 3)) }
+	readFirst := func(r *http.Request) {
+		b, _ := io.ReadAll(io.LimitReader(r.Body, 3))
+		r.Body = io.NopCloser(bytes.NewReader(b))
+	}
+	readAll := func(r *http.Request) { // ignores the error of ReadTimeout
+		b, _ := io.ReadAll(r.Body)
+		r.Body = io.NopCloser(bytes.NewReader(b))
+	}
+	for _, tc := range []struct {
+		name    string
+		replace func(*http.Request)
+		timeout time.Duration
+		reads   []time.Duration // of http.Server.ReadTimeout
+		head    string
+		status  int
+		ends    time.Duration // the read deadline of the session is 600 ms
+	}{
+		{name: "limited", replace: limited, reads: []time.Duration{0, 200 * time.Millisecond, 5 * time.Second},
+			status: http.StatusOK, ends: 600 * time.Millisecond},
+		{name: "limited, timeout", replace: limited, reads: []time.Duration{0, 5 * time.Second}, timeout: 300 * time.Millisecond,
+			status: http.StatusOK, ends: 300 * time.Millisecond},
+		{name: "read before", replace: readFirst, reads: []time.Duration{0, 5 * time.Second}, status: http.StatusOK, ends: 600 * time.Millisecond},
+		{name: "read until ReadTimeout", replace: readAll, reads: []time.Duration{200 * time.Millisecond},
+			status: http.StatusOK, ends: 600 * time.Millisecond},
+		{name: "limited, malformed", replace: func(r *http.Request) { r.Body = io.NopCloser(io.LimitReader(r.Body, 0)) },
+			reads: []time.Duration{0, 5 * time.Second}, status: http.StatusBadRequest, ends: 600 * time.Millisecond},
+		{name: "limited, refused", replace: limited, reads: []time.Duration{0, 5 * time.Second}, head: "Content-Type: application/octet-stream\r\n",
+			status: http.StatusBadRequest, ends: 600 * time.Millisecond},
+	} {
+		for _, readTimeout := range tc.reads {
+			t.Run(tc.name+", ReadTimeout "+readTimeout.String(), func(t *testing.T) {
+				synctest.Test(t, func(t *testing.T) {
+					conn := newServerConn(&Transport{RequestBodyTimeout: tc.timeout}, httptest.NewRequest(http.MethodGet, "/", nil))
+					defer func() { _ = conn.Close() }()
+					ln := servePipe(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+						tc.replace(r)
+						conn.ServeHTTP(w, r)
+					}), readTimeout)
+					start := time.Now()
+					require.NoError(t, conn.SetReadDeadline(start.Add(600*time.Millisecond)))
+					go func() {
+						if _, _, r, err := conn.NextReader(); err == nil {
+							_ = r.Close()
+						}
+					}()
+					c := ln.dial()
+					require.NoError(t, c.SetReadDeadline(start.Add(10*time.Second)))
+					status, err := postEnd(c, tc.head+"Content-Length: 50", "4abcd")
+					require.NoError(t, err)
+					require.Equal(t, tc.status, status)
+					require.InDelta(t, tc.ends.Milliseconds(), time.Since(start).Milliseconds(), 40)
+				})
+			})
+		}
+	}
+}
+
+// lateEnd is a body whose end reaches the handler later than the server has read it.
+type lateEnd struct {
+	io.ReadCloser
+	by time.Duration
+}
+
+func (b lateEnd) Read(p []byte) (int, error) {
+	n, err := b.ReadCloser.Read(p)
+	if err == io.EOF {
+		time.Sleep(b.by)
+	}
+	return n, err
+}
+
+// TestServerBodyEndsAtBound: when net/http has the whole body it reads the connection, and a deadline that
+// passes then cancels the context of the connection, so of its next request, which can be the poll of
+// another session behind a proxy. A POST whose bound passes at that moment therefore does not get
+// 200, and its answer ends the connection, as does one that comes just before the bound.
+func TestServerBodyEndsAtBound(t *testing.T) {
+	for _, tc := range []struct {
+		name     string
+		timeout  time.Duration
+		deadline time.Duration
+		readTime time.Duration // http.Server.ReadTimeout
+		status   int
+		ends     bool // the connection
+	}{
+		{"timeout passes", 100 * time.Millisecond, time.Hour, 0, http.StatusRequestTimeout, true},
+		{"deadline passes", time.Hour, 100 * time.Millisecond, 0, http.StatusBadRequest, true},
+		{"just before the timeout", 300 * time.Millisecond, time.Hour, 0, http.StatusOK, true},
+		{"long before it", 5 * time.Second, time.Hour, 0, http.StatusOK, false},
+		{"long before it, longer than ReadTimeout", 5 * time.Second, time.Hour, 100 * time.Millisecond, http.StatusOK, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				conn := newServerConn(&Transport{RequestBodyTimeout: tc.timeout}, httptest.NewRequest(http.MethodGet, "/", nil))
+				defer func() { _ = conn.Close() }()
+				ln := servePipe(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+					if r.Method == http.MethodGet {
+						require.NoError(t, r.Context().Err(), "the context of the next request")
+						return
+					}
+					r.Body = lateEnd{r.Body, 200 * time.Millisecond}
+					conn.ServeHTTP(w, r)
+				}), tc.readTime)
+				require.NoError(t, conn.SetReadDeadline(time.Now().Add(tc.deadline)))
+				go func() {
+					if _, _, r, err := conn.NextReader(); err == nil {
+						_ = r.Close()
+					}
+				}()
+				c := ln.dial()
+				defer func() { _ = c.Close() }()
+				require.NoError(t, c.SetDeadline(time.Now().Add(10*time.Second)))
+				answers := bufio.NewReader(c)
+				_, err := io.WriteString(c, "POST / HTTP/1.1\r\nHost: x\r\nContent-Length: 2\r\n\r\n4a")
+				require.NoError(t, err)
+				resp, err := http.ReadResponse(answers, nil)
+				require.NoError(t, err)
+				_, err = io.Copy(io.Discard, resp.Body)
+				require.NoError(t, err)
+				require.Equal(t, tc.status, resp.StatusCode)
+				require.Equal(t, tc.ends, resp.Close)
+				if tc.ends {
+					return
+				}
+				_, err = io.WriteString(c, "GET / HTTP/1.1\r\nHost: x\r\n\r\n")
+				require.NoError(t, err)
+				resp, err = http.ReadResponse(answers, nil)
+				require.NoError(t, err)
+				require.Equal(t, http.StatusOK, resp.StatusCode)
+			})
+		})
+	}
 }

@@ -74,12 +74,16 @@ type Session struct {
 
 	// The heartbeat of Engine.IO v4, started by open and stopped by Close. The
 	// server sends PING when pingTimer fires and arms pongTimer, which closes the
-	// session unless a PONG stops it first; a PONG restarts pingTimer.
+	// session unless a PONG stops it first; a PONG restarts pingTimer. The first other packet
+	// that the reader takes meanwhile, and the switch of an upgrade, start pongTimer again.
 	pingTimer *time.Timer
 	pongTimer *time.Timer // nil while no PING waits for its PONG
-	pinging   bool        // a goroutine sends a PING: at most one does
-	pingAgain bool        // pingTimer has fired meanwhile
-	pingAt    time.Time   // when the PING went to the connection; zero until then and after its PONG
+	// A packet may still start pongTimer again. Written under upgradeLocker; the reader loads it
+	// without the lock for each packet.
+	pongExtendable atomic.Bool
+	pinging        bool      // a goroutine sends a PING: at most one does
+	pingAgain      bool      // pingTimer has fired meanwhile
+	pingAt         time.Time // when the PING went to the connection; zero until then and after its PONG
 
 	candidate transport.Conn // the connection of a running upgrade; Close closes it, see pausing
 	// Set when the upgrade answers the probe: from then on the client can be pausing polling,
@@ -326,8 +330,9 @@ func (w frameWriter) Close() error {
 // NextReader is the session's only reader: it consumes the PONGs that answer the
 // heartbeat's PINGs, and the CLOSE and client PING packets that end the session. The
 // PINGs and the ping timeout run on timers, so a caller that stops calling NextReader,
-// or holds a reader open, for longer than PingTimeout after a PING ends the session
-// with reason "ping timeout" (engineio.Conn.NextReader states the caller's contract).
+// or holds a reader open, until the ping timeout ends the session with reason "ping
+// timeout" (engineio.Conn.NextReader states the caller's contract). While a PONG is due,
+// the first other packet that NextReader takes starts the ping timeout again.
 func (s *Session) NextReader() (frame.Type, io.ReadCloser, error) {
 	for {
 		ft, pt, r, err := s.nextReader()
@@ -627,7 +632,7 @@ func (s *Session) writeOpen() (closeWriter, err error) {
 }
 
 // ping sends a PING and arms the timer that closes the session unless a PONG
-// answers within PingTimeout. It runs when pingTimer fires. The timer is armed
+// answers within PingTimeout, which extendPong and an upgrade can start again. It runs when pingTimer fires. The timer is armed
 // before the write, so a write that blocks, as on a polling session whose client
 // stopped polling, ends with the session. The read deadline is moved before
 // the write too: measured from the previous PONG alone, it would expire before this
@@ -656,6 +661,7 @@ func (s *Session) ping() {
 		}
 	})
 	s.pongTimer = t
+	s.pongExtendable.Store(true)
 	s.upgradeLocker.Unlock()
 
 	err := s.setDeadline()
@@ -706,8 +712,35 @@ func (s *Session) onPong() (rtt time.Duration, answers bool) {
 	return rtt, true
 }
 
+// extendPong starts the ping timeout again for a packet other than a PONG that the reader has
+// taken while a PONG is due, as the Node server does: once for each PING, whether or not the PING
+// has been written. A peer that sends packets and never a PONG therefore keeps its session for less
+// than twice PingTimeout after a PING, and for less than three times if the session is upgraded
+// in that time. A timeout that has passed is not started again.
+func (s *Session) extendPong() {
+	s.upgradeLocker.Lock()
+	extended := s.pongExtendable.Load() && s.restartPongTimer()
+	s.pongExtendable.Store(false)
+	s.upgradeLocker.Unlock()
+	if extended {
+		// It fails only on a connection that has ended, which the next read reports.
+		_ = s.setDeadline()
+	}
+}
+
+// restartPongTimer starts the ping timeout again, unless none runs or it has passed. The caller
+// holds upgradeLocker.
+func (s *Session) restartPongTimer() bool {
+	if s.pongTimer == nil || !s.pongTimer.Stop() {
+		return false
+	}
+	s.pongTimer.Reset(s.params.PingTimeout)
+	return true
+}
+
 // stopPongTimer disarms the ping timeout. The caller holds upgradeLocker.
 func (s *Session) stopPongTimer() {
+	s.pongExtendable.Store(false)
 	if s.pongTimer != nil {
 		s.pongTimer.Stop()
 		s.pongTimer = nil
@@ -746,6 +779,10 @@ func (s *Session) nextReader() (frame.Type, packet.Type, io.ReadCloser, error) {
 			}
 			return 0, 0, nil, err
 		}
+		// The packet has arrived in full. Before received, which can wait for a hook.
+		if pt != packet.PONG && s.pongExtendable.Load() {
+			s.extendPong()
+		}
 		return ft, pt, s.received(name, ft, pt, r, true), nil
 	}
 }
@@ -778,15 +815,17 @@ func (s *Session) nextWriter(ft frame.Type, pt packet.Type) (io.WriteCloser, err
 }
 
 // setDeadline sets the read deadline of the connection to PingInterval plus
-// PingTimeout from now. It runs when the session is created, when a PING is sent,
-// after each PONG and after an upgrade, so the deadline expires no earlier than
-// PingInterval after the ping timeout of the outstanding PING, however late pingTimer
-// fired. The deadline is a backstop for reads the ping timeout cannot interrupt, such
-// as the body read of a polling POST. Writes are bounded by the transport's
-// WriteTimeout; the session sets no write deadline.
+// PingTimeout from now. It runs when the session is created, when a PING is sent, when
+// the ping timeout starts again, after each PONG and after an upgrade, so the deadline
+// expires no earlier than PingInterval after the ping timeout of the outstanding PING,
+// however late pingTimer fired. The lock is that of a writer: of two calls at the same
+// time the later deadline stays. The deadline is a backstop for reads the ping timeout
+// cannot interrupt, such as the body read of a polling POST. The polling transport takes
+// it once for each body, when the POST begins, so a body in progress does not follow it.
+// Writes are bounded by the transport's WriteTimeout; the session sets no write deadline.
 func (s *Session) setDeadline() error {
-	s.upgradeLocker.RLock()
-	defer s.upgradeLocker.RUnlock()
+	s.upgradeLocker.Lock()
+	defer s.upgradeLocker.Unlock()
 
 	deadline := time.Now().Add(s.params.PingInterval + s.params.PingTimeout)
 	s.deadline.Store(deadline.UnixNano())
@@ -1076,6 +1115,10 @@ func (s *Session) logger() *slog.Logger {
 // baseLog with t, its logger. The caller derives log before it pauses the old
 // connection: that calls the handler. If the session has been closed, conn is
 // closed instead and switchTransport reports false.
+//
+// A ping timeout that runs starts again, also after extendPong: engine.io-client holds its PONG
+// back from the answer to the probe until it has sent UPGRADE. The Node server stops the timeout
+// here and then waits for that PONG without a bound.
 func (s *Session) switchTransport(t string, conn transport.Conn, log *slog.Logger) bool {
 	s.upgradeLocker.Lock()
 	if s.closed {
@@ -1088,6 +1131,7 @@ func (s *Session) switchTransport(t string, conn transport.Conn, log *slog.Logge
 	s.conn = conn
 	s.transport = t
 	s.candidate, s.pausing = nil, nil
+	s.restartPongTimer()
 	s.log.Store(log)
 	s.upgradeLocker.Unlock()
 	return true

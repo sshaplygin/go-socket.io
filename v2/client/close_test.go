@@ -63,24 +63,40 @@ func TestClientClose(t *testing.T) {
 		return f, p
 	}
 
-	// The server has disconnected the client, whose handler holds up the events of before: Close
-	// discards them too, and OnDisconnect still runs.
+	// The server has disconnected the namespaces of the client, whose handlers hold up the events of
+	// before: Close discards those of each namespace, and OnDisconnect still runs.
 	t.Run("ended client", func(t *testing.T) {
 		f := start(t, nil, engineio.Options{})
 		calls := f.watch()
 		leave := f.blocks("block")
+		other, others := f.cl.Socket("/b"), make(chan string, 8)
+		other.OnDisconnect(func(_ context.Context, _ *Socket, reason string) { others <- "disconnect: " + reason })
+		for _, name := range []string{"block", "e"} {
+			require.NoError(t, other.RegisterEvent(name, func(context.Context, socketio.Endpoint, socketio.RawEvent) error {
+				others <- name
+				<-leave
+				return nil
+			}))
+		}
 		p := f.connect("a")
 		calls.expect(t, "connect")
+		p.open(other, "b")
+		p.send(`2/b,["block"]`)
+		require.Equal(t, "block", receive(t, others))
+		p.send(`2/b,["e"]`)
+		p.send("1/b,")
 		p.send(`2["block"]`)
 		p.send(`2["e",1]`)
 		p.send(`2["e",2]`)
 		p.ends("1")
-		require.Eventually(t, func() bool { return !f.cl.Connected() }, waitFor, time.Millisecond)
+		require.Eventually(t, func() bool { return !f.cl.Connected() && !other.Connected() }, waitFor, time.Millisecond)
 		require.NoError(t, f.cl.Close())
 		close(leave)
 		calls.expect(t, "disconnect: "+serverDisconnect)
+		require.Equal(t, "disconnect: "+serverDisconnect, receive(t, others))
 		f.rested(calls)
 		f.ended()
+		require.Empty(t, others)
 	})
 
 	// The Close of a connection waits for the network, and no method of the client waits for it.

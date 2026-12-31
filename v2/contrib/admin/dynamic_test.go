@@ -11,6 +11,51 @@ import (
 	socketio "github.com/sshaplygin/go-socket.io/v2"
 )
 
+// slowCtx takes 3 s for each answer, the time in which an idle child is removed.
+type slowCtx struct{ context.Context }
+
+func (c slowCtx) Err() error {
+	time.Sleep(3 * time.Second)
+	return c.Context.Err()
+}
+
+func (c slowCtx) Done() <-chan struct{} {
+	time.Sleep(3 * time.Second)
+	return c.Context.Done()
+}
+
+// TestRemovedTarget: a child that is removed while a command looks for its namespace is not created
+// again. It would be an ordinary namespace then, without the middleware that the rule gives it.
+func TestRemovedTarget(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		srv, a, _ := start(t, socketio.Options{}, Options{DisableAuth: true, Mode: ModeDevelopment, AllowCommands: true})
+		if err := srv.NamespaceFunc(socketio.DynamicNamespace{
+			Pattern: "room", Idle: time.Second,
+			Match: func(_ context.Context, name string, _ socketio.Handshake) bool { return name == "/room/1" },
+		}); err != nil {
+			t.Fatal(err)
+		}
+		registered := func() bool {
+			return slices.ContainsFunc(srv.Namespaces(), func(n socketio.NamespaceInfo) bool { return n.Name == "/room/1" })
+		}
+		app := serve(t, srv).connect(t)
+		app.send("0/room/1,")
+		app.send("1/room/1,")
+		if !registered() {
+			t.Fatal("the child is not registered when the command arrives")
+		}
+		// target uses the context behind its first look at the namespaces.
+		nsp, ignored := a.target(slowCtx{context.Background()}, command{name: commandJoin, target: "/room/1"})
+		if nsp != nil || ignored != ignoredNamespace {
+			t.Errorf("target = %v, %q, want no namespace and %q", nsp, ignored, ignoredNamespace)
+		}
+		synctest.Wait()
+		if registered() {
+			t.Error("the command has created the namespace")
+		}
+	})
+}
+
 // TestDynamicNamespaces: the views of the UI are right while the children of a rule come and go, and a
 // command to a child that was removed creates none.
 func TestDynamicNamespaces(t *testing.T) {

@@ -177,7 +177,7 @@ func TestGoClientNodeServer(t *testing.T) {
 		auth   = `{"token":"t","n":1}`
 		closed = "disconnect client namespace disconnect"
 	)
-	cases := []goClientCase{
+	cases := append(goClientSocketCases(), []goClientCase{
 		{
 			// The handshake of the server has the credentials, the query and the header, and both
 			// sides have the same socket ID.
@@ -370,7 +370,7 @@ func TestGoClientNodeServer(t *testing.T) {
 				"middleware " + auth + "; connect; text offline; text again; " + closed,
 			}},
 		},
-	}
+	}...)
 	for _, full := range []bool{false, true} {
 		// The client has handled what the server sent before, gives up and connects again when it is
 		// told to.

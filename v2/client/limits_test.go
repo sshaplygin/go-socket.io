@@ -58,6 +58,7 @@ func TestClientLimits(t *testing.T) {
 			require.Equal(t, "closed", p.next())
 			close(leave)
 			calls.expect(t, "connect", "disconnect: handler queue full")
+			f.rested(calls)
 			f.empty()
 		})
 
@@ -127,10 +128,10 @@ func TestClientLimits(t *testing.T) {
 			calls.expect(t, "disconnect: write buffer full")
 			f.ended()
 			f.logged("WARN socketio: unhandled error nsp=/ err=socketio: write buffer full")
-			reopen()
 			if tr.Name() == "websocket" { // over polling the gate hides that the client can send CLOSE
 				require.Equal(t, "closed", p.next(), "the queue is discarded")
 			}
+			reopen() // after the close: the message that the writer holds could be before it
 		})
 
 		t.Run("requests", func(t *testing.T) {

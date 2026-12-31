@@ -394,6 +394,7 @@ func TestReconnectRejected(t *testing.T) {
 		p.ends(`4{"message":"no"}`)
 		require.Equal(t, &socketio.ConnectError{Message: "no"}, receive(t, result))
 		f.ended()
+		f.rested(calls) // the ack of the next attempt would discard the rejection before its record
 
 		p = lose()
 		p.ends("1") // DISCONNECT in place of the ack

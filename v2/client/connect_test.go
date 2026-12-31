@@ -421,6 +421,7 @@ func TestEmitBeforeConnect(t *testing.T) {
 		require.ErrorIs(t, receive(t, result), socketio.ErrSocketClosed)
 		require.ErrorIs(t, receive(t, request), socketio.ErrSocketClosed)
 		p, result = f.dialed()
+		f.queued(0) // the CONNECT counts until its write has returned
 		require.NoError(t, f.cl.SendPacket(bg, event(`["one"]`)), "the budget is free again")
 		require.NoError(t, f.cl.SendPacket(bg, event(`["two"]`)))
 		p.send(`0{"sid":"a"}`)

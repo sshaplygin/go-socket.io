@@ -44,7 +44,15 @@ func (o *output) String() string {
 }
 
 func (o *output) logger() *slog.Logger {
-	return slog.New(slog.NewJSONHandler(o, &slog.HandlerOptions{Level: logger.LevelTrace}))
+	return slog.New(slog.NewJSONHandler(o, &slog.HandlerOptions{
+		Level: logger.LevelTrace,
+		ReplaceAttr: func(_ []string, a slog.Attr) slog.Attr {
+			if a.Key == slog.TimeKey {
+				return slog.Attr{} // a fraction of a second can look like a marked value
+			}
+			return a
+		},
+	}))
 }
 
 // layer returns the records of the client layer, without their sid.

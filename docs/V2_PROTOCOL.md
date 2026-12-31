@@ -613,9 +613,10 @@ Socket.IO v4 → v5:
 | Connection error | type 4 ERROR, string | type 4 CONNECT_ERROR, object `{"message","data"}` |
 | DISCONNECT | `1/nsp` | `1/nsp,` |
 | Binary attachments | placeholder objects | unchanged |
-| Connection state recovery | none | `pid`/`offset` in CONNECT; out of scope, answered without recovery |
+| Connection state recovery | none | `pid`/`offset` in CONNECT; not implemented, answered without recovery |
 
-Not planned: EIO=3 in v2, permessage-deflate, connection state recovery. WebTransport and
+Not planned: EIO=3 in v2, permessage-deflate. Connection state recovery on one server is
+planned in [ROADMAP.md](ROADMAP.md#23r-connection-state-recovery). WebTransport and
 WebSocket over HTTP/2 are not implemented; they are planned in
 [ROADMAP.md](ROADMAP.md#stage-7-additional-engineio-transports). Socket.IO packets use the
 JSON text envelope (with binary attachments); the opt-in MessagePack parser of Node's

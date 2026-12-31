@@ -200,7 +200,7 @@ have none.
 | Hook | Called | Context |
 | --- | --- | --- |
 | `ConnectStart` | for a CONNECT whose task starts, before the first middleware, and for one that is refused, after the CONNECT_ERROR was queued | of the socket, or of the session for a refused CONNECT |
-| `ConnectEnd` | when that CONNECT has its answer or ends without one, and the middleware or `OnConnect` that ran has returned; a nil error means that the CONNECT ack was queued, and only then the socket counts as connected | that `ConnectStart` returned; it can be done, because the socket or the session can have ended |
+| `ConnectEnd` | when that CONNECT has its answer or ends without one, and the function of the application that ran has returned; a nil error means that the CONNECT ack was queued, and only then the socket counts as connected | that `ConnectStart` returned; it can be done, because the socket or the session can have ended |
 | `Disconnect` | once for each `ConnectEnd` without an error, with the reason and the time from the ack to the end, after the last `EventEnd` of the socket and before `Namespace.OnDisconnect` | of the socket, not cancelled |
 | `EventStart` | for each event that the socket has queued, when it is its turn, also when it has no handler, does not decode or is discarded because the socket has ended | of the socket, thus done for a discarded event |
 | `EventEnd` | after the handler has returned and its acknowledgement was queued, before `Namespace.OnError`; for a discarded event right after `EventStart`. The time is that since the arrival of the event | that `EventStart` returned; it can be done, because the socket can have ended |
@@ -229,6 +229,16 @@ the function that still runs. Its error is that of the middleware or `OnConnect`
 `context.DeadlineExceeded` for `Options.ConnectTimeout`, the reason of a refusal, or one that
 matches `ErrSocketClosed` and names the disconnect reason, when the CONNECT ended without an
 answer. A refused CONNECT has no `SocketID`, and its two hooks come one directly after the other.
+
+**Dynamic namespaces.** With a rule of `Server.NamespaceFunc`, a CONNECT to a name that is not
+registered has a task as any other. `ConnectStart` is called before `Match`, with neither `SocketID`
+nor `Pattern`; what it returns is the context of `Match`, of the middleware and of `OnConnect`, and not
+of `Setup`, which can serve several clients. `ConnectEnd` has the `Pattern` once a rule has matched, and
+the `SocketID` once the namespace exists. Its error matches `ErrUnknownNamespace` for every CONNECT that
+ended before a rule had matched, for example with `context.DeadlineExceeded` too, and for one that found
+`DynamicNamespace.Max` reached. When `Setup` or the `AdapterFactory` failed, it is their error. No hook
+reports the creation or the removal of a namespace; an [observer](ADMIN_UI.md#snapshot-and-live-updates) gets
+both.
 
 **Events.** The first event of a socket and its `Disconnect` follow the return of `ConnectEnd`. An
 event that is discarded has the result `closed`, `ErrSocketClosed` and a name cut to 256 bytes. An
@@ -345,7 +355,8 @@ adapter gets the context that `BroadcastStart` returned, with its deadline.
 all. A client chooses the names of the events that it sends and of the namespace of a CONNECT, and
 such a name can be as long as `Options.MaxEventBytes` permits. A CONNECT without the comma behind the
 name, such as `0/admin{"token":"T"}`, asks for a namespace that does not exist and whose name has the
-payload in it: the hooks and the records have such a name up to the first brace, here `/admin{...`.
+payload in it: the hooks and the records have such a name up to the first brace, here `/admin{...`. The
+name of a namespace that a rule has created is whole there: `Match` has accepted it.
 An error can quote the payload of a client: that of a payload that does not decode, whose value the
 records leave out, and the `AckError` with which a client answered `EmitWithAck`. Its code and message are
 text of the client, and the records have them.
@@ -353,7 +364,9 @@ text of the client, and the records have them.
 **Cardinality.** `SID`, `SocketID` and `AckID` have no place in the attributes of a metric. Neither
 has the name of an event for which `HandlerFound` is false, nor the namespace of a `ConnectEnd`
 whose error matches `ErrUnknownNamespace`: a client has chosen them. `WriteBufferFull` has an empty
-`Namespace` in place of such a one. The results, the reasons and the kinds below have few values.
+`Namespace` in place of such a one. Clients choose the names of the namespaces that a rule creates too:
+when `Pattern` of a `SocketInfo`, `BroadcastInfo` or `AdapterMessage` is not empty, a metric has it in
+place of `Namespace`. An adapter copies it from `Namespace.Pattern`. The results, the reasons and the kinds below have few values.
 
 **Order.** `ChainHooks` runs the Start hooks from left to right and all others from right to left,
 as that of Engine.IO, and the server chains `LoggingHooks` of its logger behind `Options.Hooks`
@@ -379,8 +392,8 @@ returned; one that `OnRaw` gives later with `RawEvent.Ack` is not in it. An even
 has `HandlerFound` false and the result of `OnRaw`.
 
 A CONNECT has the error nil, `ConnectResultOK`; `ErrUnknownNamespace`,
-`ConnectResultUnknownNamespace` (`unknown_namespace`), for a namespace that the application has not
-created; or another one, `ConnectResultError`. An `EmitWithAck` has these results, the
+`ConnectResultUnknownNamespace` (`unknown_namespace`), for a namespace that neither the application
+nor a rule has created; or another one, `ConnectResultError`. An `EmitWithAck` has these results, the
 `AckResult...` constants:
 
 | Result | Error of `EmitEnd` |
@@ -521,6 +534,12 @@ that no caller gets, `socketio: handler error` at WARN for the error of an event
 DEBUG when `Namespace.OnError` gets the error, `socketio: packet dropped` and
 `socketio: session close failed` at DEBUG.
 
+`socketio: unhandled error` without a hook is also the record of a CONNECT that a rule refused: `err` is
+`Invalid namespace`, that with the number of children at a reached `Max`, or the error of `Setup` or of
+the `AdapterFactory`, which the client does not get. It has no `sid` when the adapter of a removed
+namespace could not be closed, and when `Setup` or the factory failed after every CONNECT that waited
+for it had ended. A CONNECT that `ConnectTimeout` ended has only the `err` of `namespace connect`.
+
 ## OpenTelemetry
 
 The module `github.com/sshaplygin/go-socket.io/v2/contrib/otel/v2`, package `otelsocketio`, has the
@@ -597,9 +616,13 @@ for:
 - `event` of a received event without a registered handler, also when `OnRaw` handles it;
 - `event` of a sent event after the first 200 names, or longer than 256 bytes. The application
   chooses these names, but can build them from its data;
-- `nsp` of a CONNECT to a namespace that does not exist, also when its answer overflows the queue;
+- `nsp` of a CONNECT to a namespace that does not exist, also when its answer overflows the queue, of
+  one that ended before a rule of `Server.NamespaceFunc` had matched, and of one at a reached `Max`;
 - `transport` of a handshake that named no transport of the server;
 - `reason` when the application closed the session with a reason of its own.
+
+`nsp` of a namespace that a rule has created is `DynamicNamespace.Pattern`, one value for all of them.
+The spans have the name.
 
 `WithEventAllowList` replaces the two rules for `event`: the names in the list are kept, all
 others are `_unknown`.

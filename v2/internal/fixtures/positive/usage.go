@@ -9,6 +9,7 @@ import (
 	"net/http"
 	"net/url"
 	"sync"
+	"time"
 
 	sio "github.com/sshaplygin/go-socket.io/v2"
 	"github.com/sshaplygin/go-socket.io/v2/internal/fixtures/clientstub"
@@ -237,12 +238,38 @@ func Volatile(ctx context.Context, n *sio.Namespace, s *sio.Socket) error {
 	return err
 }
 
+// Dynamic covers the namespaces that a rule creates for the clients that ask for them.
+func Dynamic(ctx context.Context, s *sio.Server) error {
+	if err := s.NamespaceFunc(sio.DynamicNamespace{
+		Pattern: "/room/*",
+		Match: func(_ context.Context, name string, h sio.Handshake) bool {
+			assertType[sio.Handshake](h)
+			return name == "/room/1"
+		},
+		Setup: func(_ context.Context, n *sio.Namespace) error {
+			return MessageEvent.Handle(n, func(context.Context, *sio.Socket, Message) error { return nil })
+		},
+		Max: 100, Idle: time.Minute,
+	}); err != nil {
+		return err
+	}
+	for _, n := range s.DynamicNamespaces("/room/*") {
+		assertType[string](n.Pattern())
+		if _, err := MessageEvent.EmitTo(ctx, n.To(), Message{}); err != nil && !errors.Is(err, sio.ErrNamespaceClosed) {
+			return err
+		}
+	}
+	assertType[string](sio.SocketInfo{Pattern: "/room/*"}.Pattern)
+	assertType[string](sio.BroadcastInfo{Pattern: "/room/*"}.Pattern)
+	return nil
+}
+
 // Observation covers an observer of the server and its snapshot.
 func Observation(s *sio.Server) error {
 	kinds := map[sio.ObservationKind]int{
 		sio.ObserveNamespaceCreated: 0, sio.ObserveSocketConnected: 0, sio.ObserveSocketDisconnected: 0,
 		sio.ObserveRoomJoined: 0, sio.ObserveRoomLeft: 0, sio.ObserveDataUpdated: 0,
-		sio.ObserveEventReceived: 0, sio.ObserveEventSent: 0,
+		sio.ObserveEventReceived: 0, sio.ObserveEventSent: 0, sio.ObserveNamespaceRemoved: 0,
 	}
 	var mu sync.Mutex
 	stop, err := s.Observe(sio.Observer{Events: true, Notify: func(o sio.Observation) {

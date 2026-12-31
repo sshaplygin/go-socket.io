@@ -52,7 +52,7 @@ func (*Adapter) Close() error                                         { return s
 
 // Publish sends one message to a broker, as an adapter of another module reports it.
 func Publish(ctx context.Context, n *sio.Namespace, kind string, message []byte, send func(context.Context, []byte) error) error {
-	h, m, start := n.Hooks(), sio.AdapterMessage{Namespace: n.Name(), Kind: kind, Bytes: len(message)}, time.Now()
+	h, m, start := n.Hooks(), sio.AdapterMessage{Namespace: n.Name(), Pattern: n.Pattern(), Kind: kind, Bytes: len(message)}, time.Now()
 	ctx = h.AdapterPublishStart(ctx, m)
 	err := send(ctx, message)
 	h.AdapterPublishEnd(ctx, m, err, time.Since(start))

@@ -21,8 +21,9 @@ errors of the application (2.3S, stage S2: `Namespace.OnError`, `AckError`, `Con
 `Namespace.Commands`, `BroadcastOperator.SendPacket` and `Socket.Flush`), the factory of the
 in-memory adapter (5L-B, stage B3: `MemoryAdapter`), the observation of the server (5L-B,
 stage B1: `Server.Observe`, `Server.Snapshot`, `Server.Namespaces` and `Socket.Snapshot`), the
-rooms of an ended socket (2.3F, stage F1: `Socket.LastRooms`) and volatile messages (2.3F, stage
-F2: `Socket.Volatile` and `BroadcastOperator.Volatile`).
+rooms of an ended socket (2.3F, stage F1: `Socket.LastRooms`), volatile messages (2.3F, stage
+F2: `Socket.Volatile` and `BroadcastOperator.Volatile`) and dynamic namespaces (2.3F, stage F3:
+`Server.NamespaceFunc`, `Server.DynamicNamespaces` and `Namespace.Pattern`).
 Behaviour is specified in
 [ROADMAP.md](ROADMAP.md) (sections 2.0 to 2.4) and, once it exists, in the godoc of each
 declaration. This file lists signatures and does not restate behaviour. A signature
@@ -75,6 +76,10 @@ from the declaration, and `make graph` checks the package graph.
 | `server.go` | `Server.Count` | `(*Server) Count() int`; open Engine.IO sessions |
 | `server.go` | `Server.ServeHTTP` | `(*Server) ServeHTTP(http.ResponseWriter, *http.Request)`; implements `http.Handler`; the Engine.IO endpoint |
 | `server.go` | `Server` | server type |
+| `dynamic.go` | `DynamicNamespace` | `{Pattern string; Match func(ctx, name string, h Handshake) bool; Setup func(ctx, *Namespace) error; Max int; Idle time.Duration}`; the rule for the names that clients ask for (2.3F) |
+| `dynamic.go` | `Server.NamespaceFunc` | `(*Server) NamespaceFunc(DynamicNamespace) error` (2.3F) |
+| `dynamic.go` | `Server.DynamicNamespaces` | `(*Server) DynamicNamespaces(pattern string) []*Namespace`; those of one rule, sorted by name (2.3F) |
+| `dynamic.go` | `Namespace.Pattern` | `(*Namespace) Pattern() string`; of its rule, empty for one of the application (2.3F) |
 | `namespace.go` | `Namespace.Name` | `(*Namespace) Name() string` |
 | `namespace.go` | `Namespace.Use` | `(*Namespace) Use(Middleware) error` |
 | `namespace.go` | `Namespace.OnConnect` | `(*Namespace) OnConnect(func(ctx, *Socket) error) error`; one function per namespace |
@@ -100,7 +105,7 @@ from the declaration, and `make graph` checks the package graph.
 | `observer.go` | `Observer` | `{Notify func(Observation); Events bool}` |
 | `observer.go` | `Observation` | `{Kind ObservationKind; Watermark Watermark; Time time.Time; Info SocketInfo; Socket *Socket; Rooms []Room; Room Room; Reason string; Packet parser.Packet}` |
 | `observer.go` | `ObservationKind` | `type ObservationKind int`; constants below |
-| `observer.go` | `ObserveNamespaceCreated`, `ObserveSocketConnected`, `ObserveSocketDisconnected`, `ObserveRoomJoined`, `ObserveRoomLeft`, `ObserveDataUpdated`, `ObserveEventReceived`, `ObserveEventSent` | the kinds of `ObservationKind`; the last two only for `Observer.Events` |
+| `observer.go` | `ObserveNamespaceCreated`, `ObserveSocketConnected`, `ObserveSocketDisconnected`, `ObserveRoomJoined`, `ObserveRoomLeft`, `ObserveDataUpdated`, `ObserveEventReceived`, `ObserveEventSent`, `ObserveNamespaceRemoved` | the kinds of `ObservationKind`; the two of an event only for `Observer.Events`; `ObserveNamespaceRemoved` added by 2.3F |
 | `observer.go` | `Watermark` | `type Watermark uint64`; the order of the state changes of one `Server` |
 | `observer.go` | `Snapshot` | `{Watermark Watermark; Namespaces []NamespaceInfo; Sockets []SocketSnapshot}` |
 | `observer.go` | `SocketSnapshot` | `{Info SocketInfo; Socket *Socket; Rooms []Room}` |
@@ -151,12 +156,12 @@ from the declaration, and `make graph` checks the package graph.
 | `options.go` | `Hooks` | 16 fields, signatures below; behaviour in [OBSERVABILITY.md](OBSERVABILITY.md) (2.4S) |
 | `hooks.go` | `ChainHooks` | `ChainHooks(...*Hooks) *Hooks`; nil when no hook is set (2.4S) |
 | `hooks.go` | `LoggingHooks` | `LoggingHooks(*slog.Logger) *Hooks`; every field is set (2.4S) |
-| `options.go` | `SocketInfo` | `{SID, SocketID, Namespace string}` |
+| `options.go` | `SocketInfo` | `{SID, SocketID, Namespace, Pattern string}` (`Pattern` added by 2.3F) |
 | `options.go` | `EventInfo` | `{Socket SocketInfo; Event string; AckID uint64; NeedAck, HandlerFound bool}` |
 | `options.go` | `EventResult` | `{Result string; Err error; AckQueued bool; Duration time.Duration}` |
 | `options.go` | `EmitInfo` | `{Socket SocketInfo; Event string; AckID uint64}` |
-| `options.go` | `BroadcastInfo` | `{Namespace, Event string; Rooms, Except []Room; Local bool}` |
-| `options.go` | `AdapterMessage` | `{Namespace, Kind string; Bytes int}` |
+| `options.go` | `BroadcastInfo` | `{Namespace, Event string; Rooms, Except []Room; Local bool; Pattern string}` (`Pattern` added by 2.3F) |
+| `options.go` | `AdapterMessage` | `{Namespace, Kind string; Bytes int; Pattern string}` (`Pattern` added by 2.3F) |
 | `options.go` | result values | `EventResultOK`, `EventResultError`, `EventResultNoHandler`, `EventResultDecodeError`, `EventResultClosed`; `ConnectResultOK`, `ConnectResultError`, `ConnectResultUnknownNamespace`; `AckResultOK`, `AckResultTimeout`, `AckResultClosed`, `AckResultCanceled`, `AckResultError`; `AdapterMessageBroadcast`, `AdapterMessageRequest`, `AdapterMessageResponse`; `AdapterResultOK`, `AdapterResultError` (2.4S) |
 | `options.go` | disconnect reasons | `DisconnectReasonTransportClose`, `DisconnectReasonTransportError`, `DisconnectReasonPingTimeout`, `DisconnectReasonParseError`, `DisconnectReasonShutdown`, `DisconnectReasonClientDisconnect`, `DisconnectReasonServerDisconnect`, `DisconnectReasonConnectTimeout`, `DisconnectReasonWriteBufferFull`, `DisconnectReasonHandlerQueueFull` (2.4S) |
 | `errors.go` | `ErrNotImplemented` | returned by every skeleton operation that needs the runtime |
@@ -341,7 +346,7 @@ defined by the stage named; all are additions to the frozen declarations.
 | --- | --- |
 | Delivery of a received `ServerSideEmit` to application handlers, and acknowledgements of server-side emits | 4b, additively |
 | Further broadcast flags: compress, timeout | a later stage, additive |
-| The v1 features required by M3 ([ROADMAP 2.3F](ROADMAP.md#23f-v1-features-required-by-m3)) that have no declaration yet: `DynamicNamespace`, `Server.NamespaceFunc`, `Server.DynamicNamespaces`, `Namespace.Pattern`, `ObserveNamespaceRemoved`, the `Pattern` field of `SocketInfo`, `BroadcastInfo` and `AdapterMessage`; in `client/`, `Client.Socket`, `Client.Volatile` and `Socket` | 2.3F |
+| The v1 features required by M3 ([ROADMAP 2.3F](ROADMAP.md#23f-v1-features-required-by-m3)) that have no declaration yet, in `client/`: `Client.Socket`, `Client.Volatile` and `Socket` | 2.3F |
 | The runtime of `Event.HandleClient` and `AckEvent.HandleClient` | 2.3C |
 | `client/`, with the v1 names of ROADMAP 2.3 *v1 continuity*: `New`, the v1 `With*` options except `WithPerMessageDeflate`, with `WithAuth` and the reconnection options, `Client.Connect`, `Client.Close`, `Client.OnConnect`, `Client.OnDisconnect`, `Client.OnError` and the reconnect callbacks; `*Client` implements `ClientRegistration` | 2.3C |
 | The root additions of the Admin UI, all declared: the declarations of `observer.go`, `commands.go` and `MemoryAdapter`, and `Socket.Snapshot`; `docs/ADMIN_UI.md`, written by 5L-A, owns their contract | 5L-B (B1 to B3) |

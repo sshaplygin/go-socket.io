@@ -77,6 +77,8 @@ type Socket struct {
 	data   *storedData // of SetData, nil without one
 	remote remoteHandshake
 
+	search *search // of a CONNECT whose task has to find the namespace first, else nil; for connect
+
 	flushes []chan struct{} // the calls of Flush while the CONNECT is pending (outbound.flush)
 
 	place int // in Namespace.connected, from 1, or 0; Namespace.mu guards it
@@ -124,11 +126,15 @@ func localEndpoint(to Endpoint) (s *Socket, volatile, ok bool) {
 	return nil, false, false
 }
 
-func newSocket(n *Namespace, ses *session, auth json.RawMessage) *Socket {
-	s := &Socket{id: newSocketID(), nsp: n, ses: ses, auth: auth, calls: n.callbacks(), created: time.Now()}
+// newSocket returns the socket of a CONNECT, which attach completes.
+func newSocket(ses *session, auth json.RawMessage) *Socket {
+	s := &Socket{ses: ses, auth: auth, created: time.Now()}
 	s.ctx, s.cancel = context.WithCancel(ses.ctx)
 	return s
 }
+
+// attach makes s a socket of n, before anyone else gets it.
+func (s *Socket) attach(n *Namespace) { s.id, s.nsp, s.calls = newSocketID(), n, n.callbacks() }
 
 // newSocketID returns 20 random characters of 6 bits, as Node.
 func newSocketID() SocketID {
@@ -139,7 +145,7 @@ func newSocketID() SocketID {
 
 // info identifies s for the hooks.
 func (s *Socket) info() SocketInfo {
-	return SocketInfo{SID: s.ses.conn.ID(), SocketID: string(s.id), Namespace: s.nsp.name}
+	return SocketInfo{SID: s.ses.conn.ID(), SocketID: string(s.id), Namespace: s.nsp.name, Pattern: s.nsp.Pattern()}
 }
 
 // ID returns the socket ID, or "" for a nil Socket.

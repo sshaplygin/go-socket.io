@@ -189,7 +189,7 @@ func brokerFactory(_ context.Context, n *Namespace) (Adapter, error) {
 }
 
 func (a *brokerAdapter) Broadcast(ctx context.Context, p parser.Packet, opts BroadcastOptions) (BroadcastResult, error) {
-	h, m, name := a.n.Hooks(), AdapterMessage{Namespace: a.n.Name(), Kind: AdapterMessageBroadcast, Bytes: len(p.Data)}, eventName(p.Data)
+	h, m, name := a.n.Hooks(), AdapterMessage{Namespace: a.n.Name(), Pattern: a.n.Pattern(), Kind: AdapterMessageBroadcast, Bytes: len(p.Data)}, eventName(p.Data)
 	published := h.AdapterPublishStart(ctx, m)
 	if name == "refused" {
 		h.AdapterPublishEnd(published, m, errBroker, time.Millisecond)

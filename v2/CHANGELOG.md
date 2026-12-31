@@ -10,6 +10,16 @@ are recorded in Git commits and PRs; see the [contribution policy](../CONTRIBUTI
 
 ### Added
 
+- Dynamic namespaces (roadmap 2.3F, F3). `Server.NamespaceFunc` registers a rule, `DynamicNamespace`,
+  for names that the application has not created, as `io.of(regexp)` and `io.of(function)` of Node and
+  `OfFunc` of v1. A CONNECT to a name that `Match` accepts creates the namespace; `Setup` registers its
+  middleware and handlers once, however many clients ask for it at the same time. `Match` and `Setup` run
+  within `Options.ConnectTimeout` and do not hold up the heartbeat or the other namespaces of the client.
+  A rule has at most `Max` (1000) namespaces, and one that no client has used for `Idle` (1 min) is
+  removed and its adapter closed; `Server.Namespace` with its name makes it permanent.
+  `Server.DynamicNamespaces` lists the namespaces of a rule, `Namespace.Pattern` names the rule, and an
+  observer gets `ObserveNamespaceRemoved`. `SocketInfo`, `BroadcastInfo` and `AdapterMessage` have the
+  new field `Pattern`, which the metrics of `contrib/otel` use in place of the name that a client chose.
 - Volatile messages (roadmap 2.3F, F2). `Socket.Volatile` and `BroadcastOperator.Volatile` send a
   message only to a client whose connection has nothing queued or being written, and drop it otherwise,
   for each recipient on its own. A client that reads slowly thus gets the messages that it has time

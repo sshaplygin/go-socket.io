@@ -13,7 +13,8 @@ var ErrNotImplemented = errors.New("socketio: not implemented in the v2 API skel
 var (
 	// ErrNamespaceClosed is returned by Server.Namespace and by the registrations on a
 	// Namespace once shutdown has begun, and by a creation whose factory returned after
-	// shutdown began.
+	// shutdown began. The methods of a dynamic namespace that was removed return it too
+	// (DynamicNamespace).
 	ErrNamespaceClosed = errors.New("socketio: namespace closed")
 
 	// ErrAckTimeout ends an emit-with-ack when Options.AckTimeout, not the caller's
@@ -46,7 +47,9 @@ var (
 	// IDs reached the JavaScript safe integer maximum (2^53-1).
 	ErrAckIDExhausted = errors.New("socketio: ack ID space exhausted")
 
-	// ErrUnknownNamespace ends a CONNECT to a namespace that the application has not created.
+	// ErrUnknownNamespace ends a CONNECT to a namespace that the application has not created and that
+	// no rule of Server.NamespaceFunc took: none matched, the rule has no place
+	// (DynamicNamespace.Max), or the CONNECT ended before a rule matched, for any cause.
 	// The server returns it from no method: Hooks.ConnectEnd gets it. Its text is the message
 	// that the client reads, that of Node.
 	ErrUnknownNamespace = errors.New("Invalid namespace") //nolint:staticcheck // the wire text of Node

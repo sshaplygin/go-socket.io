@@ -25,10 +25,11 @@ import (
 // may still be called after Close: they return, with an error or a result, and do not panic.
 // Close must not panic, and must not call Shutdown or Close of its server, which wait for it.
 // It is called on a goroutine of its own, at the same time as that of other namespaces, after
-// the last socket has left the adapter. Server.Close waits for it without a bound, Shutdown
-// until its ctx ends. No method ends its goroutine with runtime.Goexit, as FailNow of package
-// testing does. In a call that the server makes under the lock of the socket (below), that lock
-// can stay held for ever, and Shutdown and Close of the server then do not return. A Close that
+// the last socket has left the adapter: at the end of the server, or while it runs, when a
+// DynamicNamespace is removed, whose failure the server logs. Server.Close waits for it without a
+// bound, Shutdown until its ctx ends. No method ends its goroutine with runtime.Goexit, as FailNow of
+// package testing does. In a call that the server makes under the lock of the socket (below), that
+// lock can stay held for ever, and Shutdown and Close of the server then do not return. A Close that
 // does it counts as failed.
 //
 // The server calls AddAll, Del, DelAll and SocketRooms while it holds the lock of the
@@ -51,10 +52,10 @@ type Adapter interface {
 	Close() error
 }
 
-// AdapterFactory builds the adapter of nsp. The server calls it from Server.Namespace
-// with its own context, which is cancelled when Shutdown or Close begins. That context
-// bounds only the factory call: an adapter derives no lifetime from it and lives until
-// Adapter.Close.
+// AdapterFactory builds the adapter of nsp. The server calls it from Server.Namespace, and for a
+// CONNECT that a rule of Server.NamespaceFunc takes, with its own context, which is cancelled when
+// Shutdown or Close begins. That context bounds only the factory call: an adapter derives no lifetime
+// from it and lives until Adapter.Close.
 //
 // Calls for different namespaces run at the same time, so a factory is safe for concurrent
 // use. The server owns an adapter returned with a nil error and closes it once. A nil

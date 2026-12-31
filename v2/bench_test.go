@@ -13,6 +13,7 @@ import (
 
 	"github.com/stretchr/testify/require"
 
+	"github.com/sshaplygin/go-socket.io/v2/engineio"
 	"github.com/sshaplygin/go-socket.io/v2/parser"
 )
 
@@ -27,6 +28,9 @@ func (c quietConn) ID() string                       { return c.id }
 func (c quietConn) LifetimeContext() context.Context { return bg }
 func (c quietConn) CloseReason() string              { return "" }
 func (c quietConn) CloseWithReason(string) error     { return nil }
+func (c quietConn) HandshakeRequest() engineio.HandshakeRequest {
+	return engineio.HandshakeRequest{}
+}
 
 // quietServer has the namespace "/" and logs nothing, unless opts have a logger.
 func quietServer(t testing.TB, opts Options) (*Server, *Namespace) {

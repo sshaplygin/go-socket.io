@@ -51,6 +51,33 @@ func TestNodeClientConnect(t *testing.T) {
 			server: map[string][]string{"/": {gone}, "/b": {gone}},
 		},
 		{
+			// Two children of one rule on one manager, of which one ends and connects again, and a name
+			// that no rule takes.
+			name: "dynamic namespaces",
+			setup: func(s *goServer) {
+				s.onConnect("/", nil)
+				s.rule("/room/")
+			},
+			reference: `
+				track("/", /^\/room\//);
+				use(/^\/room\//, () => "");`,
+			script: `
+				const one = socket("/room/1", { auth: { n: 1 } }), two = socket("/room/2");
+				const unknown = socket("/hall/1");
+				await Promise.all([connected(socket("/")), connected(one), connected(two), next(unknown, "connect_error")]);
+				one.disconnect();
+				one.connect();
+				await connected(one);`,
+			client: map[string]string{
+				"/": accepted, "/room/1": accepted + "; disconnect io client disconnect; " + accepted, "/room/2": accepted,
+				"/hall/1": "connect_error Invalid namespace",
+			},
+			server: map[string][]string{
+				"/": {gone}, "/room/2": {"middleware; " + gone},
+				"/room/1": {`middleware {"n":1}; connect; disconnect client namespace disconnect`, `middleware {"n":1}; ` + gone},
+			},
+		},
+		{
 			// The second CONNECT of /b leaves when the client reads the CONNECT_ERROR.
 			name: "auth",
 			setup: func(s *goServer) {

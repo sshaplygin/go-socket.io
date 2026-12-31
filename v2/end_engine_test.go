@@ -402,6 +402,46 @@ func TestShutdownClosesAdaptersLast(t *testing.T) {
 	require.True(t, receive(t, closed), "the adapter was closed before the RequestChecker returned")
 }
 
+// TestShutdownWaitsAfterPanic: a RequestChecker that panics ends its handshake, whose HandshakeEnd
+// hook and record run while the panic unwinds the request. Shutdown waits for them like for those
+// of every handshake that the server did not refuse.
+func TestShutdownWaitsAfterPanic(t *testing.T) {
+	for _, where := range []string{"HandshakeEnd", "record of the end"} {
+		t.Run(where, func(t *testing.T) {
+			h := newHold(t)
+			defer h.open()
+			code := func() { _ = h.run(bg, nil) }
+			log := onRecord{sink: newSink(logger.LevelTrace), code: code}
+			opts := Options{}
+			opts.Engine.RequestChecker = func(*http.Request) (http.Header, error) { panic(http.ErrAbortHandler) }
+			if where == "HandshakeEnd" {
+				opts.Engine.Hooks = &engineio.Hooks{
+					HandshakeEnd: func(context.Context, engineio.SessionInfo, engineio.HandshakeResult) { code() },
+				}
+			} else {
+				log.message = "engineio: handshake end"
+			}
+			opts.Logger = slog.New(log)
+			f := start(t, opts)
+			answered := make(chan struct{})
+			go func() {
+				defer close(answered)
+				f.handshake("?EIO=4&transport=polling")
+			}()
+			t.Cleanup(func() { <-answered }) // the helper writes to the output of the test
+			receive(t, h.entered)
+
+			require.ErrorIs(t, shutdownWithin(f.srv, hookWait), context.DeadlineExceeded, "the end of the handshake goes on")
+			result := make(chan error, 1)
+			go func() { result <- f.srv.Shutdown(bg) }()
+			h.open()
+			require.NoError(t, receive(t, result))
+			require.Len(t, log.find("engineio: handshake end"), 1)
+			require.Zero(t, f.srv.Count())
+		})
+	}
+}
+
 // TestShutdownLateSession: two sessions that Engine.IO has opened and the server has not accepted
 // before its end. accept gets the first one and closes it, the close of the Engine.IO server finds
 // the other one in its buffer. Shutdown waits for the hook and the record of the close of both, with

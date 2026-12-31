@@ -1,6 +1,7 @@
 package engineio_test
 
 import (
+	"context"
 	"io"
 	"log/slog"
 	"net/http"
@@ -110,7 +111,9 @@ func testServerHeartbeat(t *testing.T, tr transport.Transport, interval, timeout
 // loses that PONG. The session ends then, as on the Node server; it does not go on without a
 // heartbeat until PingTimeout, here an hour. The message that was received before is delivered.
 func TestPongInOverlappingPost(t *testing.T) {
-	f := newGuardFixture(t, &engineio.Options{PingInterval: 10 * time.Millisecond, PingTimeout: time.Hour})
+	sent := make(chan struct{}, 1)
+	f := newGuardFixture(t, &engineio.Options{PingInterval: 10 * time.Millisecond, PingTimeout: time.Hour,
+		Hooks: &engineio.Hooks{PingSent: func(context.Context, engineio.SessionInfo) { sent <- struct{}{} }}})
 	conn := f.openPolling(t)
 	u := f.url + "/?EIO=4&transport=polling&sid=" + conn.ID()
 
@@ -125,6 +128,7 @@ func TestPongInOverlappingPost(t *testing.T) {
 
 	_, body := request(t, http.MethodGet, u, "", nil)
 	require.Equal(t, "2", body)
+	<-sent // the client can have the PING before its write returns, which fails when the session ends, and closes it
 	status, _ := request(t, http.MethodPost, u, "3", nil)
 	require.Equal(t, http.StatusBadRequest, status)
 

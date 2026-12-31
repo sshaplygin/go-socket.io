@@ -168,7 +168,7 @@ from `NewServer` on. When a later step of your set-up fails, end it: `server.Clo
 | `engineio.WithCookieEnabled(false)` | none: v2 sets no cookie | A |
 | `engineio.WithCookie`, `WithCookieEnabled(true)` | [not carried](#features-not-carried) | C |
 | `engineio.WithUpgrades`, `WithPerMessageDeflate`, `WithHTTPCompression`, `WithCompressionThreshold` | [not carried](#features-not-carried) | C |
-| `engineio.WithSessionIDGenerator`, `WithRequestChecker`, `WithConnInitor` | the field of the same name without `With` | C |
+| `engineio.WithSessionIDGenerator`, `WithRequestChecker`, `WithConnInitor` | the field of the same name without `With`. The `RequestChecker` runs for more requests than in v1: [Access](#access) | C |
 | `engineio.WithHooks` | `engineio.Options.Hooks`, another set of functions: [OBSERVABILITY.md](OBSERVABILITY.md) | C |
 | a list of options that is built at run time | build an `Options` value | C |
 
@@ -182,14 +182,19 @@ says so. Without it a browser page of another origin cannot use polling, and its
 server needs no `CheckOrigin`: nothing is left to do after the diagnostic. A proxy in front has to keep
 the `Host` header, with which the websocket transport compares the origin.
 
-Set `CheckOrigin` on both transports. Let a request without an `Origin` through: clients that are no
-browsers send none.
+Set `CheckOrigin` on both transports. It replaces the check of the same origin, so it has to accept the
+pages of the server itself too. Let a request without an `Origin` through: clients that are no browsers send
+none.
 
 ```go
 // v2
 checkOrigin := func(r *http.Request) bool {
 	origin := r.Header.Get("Origin")
-	return origin == "" || origin == "https://app.example.com"
+	if origin == "" || origin == "https://app.example.com" {
+		return true
+	}
+	u, err := url.Parse(origin)
+	return err == nil && strings.EqualFold(u.Host, r.Host) // a page of this server
 }
 server, err := socketio.NewServer(socketio.Options{Engine: engineio.Options{
 	Transports: []transport.Transport{
@@ -252,9 +257,11 @@ if u, ok := socketio.Data[*user](s); ok {
 | `v := s.Context().(T)` | `v, _ := socketio.Data[T](s)`: the zero value where v1 panicked | B |
 | `s.Context()` | `socketio.Data[any](s)` | A |
 
-The value can be encoded as JSON by another goroutine: `Namespace.RoomLen` and `Namespace.Sockets` do
-that for each socket they find. If the value has exported fields that change, give it a `MarshalJSON`
-that takes its lock.
+`Namespace.RoomLen` and `Namespace.Sockets` encode the value of each socket they find as JSON, on the
+goroutine that calls them. Unexported fields are not read. Do not change an exported field in place, because
+the handler of another client can read it at the same time: store a changed copy with `SetData`. If the
+value has a `MarshalJSON` that takes a lock instead, do not call `RoomLen` or `Sockets` while you hold that
+lock: the call would wait for it for ever. In v1 `RoomLen` did not look at the value.
 
 A value that `ConnInitor` stored in the Engine.IO connection was the first `Conn.Context()` in v1. In
 v2 it is not carried over. Put it in the context of the HTTP request, whose values `Socket.Context()`
@@ -292,6 +299,34 @@ if err := nsp.OnError(func(ctx context.Context, s *socketio.Socket, err error) {
 | `server.Use(name, f)`, `server.Of(name).Use(f)` | `nsp.Use(f)` with `func(ctx context.Context, s *socketio.Socket, auth json.RawMessage) error`, or `nsp.Use(socketio.Auth(f))` for credentials of a type | B; the tool names the third parameter `_` |
 | a `disconnecting` handler | `s.LastRooms()` in `OnDisconnect`, below | C |
 | `s.Use(f)`, middleware for each event | [not carried](#features-not-carried) | C |
+
+**What the context ends with.** The `ctx` of a middleware and of `OnConnect` ends when `OnConnect` returns,
+that of an event handler when the client leaves, and that of `OnDisconnect` not at all. An emit with a context
+that has ended sends nothing and returns `context canceled`, which nobody sees when the error is discarded. So
+a goroutine that `OnConnect` starts takes `s.Context()`, which ends with the socket. Here it asks the client a
+question, whose answer cannot come before `OnConnect` has returned:
+
+```go
+// v2
+question := socketio.NewAckEvent[socketio.Binary, socketio.Binary]("question").PlainAck()
+confirmed := socketio.NewEvent[socketio.Binary]("confirmed")
+err := nsp.OnConnect(func(_ context.Context, s *socketio.Socket) error {
+	go func() {
+		answer, err := question.EmitWithAck(s.Context(), s, socketio.Binary{0, 255, 2})
+		if err != nil {
+			log.Print(err)
+			return
+		}
+		_ = confirmed.Emit(s.Context(), s, answer)
+	}()
+	return nil
+})
+if err != nil {
+	return err
+}
+```
+
+A broadcast needs a context that does not end with one client: [Handlers](#handlers).
 
 The tool keeps the body of a middleware, so one that takes the credentials from
 `s.Handshake().Query` compiles and rejects each client that sends them with the `auth` option. Read them
@@ -440,7 +475,7 @@ server.OnEvent("/", "message", func(s socketio.Conn, text string) {
 message := socketio.NewEvent[string]("message")
 sent := socketio.NewEvent[int]("sent")
 err := message.PlainAck().Handle(nsp, func(ctx context.Context, s *socketio.Socket, text string) error {
-	_, _ = message.EmitTo(ctx, s.To("lobby"), text)
+	_, _ = message.EmitTo(context.WithoutCancel(ctx), s.To("lobby"), text) // also when s leaves now
 	return sent.Emit(ctx, s, len(text))
 })
 if err != nil {
@@ -457,12 +492,37 @@ if err != nil {
 | `func(s)` | `T` is `struct{}` | B |
 | `func(s, a A, b B)` | `T` is `Args2[A, B]`, with the fields `First` and `Second` | B |
 | two results | `R` is `Args2[A, B]` | B |
-| `func(s, v interface{})` that only passes `v` on | `T` is `json.RawMessage` | B |
+| `func(s, v interface{})` that only passes `v` on | `T` is `json.RawMessage`, but not for a value with binary data, below | B |
 | `func(s, v interface{})` that asserts or switches on `v` | a type of your own, or `json.RawMessage` that you decode | C |
 | more than two arguments or results, or variadic | `nsp.OnRaw`, whose handler gets the arguments as JSON; better, send one object | C |
 | a `parser.Buffer` | `socketio.Binary`, a `[]byte` | C |
 | an `AckFunc` parameter | a handler that returns the value, or `nsp.OnRaw` with `RawEvent.Ack` for an answer after the return | C |
 | `connect`, `connect_error`, `disconnect`, `disconnecting`, `error`, `newListener`, `removeListener` as an event | [the callbacks](#callbacks) | C |
+
+**Binary data that is passed on.** V1 passed a `Buffer` in an `interface{}` on as a `Buffer`. In a
+`json.RawMessage` each attachment is a base64 string, and the receiver gets that string. If you know where the
+binary data is, use a type with `socketio.Binary` in that place: `T` is `socketio.Binary`, or a struct
+with such a field. If you do not, `nsp.OnRaw` has the arguments together with their attachments:
+
+```go
+// v2
+err := nsp.OnRaw(func(ctx context.Context, s *socketio.Socket, e socketio.RawEvent) error {
+	if e.Name != "echo" { // OnRaw gets every event that has no other handler
+		return fmt.Errorf("unknown event %q", e.Name)
+	}
+	p, err := parser.EventPacket(nsp.Name(), nil, e.Name, e.Args)
+	if err != nil {
+		return err
+	}
+	return s.SendPacket(ctx, p) // or s.To("lobby").SendPacket for others
+})
+if err != nil {
+	return err
+}
+```
+
+`parser` is `github.com/sshaplygin/go-socket.io/v2/parser`. When the client asks for an acknowledgement,
+`e.Ack` is not nil, and the function answers with `e.Ack.Respond`.
 
 | V1 emit | V2 | Category |
 | --- | --- | --- |
@@ -475,6 +535,9 @@ if err != nil {
 | no argument | `T` is `struct{}`, the value `struct{}{}` | B |
 | more than two arguments | `parser.Concat`, `parser.EventPacket` and `s.SendPacket`; better, send one object. The tool writes `TODO_socketio_migrate_emit_args` | B |
 | `.Compress(on)` | [not carried](#features-not-carried) | C |
+
+In an event handler give `EmitTo` the context `context.WithoutCancel(ctx)`: with `ctx` a broadcast stops when
+the sender leaves, and only some of the others get it ([Handlers](#handlers)).
 
 `PlainAck` changes only the answer to a client that asks for an acknowledgement, and has no effect on an
 event for which no client asks. The tool cannot see what the clients do, so it keeps the answer of v1 for
@@ -533,7 +596,7 @@ log.Print(answer)
   `Options.AckTimeout`, 30 seconds, or at an earlier deadline of `ctx`, and has at most
   `Options.MaxPendingAcks`, 128, for each socket.
 - Do not wait for an answer in `OnConnect`: the client gets the event only after `OnConnect` has
-  returned.
+  returned. Ask in a goroutine, with `s.Context()`, as in [Callbacks](#callbacks).
 
 ### Serve
 
@@ -558,10 +621,18 @@ for `OnDisconnect`.
 // v2
 shutdownCtx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 defer cancel()
-if err := server.Shutdown(shutdownCtx); err != nil {
-	log.Print(err)
+if err := server.Shutdown(shutdownCtx); errors.Is(err, context.DeadlineExceeded) {
+	log.Printf("messages were discarded: %v", err)
+} else if err != nil {
+	return err
 }
 ```
+
+**`Shutdown` returns an error that matches `context.DeadlineExceeded` when the 10 seconds end first**, and
+`Close` of v1 returned nil there. The usual cause is harmless: a polling client that is gone, for which a
+message is queued that nobody fetches. A handler or an `OnDisconnect` that does not return is another one. The
+server is closed all the same, so log this error as above. A program whose `main` panics with the result of its
+shutdown would otherwise end with a stack trace and status 2 after an ordinary SIGTERM.
 
 | V1 | V2 | Category |
 | --- | --- | --- |
@@ -735,6 +806,7 @@ No tool changes the JavaScript side. Go from 1.x or 2.x to the latest 4.x of `so
 | after a rejection | the same: the client does not try again by itself. Correct `socket.auth` and call `socket.connect()` |
 | `socket.on("reconnect", ...)`, `reconnect_attempt`, `reconnect_error`, `reconnect_failed`, `ping` | the same events on `socket.io`, the manager; there is no `pong` |
 | `socket.id` is that of the connection, with a prefix in a namespace | an ID for each namespace; it changes when the client reconnects |
+| cookies go with the requests of a page of another origin | over polling only with the option `withCredentials: true`. Set it when the server or a load balancer reads a cookie |
 | `socket.binary(...)` | remove it |
 | `socket.compress(...)` | has no effect on what this server sends |
 | `disconnect` with `io server disconnect` | the same: call `socket.connect()` to come back |
@@ -743,7 +815,8 @@ New in 4.x and supported by the server: `socket.timeout(ms).emit(...)` and `awai
 socket.emitWithAck(...)`, for which the event needs [`PlainAck`](#acks), and `socket.volatile`.
 
 The `io` cookie is gone. A load balancer that kept the requests of one client on one instance by this
-cookie needs another key, such as a cookie of its own or the address of the client.
+cookie needs another key, such as a cookie of its own, with `withCredentials` for a page of another origin, or
+the address of the client.
 
 ## Behaviour that changes
 
@@ -752,31 +825,50 @@ This code compiles, or is rewritten without a failure of the build, and acts in 
 ### Panics
 
 **A panic in a handler or a callback ends the process.** V1 recovered it, gave a `*PanicError` to
-`OnError` and, for an untyped handler, closed the connection. V2 does not recover. If a handler can
+`OnError` and, for an untyped handler, closed the connection. V2 does not recover. If a function can
 panic, recover in it:
 
 ```go
 // v2
-func protect[T any](h func(context.Context, *socketio.Socket, T) error) func(context.Context, *socketio.Socket, T) error {
-	return func(ctx context.Context, s *socketio.Socket, v T) (err error) {
-		defer func() {
-			if r := recover(); r != nil {
-				err = fmt.Errorf("panic: %v\n%s", r, debug.Stack())
-			}
-		}()
-		return h(ctx, s, v)
+// recovered ends a panic: it logs it and sets *err to an error that a client may read.
+func recovered(ctx context.Context, err *error) {
+	if r := recover(); r != nil {
+		slog.ErrorContext(ctx, "panic", "panic", r, "stack", string(debug.Stack()))
+		*err = errors.New("internal error")
 	}
+}
+
+func registerLoad(nsp *socketio.Namespace, load func(ctx context.Context, id string) error) error {
+	return socketio.NewEvent[string]("load").Handle(nsp, func(ctx context.Context, s *socketio.Socket, id string) (err error) {
+		defer recovered(ctx, &err)
+		return load(ctx, id)
+	})
 }
 ```
 
-The error goes to `OnError`, and the client gets `internal_error`.
+`defer recovered(ctx, &err)` is the first line of each function that needs it, and `err` its named result; a
+function without an error result, such as `OnDisconnect`, declares `var err error` for it. A goroutine of
+yours needs its own, that around `EmitWithAck` too.
+
+What the client gets:
+
+- of an event handler the code `internal_error` with a fixed text, when it asked for an acknowledgement.
+  `OnError` gets the error;
+- of a middleware and of `OnConnect` the **text of the error**, as the message of `connect_error`, before
+  anybody has checked its credentials. So never put the value of the panic or the stack in that error.
 
 ### Access
 
 - **Namespaces are independent.** In v1 every client connected to `/` first, and a middleware or
   `OnConnect` of `/` that rejected it kept it out of all other namespaces. In v2 a client can connect to
   `/admin` without `/`. Register the check of the credentials on every namespace, or on none but
-  `engineio.Options.RequestChecker`, which sees each HTTP request.
+  `engineio.Options.RequestChecker`.
+- **`RequestChecker` runs for every HTTP request.** V1 called it once for a session, for the request that
+  opens it. V2 calls it also for each poll and POST, for the websocket of an upgrade and for the CORS preflight
+  of a browser, which has neither cookies nor your headers. Each of them gets HTTP 403 when it returns an
+  error, and has the headers that it returns. So a check that counts, limits or accepts a ticket once refuses
+  its own clients: let the requests that have a `sid` in the query through, and those with the method
+  `OPTIONS`.
 - **Other origins are refused** until you set `CheckOrigin`: [CORS](#cors).
 - `Handshake().Query` has the query of the URL only. V1 merged the query of the namespace into it. V2
   has `Handshake().Auth`.
@@ -794,7 +886,7 @@ Every queue has a bound. A client that exceeds one loses its connection and conn
 | Messages to a client | 1024 packets for each connection | `OutboundQueueGroups`, 1024 messages, and `OutboundQueueBytes`, 8 MiB |
 | Events that wait for a handler | none: the connection was not read meanwhile | `HandlerQueueEvents`, 1024, and `HandlerQueueBytes`, 8 MiB, for each socket |
 | Size of one HTTP body or websocket message | 1,000,000 bytes received | `engineio.Options.MaxPayload`, 1 MiB, received and sent |
-| Size of one event | none | `MaxEventBytes`, 1 MiB; 64 attachments; JSON 64 levels deep |
+| Size of one event | 10 attachments | `MaxEventBytes`, 1 MiB; `MaxAttachments`, 64; JSON 64 levels deep |
 | Time of the middleware and `OnConnect` | none | `ConnectTimeout`, 10 s; the client then gets a `connect_error` |
 | Parallel CONNECTs of one connection | one | `MaxConcurrentConnects`, 4 |
 
@@ -802,6 +894,9 @@ Every queue has a bound. A client that exceeds one loses its connection and conn
   the reason `forced close`. In v2 the caller of the emit gets `ErrWriteBufferFull`, `OnDisconnect` the
   reason `write buffer full`, and `OnError` nothing.
 - An emit that is too large returns `ErrMessageTooLarge` to its caller, and the session goes on.
+- `socket.io-client` 4.x takes at most 10 attachments of one event and closes its connection for one more, with
+  the reason `parse error`. V1 did not send such an event; v2 sends up to `MaxAttachments`, so keep to 10 for
+  these clients, or set it to 10.
 
 ### Handlers
 
@@ -810,8 +905,9 @@ Every queue has a bound. A client that exceeds one loses its connection and conn
   time. State that handlers of several namespaces share needs a lock.
 - A slow handler no longer holds up the heartbeat, acknowledgements and other namespaces.
 - `ctx` of a handler ends when the client leaves. An emit or a broadcast with this `ctx` then returns an
-  error, and a broadcast that has begun stops. For work that has to finish after the client has left, use
-  `context.WithoutCancel(ctx)`, with a timeout.
+  error, and a broadcast that has begun stops, so that only some of the others get the message of a client that
+  sends it and leaves. Broadcast with `context.WithoutCancel(ctx)`: that does not wait for the clients. For
+  other work that has to finish after the client has left, add a timeout.
 - An event with a missing or an extra argument gets `invalid_payload`, and the handler does not run. V1
   filled a missing argument with the zero value and ignored an extra one. An event with `T` =
   `struct{}` takes any arguments.
@@ -827,7 +923,9 @@ Every queue has a bound. A client that exceeds one loses its connection and conn
 
 - `OnError` never gets a nil socket. It does not get the rejection of a middleware; log it in the
   middleware. It gets an error of `OnConnect` after the client was answered.
-- A rejection is not logged when there is no `OnError`. V1 logged it.
+- A rejection is in the log at level DEBUG, with or without `OnError`: the record `socketio: namespace connect`
+  has the text of the error in `err`. V1 wrote this record too, and without `OnError` a second one,
+  `socketio: unhandled error`, also at DEBUG.
 - An emit returns an error of the encoding to its caller. V1 gave it to `OnError`, or logged it, and
   sent an ERROR packet. The tool writes `_ =` in front of the emit, so look at each emit whose payload can
   fail to encode.
@@ -846,8 +944,13 @@ Every queue has a bound. A client that exceeds one loses its connection and conn
 
 ### Disconnects
 
+- **Events that a client sends right before it leaves can be lost**, on an idle server too. V1 handled them all.
+  V2 discards the events whose handler has not started when the socket ends, and after
+  `socket.emit("save", v); socket.disconnect()` the end often arrives before that. Let the client wait for the
+  acknowledgement of an event that matters:
+  `socket.emit("save", v, () => socket.disconnect())`.
 - `OnDisconnect` runs later. In v1 `Disconnect` and `Close` ran it before they returned. In v2 it runs on
-  the goroutine of the socket, after the handler that is running, and events that wait are discarded.
+  the goroutine of the socket, after the handler that is running.
 - When it runs, the socket is closed: an emit to it returns `ErrSocketClosed`, and it is in no room. Its
   `ctx` is not cancelled, so a broadcast to others works, with `nsp.To` and with `s.To` of the closed
   socket. The `_ = s.Leave(room)` that the tool leaves there has no effect: delete it.
@@ -884,7 +987,7 @@ too. For the sockets of a namespace use `len` of `nsp.Sockets(ctx)`.
 | --- | --- |
 | permessage-deflate: `WithPerMessageDeflate`, `EnableCompression` of the websocket transport | not planned for `v2.0.0`; a later minor version can add it |
 | HTTP compression: `WithHTTPCompression`, `WithCompressionThreshold`, `Compression` of the polling transport | the same. A proxy can compress polling responses |
-| the `io` cookie: `WithCookie`, `WithCookieEnabled(true)` | the same. `RequestChecker` can return a `Set-Cookie` header for the handshake |
+| the `io` cookie: `WithCookie`, `WithCookieEnabled(true)` | the same. `RequestChecker` can return a `Set-Cookie` header; do so for a request without a `sid` in the query, because it [runs for all](#access) |
 | `Compress` of one emit | the same |
 | `Conn.Use`, middleware for each event | no stage plans it: wrap the handler |
 | `WithUpgrades(false)` | no stage plans it: leave one transport in `Transports` |
@@ -951,6 +1054,7 @@ type Room interface {
 	Broadcast(ctx context.Context, room, text string) error
 }
 
+// rooms has both. A handler of the v2 server gives it context.WithoutCancel(ctx).
 type rooms []Room
 
 func (all rooms) Broadcast(ctx context.Context, room, text string) error {
@@ -1026,7 +1130,7 @@ if err := socketio.NewEvent[string]("add user").PlainAck().Handle(nsp, func(ctx 
 	numUsers, _ := nsp.RoomLen(ctx, chatUsersRoom)
 
 	_ = socketio.NewEvent[countPayload]("login").Emit(ctx, s, countPayload{NumUsers: numUsers})
-	_, _ = socketio.NewEvent[countPayload]("user joined").EmitTo(ctx, s.To(chatRoom), countPayload{Username: &name, NumUsers: numUsers})
+	_, _ = socketio.NewEvent[countPayload]("user joined").EmitTo(context.Background(), s.To(chatRoom), countPayload{Username: &name, NumUsers: numUsers})
 	return nil
 }); err != nil {
 	panic(err)
@@ -1034,8 +1138,8 @@ if err := socketio.NewEvent[string]("add user").PlainAck().Handle(nsp, func(ctx 
 ```
 
 `registerChat` has no error result, so the tool wrote `panic(err)`. By hand, make it
-`func registerChat(server *socketio.Server) error`, replace each `panic(err)` by `return err`, and
-return the error in `main.go`, where the server is already running:
+`func registerChat(server *socketio.Server) error`, replace each `panic(err)` by `return err`, end the
+function with `return nil`, and return the error in `main.go`, where the server is already running:
 
 ```go
 // v2
@@ -1044,8 +1148,23 @@ if err := registerChat(server); err != nil {
 }
 ```
 
-**The end** in `lifecycle.go`. `sockets.Close()` has become a `Shutdown` with 10 seconds, which is
-right. The goroutine of `Serve` has to go:
+**The end** in `lifecycle.go`. `sockets.Close()` has become a `Shutdown` with 10 seconds, whose error goes to
+`main`, which panics. One polling client that is gone with a message in its queue is enough for that error
+([Close](#close)). So replace the line `err = errors.Join(err, func() error { ... }())` at the start of the
+deferred function:
+
+```go
+// v2
+drain, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+defer cancel()
+if drainErr := sockets.Shutdown(drain); errors.Is(drainErr, context.DeadlineExceeded) {
+	fmt.Println("shutdown: messages were discarded:", drainErr)
+} else {
+	err = errors.Join(err, drainErr)
+}
+```
+
+The goroutine of `Serve` has to go:
 
 ```go
 // v1

@@ -2597,7 +2597,8 @@ its anchors. Besides the two items above it covers:
   v1 `Close` discarded them, and v2 `Server.Close` waiting for no `OnDisconnect` where v1
   `Close` waited up to 10 s (neither v1 nor v2 sends a namespace DISCONNECT when the
   server closes, so reconnecting clients reconnect after both); a middleware or
-  `OnConnect` rejection no longer logged when no `OnError` is registered; an emit's
+  `OnConnect` rejection without an `OnError`, of which v1 wrote two DEBUG records, `socketio: unhandled error`
+  and `socketio: namespace connect`, and v2 writes the second only; an emit's
   encoding error returned to its caller, where v1 reported it to `OnError`, or logged it,
   and sent an ERROR packet;
   `OnConnect`, `OnDisconnect` and `OnError` registered once

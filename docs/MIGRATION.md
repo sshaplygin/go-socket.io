@@ -446,7 +446,8 @@ ignore it. `Leave` returns nil.
 ```go
 // v2
 if commands := nsp.Commands(); commands != nil {
-	_, err := commands.SocketsLeave(ctx,
+	// Not the ctx of a handler: it ends when its client leaves, and some sockets then stay in the room.
+	_, err := commands.SocketsLeave(context.WithoutCancel(ctx),
 		socketio.BroadcastOptions{Rooms: []socketio.Room{"lobby"}}, // which sockets
 		[]socketio.Room{"lobby"}) // the rooms they leave
 	if err != nil {
@@ -514,7 +515,8 @@ err := nsp.OnRaw(func(ctx context.Context, s *socketio.Socket, e socketio.RawEve
 	if err != nil {
 		return err
 	}
-	return s.SendPacket(ctx, p) // or s.To("lobby").SendPacket for others
+	// To the others: _, err = s.To("lobby").SendPacket(context.WithoutCancel(ctx), p)
+	return s.SendPacket(ctx, p)
 })
 if err != nil {
 	return err
@@ -536,8 +538,9 @@ if err != nil {
 | more than two arguments | `parser.Concat`, `parser.EventPacket` and `s.SendPacket`; better, send one object. The tool writes `TODO_socketio_migrate_emit_args` | B |
 | `.Compress(on)` | [not carried](#features-not-carried) | C |
 
-In an event handler give `EmitTo` the context `context.WithoutCancel(ctx)`: with `ctx` a broadcast stops when
-the sender leaves, and only some of the others get it ([Handlers](#handlers)).
+In an event handler give `EmitTo`, `SendPacket` of `s.To(...)` or `nsp.To(...)` and the functions of
+`nsp.Commands()` the context `context.WithoutCancel(ctx)`: with `ctx` they stop when the sender leaves, and only
+some of the others get the message or leave the room ([Handlers](#handlers)).
 
 `PlainAck` changes only the answer to a client that asks for an acknowledgement, and has no effect on an
 event for which no client asks. The tool cannot see what the clients do, so it keeps the answer of v1 for
@@ -865,10 +868,26 @@ What the client gets:
   `engineio.Options.RequestChecker`.
 - **`RequestChecker` runs for every HTTP request.** V1 called it once for a session, for the request that
   opens it. V2 calls it also for each poll and POST, for the websocket of an upgrade and for the CORS preflight
-  of a browser, which has neither cookies nor your headers. Each of them gets HTTP 403 when it returns an
-  error, and has the headers that it returns. So a check that counts, limits or accepts a ticket once refuses
-  its own clients: let the requests that have a `sid` in the query through, and those with the method
-  `OPTIONS`.
+  of a browser, which has neither cookies nor your headers. A request for which it returns an error gets
+  HTTP 403 without the headers that it returned with that error; v1 sent them with its 403. Every other
+  answer has the headers. So a check that counts, limits or accepts a ticket once refuses its own clients.
+  Apply such a check only to the request that opens a session: its method is not `OPTIONS`, and its `sid` is
+  missing or empty. Compare the value, because a request with `sid=` has the parameter and opens a session
+  all the same:
+
+  ```go
+  // v2
+  func onlyNewSessions(check func(*http.Request) (http.Header, error)) func(*http.Request) (http.Header, error) {
+  	return func(r *http.Request) (http.Header, error) {
+  		if r.Method == http.MethodOptions || r.URL.Query().Get("sid") != "" {
+  			return nil, nil // a preflight, or a request of a session that the check has let in
+  		}
+  		return check(r)
+  	}
+  }
+  ```
+
+  The server answers a `sid` that it does not know with HTTP 400.
 - **Other origins are refused** until you set `CheckOrigin`: [CORS](#cors).
 - `Handshake().Query` has the query of the URL only. V1 merged the query of the namespace into it. V2
   has `Handshake().Auth`.
@@ -906,7 +925,8 @@ Every queue has a bound. A client that exceeds one loses its connection and conn
 - A slow handler no longer holds up the heartbeat, acknowledgements and other namespaces.
 - `ctx` of a handler ends when the client leaves. An emit or a broadcast with this `ctx` then returns an
   error, and a broadcast that has begun stops, so that only some of the others get the message of a client that
-  sends it and leaves. Broadcast with `context.WithoutCancel(ctx)`: that does not wait for the clients. For
+  sends it and leaves. The functions of `nsp.Commands()` stop in the same way. Call them and broadcast with
+  `context.WithoutCancel(ctx)`: that does not wait for the clients. For
   other work that has to finish after the client has left, add a timeout.
 - An event with a missing or an extra argument gets `invalid_payload`, and the handler does not run. V1
   filled a missing argument with the zero value and ignored an extra one. An event with `T` =
@@ -987,7 +1007,7 @@ too. For the sockets of a namespace use `len` of `nsp.Sockets(ctx)`.
 | --- | --- |
 | permessage-deflate: `WithPerMessageDeflate`, `EnableCompression` of the websocket transport | not planned for `v2.0.0`; a later minor version can add it |
 | HTTP compression: `WithHTTPCompression`, `WithCompressionThreshold`, `Compression` of the polling transport | the same. A proxy can compress polling responses |
-| the `io` cookie: `WithCookie`, `WithCookieEnabled(true)` | the same. `RequestChecker` can return a `Set-Cookie` header; do so for a request without a `sid` in the query, because it [runs for all](#access) |
+| the `io` cookie: `WithCookie`, `WithCookieEnabled(true)` | the same. `RequestChecker` can return a `Set-Cookie` header; do so for a request whose `sid` is missing or empty, because it [runs for all](#access) |
 | `Compress` of one emit | the same |
 | `Conn.Use`, middleware for each event | no stage plans it: wrap the handler |
 | `WithUpgrades(false)` | no stage plans it: leave one transport in `Transports` |

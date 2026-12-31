@@ -259,7 +259,9 @@ func socketChurn(t *testing.T) {
 				result := connects(ctx, s)
 				switch i % 3 {
 				case 0:
-					_ = <-result
+					if err := <-result; err != nil {
+						t.Error(err)
+					}
 				case 1:
 					cancel()
 				}
@@ -267,7 +269,9 @@ func socketChurn(t *testing.T) {
 				_ = s.Disconnect()
 				cancel()
 				if i%3 != 0 {
-					_ = <-result
+					if err := <-result; err != nil && !errors.Is(err, context.Canceled) && !errors.Is(err, socketio.ErrSocketClosed) {
+						t.Error(err)
+					}
 				}
 			}
 		})

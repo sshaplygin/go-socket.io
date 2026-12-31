@@ -1,6 +1,7 @@
 package polling
 
 import (
+	"context"
 	"errors"
 	"io"
 	"log/slog"
@@ -39,9 +40,10 @@ type serverConn struct {
 	// writeDeadline is the UnixNano of the deadline of SetWriteDeadline; zero means none.
 	writeDeadline atomic.Int64
 
-	closed       atomic.Bool // Close was called: the session or the server ended it
-	peerClosed   atomic.Bool // NextReader returned the CLOSE of the client
-	reported     atomic.Bool // a poll answered the failure that ended the payload with a 500
+	closed       atomic.Bool               // Close was called: the session or the server ended it
+	peerClosed   atomic.Bool               // NextReader returned the CLOSE of the client
+	reported     atomic.Bool               // a poll answered the failure that ended the payload with a 500
+	body         atomic.Pointer[bodyBound] // for the next POST; nil before the first one and during one
 	remoteHeader http.Header
 	localAddr    Addr
 	remoteAddr   Addr
@@ -293,43 +295,65 @@ func (c *serverConn) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 }
 
 // feedBody feeds the body of r to the payload. The read deadline of the session bounds the read, also
-// when it moves meanwhile: once it has passed, a read deadline in the past, set through
-// http.ResponseController, fails the read at once. A ResponseWriter that does not support
-// SetReadDeadline leaves the read unbounded.
+// when it moves meanwhile. A ResponseWriter that does not support SetReadDeadline leaves the read
+// unbounded.
 func (c *serverConn) feedBody(w http.ResponseWriter, r *http.Request) error {
-	var (
-		mu    sync.Mutex
-		done  bool // the read has ended, or its deadline has passed
-		timer *time.Timer
-	)
-	check := func() error {
-		mu.Lock()
-		defer mu.Unlock()
-		d := c.Payload.ReadDeadline()
-		if done || d.IsZero() {
-			return nil
-		}
-		if left := time.Until(d); left > 0 {
-			timer.Reset(left)
-			return nil
-		}
-		done = true
-		return http.NewResponseController(w).SetReadDeadline(time.Unix(1, 0))
+	b := c.body.Swap(nil) // nil at the first POST, and at one that overlaps another
+	if b == nil {
+		b = &bodyBound{conn: c}
+		b.timer = time.AfterFunc(math.MaxInt64, b.expire)
 	}
-	expire := func() {
-		if err := check(); err != nil && !errors.Is(err, http.ErrNotSupported) {
-			c.log.DebugContext(r.Context(), "engineio: set body read deadline failed", "err", err)
-		}
-	}
-	timer = time.AfterFunc(math.MaxInt64, expire)
-	expire()
+	b.set(w, r)
+	b.expire()
 	defer func() {
-		mu.Lock()
-		defer mu.Unlock()
-		done = true
-		timer.Stop()
+		b.set(nil, nil)
+		b.timer.Stop()
+		c.body.Store(b)
 	}()
 	return c.Payload.FeedIn(r.Body)
+}
+
+// bodyBound fails the read of a body when the read deadline of the session has passed. Its timer looks
+// at the deadline that the session has when it fires, so one that fires late, for a request that has
+// ended, does no harm to the next one.
+type bodyBound struct {
+	conn  *serverConn
+	timer *time.Timer // calls expire
+
+	mu sync.Mutex
+	w  http.ResponseWriter // nil while no body is read, and after its deadline has passed
+	r  *http.Request
+}
+
+// set makes the request the one whose body is read. After set(nil, nil) the handler owns w alone.
+func (b *bodyBound) set(w http.ResponseWriter, r *http.Request) {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	b.w, b.r = w, r
+}
+
+// expire fails the read if its deadline has passed, and sets the timer to the deadline otherwise.
+func (b *bodyBound) expire() {
+	if ctx, err := b.check(); err != nil && !errors.Is(err, http.ErrNotSupported) {
+		b.conn.log.DebugContext(ctx, "engineio: set body read deadline failed", "err", err)
+	}
+}
+
+func (b *bodyBound) check() (context.Context, error) {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	d := b.conn.Payload.ReadDeadline()
+	if b.w == nil || d.IsZero() {
+		return nil, nil
+	}
+	if left := time.Until(d); left > 0 {
+		b.timer.Reset(left)
+		return nil, nil
+	}
+	w, ctx := b.w, b.r.Context()
+	b.w, b.r = nil, nil
+	// A deadline in the past fails the read at once, as progressWriter fails a write.
+	return ctx, http.NewResponseController(w).SetReadDeadline(time.Unix(1, 0))
 }
 
 // servePoll answers a poll with the packets of the session. A poll that waits when the

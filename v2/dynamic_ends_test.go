@@ -227,7 +227,12 @@ func dynamicQueue(t *testing.T) {
 			f.use(f.namespace("/slow"), slow.middleware)
 			f.rule(DynamicNamespace{Pattern: "p", Match: under("/x"), Idle: time.Millisecond})
 			p = f.dial(nil)
-			f.connect(p, "/x")
+			p.send("0/x,")
+			answer := p.next()
+			if answer == "4/x,"+deadlineError {
+				return f, nil, slow // only the case with a short ConnectTimeout expects it
+			}
+			ackedID(t, "0/x,", answer)
 			f.idle()
 			return f, p, slow
 		}
@@ -245,17 +250,23 @@ func dynamicQueue(t *testing.T) {
 			removed(f, p)
 		})
 		t.Run("overdue", func(t *testing.T) {
-			// The slot is taken from the start on: the test does not depend on the time.
-			f, p, slow := busy(t, Options{ConnectTimeout: 200 * time.Millisecond})
-			other := f.dial(nil)
-			other.send("0/slow,")
-			slow.next()
-			other.send("0/x,")
-			for text := ""; text != "closed"; {
-				text = other.next()
-				require.Contains(t, []string{"4/slow," + deadlineError, "closed"}, text)
-			}
-			removed(f, p)
+			atDeadline(t, 200*time.Millisecond, func(t *testing.T, timeout time.Duration) bool {
+				f, p, slow := busy(t, Options{ConnectTimeout: timeout})
+				if p == nil {
+					return false // the deadline came before the child
+				}
+				// The slot is taken from here on, however long the next steps take.
+				other := f.dial(nil)
+				other.send("0/slow,")
+				slow.next()
+				other.send("0/x,")
+				for text := ""; text != "closed"; {
+					text = other.next()
+					require.Contains(t, []string{"4/slow," + deadlineError, "closed"}, text)
+				}
+				removed(f, p)
+				return true
+			})
 		})
 		t.Run("no room for the answer", func(t *testing.T) {
 			o := &observer{}

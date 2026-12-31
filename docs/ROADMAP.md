@@ -1664,8 +1664,10 @@ func (s *Socket) Volatile() socketio.Endpoint
     namespace; an error of `Setup` or of the factory answers `internal error` and registers
     nothing, so the next CONNECT tries again. Each refusal writes the record
     `socketio: unhandled error`; `OnError` has no socket to be called with. An error of `Setup` or
-    of the factory that comes before the shutdown has at least one record, also when every CONNECT
-    that waited has ended for another reason.
+    of the factory of a child that comes before the shutdown has at least one record, also when
+    every CONNECT that waited has ended for another reason. That of a namespace which the
+    application creates goes to the callers of `Server.Namespace` (2.2 *Creation*), and to the
+    record of a CONNECT that is refused for it.
   - *Bound and removal.* `Max` counts children and creations in progress of its rule. A child
     in use has a socket, a CONNECT task, a CONNECT that waits for a slot, or a socket whose
     `OnDisconnect` has not returned. One that was not in use for `Idle` is unregistered, and

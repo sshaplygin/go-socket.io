@@ -733,6 +733,9 @@ are recorded in Git commits and PRs; see the [contribution policy](../CONTRIBUTI
 
 ### Fixed
 
+- A negative `PingInterval` or `PingTimeout` of `engineio.Options`: `Normalize`, and with it
+  `socketio.NewServer`, returns an error, and `engineio.NewServer` treats it as zero, as for the other limits.
+  The `OPEN` packet had the negative value, with which no client stays connected.
 - A websocket connection over TLS whose peer does not read is closed at most two seconds after
   `Close`, as over TCP. Before, it could stay open for six, because `crypto/tls` gives its
   `close_notify` five seconds.

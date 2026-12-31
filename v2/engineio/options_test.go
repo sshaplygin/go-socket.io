@@ -4,7 +4,10 @@ import (
 	"bytes"
 	"context"
 	"log/slog"
+	"net/http"
+	"net/http/httptest"
 	"testing"
+	"time"
 
 	"github.com/stretchr/testify/require"
 
@@ -52,4 +55,25 @@ func TestDefaultReadBuffer(t *testing.T) {
 	t.Cleanup(func() { websocket.Default.ReadBufferSize = 0 })
 	websocket.Default.ReadBufferSize = 512
 	require.Equal(t, 512, size(nil))
+}
+
+// TestHeartbeatOptions: Normalize rejects a negative PingInterval or PingTimeout, and NewServer
+// treats it as zero, 20 s and 60 s: the OPEN packet never has a value below zero, with which no
+// client can stay connected.
+func TestHeartbeatOptions(t *testing.T) {
+	for _, o := range []Options{{PingInterval: -1}, {PingTimeout: -time.Second}, {PingInterval: -time.Second, PingTimeout: -1}} {
+		_, err := o.Normalize()
+		require.Error(t, err)
+
+		srv := NewServer(&o)
+		w := httptest.NewRecorder()
+		srv.ServeHTTP(w, httptest.NewRequest(http.MethodGet, "/?EIO=4&transport=polling", nil))
+		require.NoError(t, srv.Close())
+		require.Equal(t, http.StatusOK, w.Code)
+		require.Contains(t, w.Body.String(), `"pingInterval":20000,"pingTimeout":60000`)
+	}
+	valid := Options{PingInterval: time.Second, PingTimeout: time.Second}
+	got, err := valid.Normalize()
+	require.NoError(t, err)
+	require.Equal(t, valid, got)
 }

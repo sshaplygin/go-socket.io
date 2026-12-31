@@ -137,7 +137,7 @@ const (
 	maxQueuedBytes = 8 << 20 // of all of them
 )
 
-var errQueueFull = errors.New("the client does not take its echoes")
+var errQueueFull = errors.New("more echoes wait than the queue holds")
 
 type message struct {
 	typ  frame.Type // text or binary

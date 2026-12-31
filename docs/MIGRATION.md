@@ -633,8 +633,8 @@ if err := message.Emit(ctx, c, "hello"); err != nil {
 | `OnReconnectAttempt`, `OnReconnect`, `OnReconnectError`, `OnReconnectFailed` | the same |
 | `OnEvent(name, f)` | `NewEvent[T](name).HandleClient(c, f)`, `NewAckEvent[T, R](name).HandleClient(c, f)` |
 | `Emit(name, v)`, with a callback for the ACK | `Emit(ctx, c, v)`, `EmitWithAck(ctx, c, v)` of the descriptor |
-| `Socket(name)` for further namespaces | `Socket(name)`, with `Connect(ctx)` and `Disconnect()` |
-| credentials in the query of the namespace | `client.WithAuth(json)` |
+| `Socket(name)` for further namespaces | `Socket(name)`. Each socket needs its own `Connect(ctx)`: `Client.Connect` connects the namespace of the address only, where in v1 every socket joined with it. `Close()` of a socket is `Disconnect()`, `Namespace()` is `Name()` |
+| credentials in the query of the namespace | `client.WithAuth(json)`, for a further namespace `SetAuth(json)` of its socket |
 | `OnPing`, `OnPong`, `client.WithPerMessageDeflate`, the js/wasm transport | [not carried](#features-not-carried) |
 
 | Setting | V1 | V2 |

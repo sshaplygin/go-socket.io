@@ -1783,18 +1783,24 @@ func (s *Socket) Volatile() socketio.Endpoint
     it, and stops with the last one. While other sockets keep the
     session open, the client answers a CONNECT ack that still arrives with a DISCONNECT and
     drops a CONNECT_ERROR, and a new `Connect` of that socket sends its CONNECT only after that.
+    A Node server can close the session when the two arrive together (`docs/V2_PROTOCOL.md`).
   - *End of one namespace.* It ends that socket only, with its queued emits and pending acks.
     Where 2.3 says that the client closes, this holds when no other socket is wanted: the
     session closes with the last one, as Node's manager does.
   - *Loss of the session.* There is one reconnection loop, and its callbacks on `*Client` run
-    once per attempt. After it opened, every wanted namespace sends its CONNECT. A
+    once per attempt. After it opened, every wanted namespace sends its CONNECT. It starts when
+    the server had acknowledged any namespace on the session, so a first `Connect` of another one
+    then waits for it, without the bound of `WithTimeout`. An emit with the `ctx` of a connection that
+    has ended is not queued, in whichever namespace. A
     failed first dial, `OnReconnectFailed` and a loss with `WithReconnection(false)` end every
     socket; `Client.Close` ends them all,
     with a DISCONNECT for each connected one.
   - *Limits.* The outbound budget is that of the session; the handler queue, the pending acks
     and the worker belong to one namespace, so a blocked handler holds up no other one.
   - *Auth.* `WithAuth` applies to the namespace of `addr` only. `SetAuth` sets the payload of
-    the next CONNECT of its socket, reconnections included.
+    the next CONNECT of its socket, reconnections included. With one that cannot be sent `Connect`
+    returns an error, and a socket that is wanted already ends in place of that CONNECT, with
+    `OnError`.
   - *Volatile on the client* follows the rule of the server, and is dropped while the
     namespace is not connected.
 
@@ -1807,7 +1813,7 @@ follow each other, because they change the same files, and may run beside 2.3C.
 | F1 | 5L-B | `LastRooms` | `rooms.go`, `socket.go`, `observer.go`, `namespace.go` (godoc), `rooms_test.go` | 36/219 |
 | F2 | F1 | `Volatile` on sockets and broadcasts, `VolatileDeliverer`, the memory adapter | `outbound.go`, `socket.go`, `event.go` (the hooks of an emit on `Volatile()`), `namespace.go`, `local.go`, `adapter.go`, `errors.go`, `observer.go` (godoc), new `volatile_test.go`, `internal/conformance/` | 168/524 |
 | F3 | F2 | `NamespaceFunc`, `DynamicNamespaces`, removal and its observation, `Pattern` in the hooks and in `contrib/otel` | new `dynamic.go` and `dynamic_test.go`, `server.go`, `namespace.go`, `connect.go`, `dispatch.go`, `session.go`, `socket.go`, `local.go`, `observer.go`, `options.go`, `adapter.go` and `errors.go` (godoc), `contrib/otel/`, `contrib/admin/` (a command creates no namespace that was removed meanwhile, and a test that a removal leaves the views of the UI intact), `internal/conformance/`, `docs/OBSERVABILITY.md`, `docs/ADMIN_UI.md` | 947/1280 |
-| F4 | F2, 2.3C | `Client.Socket`, `Volatile` on the client; `ID` and `Connected` of `Socket`, as on `Client` | `client/` | 350/1000 |
+| F4 | F2, 2.3C | `Client.Socket`, `Volatile` on the client; `ID` and `Connected` of `Socket`, as on `Client` | `client/`, `client.go` and `internal/sio/` (`PushVolatile`), `internal/conformance/`, `internal/fixtures/positive/` | 545/1678 |
 
 | Stage | Command of the DoD | Accepted when |
 | --- | --- | --- |

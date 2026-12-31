@@ -637,13 +637,15 @@ failure, and any other answer for the result.
 
 ## Implemented in `v2/`: the Go client
 
-Package `v2/client`, stages C2 to C4 of 2.3C. Compared with the source of `socket.io-client` 4.8.4 on
+Package `v2/client`, stages C2 to C4 of 2.3C and F4 of 2.3F. Compared with the source of `socket.io-client` 4.8.4 on
 `engine.io-client` 6.6.9, and tested against `socket.io` 4.8.4 over polling and websocket
 (`TestGoClientNodeServer`, part of `make -C v2 conformance`).
 
 - The client dials with the last transport of its list, websocket by default, and with the one before it
   when that fails. It has no upgrade. Then it sends the CONNECT of the namespace in the path of the
-  address, with the payload of `WithAuth`, `auth` in Node.
+  address, with the payload of `WithAuth`, `auth` in Node, and of each other namespace whose `Connect`
+  waits, with the payload of its `SetAuth`. `*client.Client` has the rules below for the first, and
+  `*client.Socket` for each.
 - `Connect` returns once the CONNECT ack has arrived. A CONNECT_ERROR ends the client and is returned
   with its `message` and `data`; Node's client stays usable in both cases and tells with `connect` and
   `connect_error`.
@@ -656,14 +658,25 @@ Package `v2/client`, stages C2 to C4 of 2.3C. Compared with the source of `socke
 - Acknowledgement IDs start at 0 and go on across the connections of a client.
 - Events that arrive in front of a DISCONNECT, or before the session is lost, are handled before
   `OnDisconnect` runs, as in Node. `Close` discards those that wait.
-- A DISCONNECT ends the client, and with it the session, as Node's client does when no namespace is left.
+- A DISCONNECT or a CONNECT_ERROR ends its namespace. The session goes on while another namespace is connected
+  or to be connected, and the client closes it after the last one, as Node's manager does.
+- `Socket.Disconnect` sends a DISCONNECT for a connected namespace and nothing for one whose CONNECT has no
+  answer, as in Node. A CONNECT ack that still arrives for it is answered with a DISCONNECT, and a
+  CONNECT_ERROR dropped. A `Connect` meanwhile sends its CONNECT after that, so the server never has two
+  CONNECTs of one namespace.
+- `Socket.Disconnect` followed by `Connect`, also when the first CONNECT had no answer, sends a DISCONNECT and a
+  CONNECT in a row. This server connects a new socket, and the session goes on. A Node server closes the
+  session over websocket when it reads both together, and every namespace of the client reconnects: in 100 of
+  100 runs for a connected namespace and in 93 of 100 for a pending one; over polling in none of 200. A program
+  that has to avoid it waits before the `Connect` until the server has handled the DISCONNECT.
 - After the loss of a session the client dials again, with the options, defaults and delays of Node: 1 s,
   doubled for each failure up to 5 s, plus or minus up to a half, without a limit of attempts. The next
-  session gets a CONNECT with the same `auth`, an ack with another `sid`, and then what was emitted
-  meanwhile. What was queued on the lost session is lost, and its pending acknowledgements end at once. An
-  acknowledgement that comes on the next session for one of them completes nothing.
+  session gets a CONNECT with the same `auth` for each namespace that has not ended, an ack with another `sid`,
+  and then what was emitted meanwhile. What was queued on the lost session is lost, and its pending
+  acknowledgements end at once. An acknowledgement that comes on the next session for one of them completes
+  nothing.
 - A session that a reconnection opened and that is lost before the ack starts the attempts again at 1. A
-  CONNECT_ERROR in place of that ack ends the client, as in Node.
+  CONNECT_ERROR in place of that ack ends the namespace, as in Node.
 
 Differences from `socket.io-client`:
 
@@ -672,21 +685,29 @@ Differences from `socket.io-client`:
   with that ID.
 - A second CONNECT ack and a CONNECT_ERROR on a connected namespace are dropped. Node emits `connect`
   again for the first; for the second it emits `connect_error` and leaves the namespace.
+- `disconnect()` before the answer to the CONNECT: Node ignores an ack that arrives later, so the server keeps
+  a socket that nobody uses; here that ack is answered with a DISCONNECT. In Node a `connect()` before the answer
+  sends a second CONNECT; here it waits for the answer.
+- `Volatile` drops a message when another one waits for the transport or is being written, and always when the
+  namespace is not connected. Node's `volatile` looks only at the transport: when that can write, a message of a
+  namespace that is not connected waits for its CONNECT ack.
+- An error of `OnConnect` ends the namespace with a DISCONNECT; Node has no such callback.
 - A CONNECT ack without a `sid` ends the session with `parse error`; Node reports a server of an old
   version and waits.
-- A DISCONNECT in place of the ack ends the client without `OnDisconnect`, and `Connect` returns an error;
+- A DISCONNECT in place of the ack ends the namespace without `OnDisconnect`, and `Connect` returns an error;
   Node emits `disconnect`.
-- A first dial that fails, and a session that is lost before the first ack, end the client; Node dials again.
+- A first dial that fails, and a session that is lost before any ack, end every namespace; Node dials again.
 - The limits: an event of 1 MiB with its attachments, 64 attachments, 10 s until the last attachment, 1024
-  events or 8 MiB that wait for a handler, 1024 messages or 8 MiB that wait for the transport, 128 pending
-  acknowledgements of 30 s each. Node's client has none of them but its 10 attachments. A session that ends
-  for one of these limits is a lost one: the client reconnects.
+  events or 8 MiB that wait for a handler in one namespace, 1024 messages or 8 MiB of all namespaces that wait
+  for the transport, 128 pending acknowledgements of 30 s each in one namespace. Node's client has none of
+  them but its 10 attachments. A session that ends for one of these limits is a lost one: the client
+  reconnects.
 
 The client reconnects after every end of this table but the first two.
 
 | End of the connection | `OnDisconnect` gets | Node gives |
 | --- | --- | --- |
-| `Close` | `client namespace disconnect` | `io client disconnect` |
+| `Close`, `Socket.Disconnect` | `client namespace disconnect` | `io client disconnect` |
 | DISCONNECT of the server | `server namespace disconnect` | `io server disconnect` |
 | CLOSE of the server, end of the websocket connection | `transport close` | `transport close` |
 | no PING in time | `ping timeout` | `ping timeout` |

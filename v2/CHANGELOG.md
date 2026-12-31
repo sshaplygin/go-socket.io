@@ -10,6 +10,14 @@ are recorded in Git commits and PRs; see the [contribution policy](../CONTRIBUTI
 
 ### Added
 
+- Several namespaces on one connection of the Go client (roadmap 2.3F, stage F4): `Client.Socket` returns a
+  `*client.Socket` with `Connect`, `Disconnect`, `SetAuth`, `ID`, `Connected`, callbacks and handlers of its
+  own. All sockets share the session, one reconnection loop and the outbound budget; the session closes with
+  the last namespace, and `Client.Close` ends all of them. The methods of `Client` act on the namespace of the
+  address. Unlike in v1, `Client.Connect` connects that namespace only: each other socket needs its `Connect`.
+- `Volatile` of `Client` and `client.Socket` (roadmap 2.3F, stage F4): a message is dropped unless its
+  namespace is connected and nothing waits for the transport, and `EmitWithAck` then returns
+  `ErrVolatileDropped`.
 - `_examples/client` (roadmap 2.5D) joins the chat of another example with package `client`: it reconnects,
   prints a rejection and ends on SIGINT and SIGTERM. `TestFrameworkSmoke` in `_examples/smoke` logs in to
   the chat on `net/http`, gin, echo, iris and GoFrame with the Go client over websocket, in `make examples`.

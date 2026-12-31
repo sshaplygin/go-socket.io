@@ -549,16 +549,18 @@ with `sid`, the Engine.IO session ID that the server has too, and with `nsp` whe
 | --- | --- | --- | --- |
 | `socketio: handler error` | WARN, DEBUG with `OnError` | `event`, `err` | the handler of an event returned an error |
 | `socketio: unhandled error` | WARN, DEBUG with `OnError` | `err` | an event has no handler or does not decode, its result cannot be sent, or `OnConnect` returned an error |
-| `socketio: unhandled error` | WARN, DEBUG with `OnError` or when a call of `Connect` returns it | `err`, the message without the data | the server rejected the client |
+| `socketio: unhandled error` | WARN, DEBUG with `OnError` or when a call of `Connect` returns it | `err`, without the payload | a payload of `Socket.SetAuth` cannot be sent, so the CONNECT is not |
+| `socketio: unhandled error` | WARN, DEBUG with `OnError` or when a call of `Connect` returns it | `err`, the message without the data | the server rejected the namespace |
 | `socketio: unhandled error` | WARN | `err` | the client ended the session: a malformed packet, a full queue, a message that the transport refuses; or the server sent DISCONNECT in place of the ack of a reconnection |
-| `socketio: packet dropped` | DEBUG | `type` | a packet that nobody waits for, such as a late acknowledgement |
+| `socketio: packet dropped` | DEBUG | `type` | a packet that nobody waits for, such as a late acknowledgement, or a CONNECT_ERROR for a namespace that `Socket.Disconnect` has ended |
 
-"With `OnError`" means that a callback of `Client.OnError` gets the error. A dial that fails is an
+"With `OnError`" means that the callback of `Client.OnError` or, for another namespace, of `Socket.OnError`
+gets the error. A volatile message that is dropped has no record. A dial that fails is an
 `engineio: transport dial failed` with `transport` and `err`: at DEBUG for the last transport of the list
 that was tried, whose error `Connect` or `OnReconnectError` gets, and at WARN for one before it. The start and the end of a connection
 have no record; `OnConnect` and `OnDisconnect` tell them.
 
-No record has the payload of `WithAuth`, a header, the user information or the query of the address, a value of
+No record has the payload of `WithAuth` or `Socket.SetAuth`, a header, the user information or the query of the address, a value of
 an event or of an acknowledgement, or the data of a rejection. What the texts of the server can bring into
 `err` is in the documentation of package `logger`.
 

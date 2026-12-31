@@ -24,7 +24,7 @@ stage B1: `Server.Observe`, `Server.Snapshot`, `Server.Namespaces` and `Socket.S
 rooms of an ended socket (2.3F, stage F1: `Socket.LastRooms`), volatile messages (2.3F, stage
 F2: `Socket.Volatile` and `BroadcastOperator.Volatile`), dynamic namespaces (2.3F, stage F3:
 `Server.NamespaceFunc`, `Server.DynamicNamespaces` and `Namespace.Pattern`) and the Go client
-(2.3C, stages C2 and C3: package `client`).
+(2.3C, stages C2 and C3, and 2.3F, stage F4: package `client`).
 Behaviour is specified in
 [ROADMAP.md](ROADMAP.md) (sections 2.0 to 2.4) and, once it exists, in the godoc of each
 declaration. This file lists signatures and does not restate behaviour. A signature
@@ -240,8 +240,8 @@ reference is the godoc of the package; here only what binds other stages:
 
 ### Package `client`
 
-The Go client (2.3C, stages C2 and C3). It has the v1 names of ROADMAP 2.3 *v1 continuity*; the behaviour is in
-its godoc.
+The Go client (2.3C, stages C2 and C3; its namespaces and `Volatile`: 2.3F, stage F4). It has the v1 names of
+ROADMAP 2.3 *v1 continuity*; the behaviour is in its godoc.
 
 | File | Declaration | Signature |
 | --- | --- | --- |
@@ -258,6 +258,18 @@ its godoc.
 | `client/client.go` | `Client.RegisterEvent` | `(*Client) RegisterEvent(name string, h socketio.ClientRawHandler) error` |
 | `client/client.go` | `Client.SendPacket` | `(*Client) SendPacket(ctx context.Context, p parser.Packet) error` |
 | `client/client.go` | `Client.RequestAck` | `(*Client) RequestAck(ctx context.Context, p parser.Packet) (parser.Arguments, error)` |
+| `client/client.go` | `Client.Volatile` | `(*Client) Volatile() socketio.Endpoint` |
+| `client/namespace.go` | `Client.Socket` | `(*Client) Socket(name string) *Socket` |
+| `client/socket.go` | `Socket` | implements `socketio.ClientRegistration`; no exported fields |
+| `client/namespace.go` | `Socket.Name`, `Socket.ID`, `Socket.Connected` | `(*Socket) Name() string`; `(*Socket) ID() socketio.SocketID`; `(*Socket) Connected() bool` |
+| `client/namespace.go` | `Socket.SetAuth` | `(*Socket) SetAuth(auth json.RawMessage)` |
+| `client/link.go` | `Socket.Connect` | `(*Socket) Connect(ctx context.Context) error` |
+| `client/namespace.go` | `Socket.Disconnect` | `(*Socket) Disconnect() error` |
+| `client/namespace.go` | `Socket.OnConnect` | `(*Socket) OnConnect(f func(ctx context.Context, s *Socket) error)` |
+| `client/namespace.go` | `Socket.OnDisconnect` | `(*Socket) OnDisconnect(f func(ctx context.Context, s *Socket, reason string))` |
+| `client/namespace.go` | `Socket.OnError` | `(*Socket) OnError(f func(ctx context.Context, s *Socket, err error))` |
+| `client/namespace.go` | `Socket.RegisterEvent`, `Socket.SendPacket`, `Socket.RequestAck` | as those of `Client` |
+| `client/namespace.go` | `Socket.Volatile` | `(*Socket) Volatile() socketio.Endpoint` |
 | `client/options.go` | `Option` | `type Option func(*options)` |
 | `client/options.go` | options | `WithPath(string)`, `WithQuery(url.Values)`, `WithHeader(http.Header)`, `WithAuth(json.RawMessage)`, `WithTimeout(time.Duration)`, `WithCloseTimeout(time.Duration)`, `WithWriteBufferSize(int)`, `WithMaxMessageSize(int64)`, `WithLogger(*slog.Logger)`, `WithTransports(...transport.Transport)`, `WithReconnection(bool)`, `WithReconnectionAttempts(int)`, `WithReconnectionDelay(time.Duration)`, `WithReconnectionDelayMax(time.Duration)`, `WithRandomizationFactor(float64)`; each returns an `Option` |
 | `client/errors.go` | errors | `ErrEmptyAddr`, `ErrConnectTimeout`; the others are those of the root package |

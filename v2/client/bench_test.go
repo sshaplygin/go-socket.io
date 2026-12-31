@@ -87,10 +87,11 @@ func (l *memoryListener) dial(string, string) (net.Conn, error) {
 	}
 }
 
-// BenchmarkConnect is the time from Connect of a new client until the server has handled the events
-// that were emitted before it, and has answered a request behind them. The connections are in
-// memory, and the server is included. Over polling the client sends each event in a POST of its own,
-// so a network adds a round trip for each of them.
+// BenchmarkConnect is the life of a client that has something to say: New, the emits before Connect,
+// Connect, a request behind them, whose answer shows that the server has handled them, and Close,
+// which does not wait for the end of the connection. The connections are in memory, and the server is
+// included. Over polling the client sends each event in a POST of its own, so a network adds a round
+// trip for each of them.
 func BenchmarkConnect(b *testing.B) {
 	l := &memoryListener{conns: make(chan net.Conn), done: make(chan struct{})}
 	l.close = sync.OnceFunc(func() { close(l.done) })

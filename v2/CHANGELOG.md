@@ -540,7 +540,7 @@ are recorded in Git commits and PRs; see the [contribution policy](../CONTRIBUTI
   each `PING`, and so does the switch of an upgrade. It no longer answers a client `PING`, which now
   closes the session with reason `transport error` (`invalid heartbeat direction`). The transport read deadline is
   `pingInterval + pingTimeout` from the opening, the last `PING`, the last `PONG` or the last new start
-  of `pingTimeout` (the read and write deadlines
+  of `pingTimeout`, also for a POST body that is being received (the read and write deadlines
   were `pingTimeout` from the last client `PING`); writes are bounded by `WriteTimeout`,
   below. The `engineio/client` dialer answers each server `PING` with `PONG` from
   `NextReader`, sends none, and closes when no `PING` arrives within
@@ -552,15 +552,6 @@ are recorded in Git commits and PRs; see the [contribution policy](../CONTRIBUTI
   the close, and pauses polling on `UPGRADE` (`5`) instead of after the probe: until `UPGRADE` the session still runs on polling, and a failed upgrade
   no longer pauses and resumes it. An Engine.IO v3 client, which sends the pings, no longer
   keeps a session open.
-- The read of a polling POST body that is in progress follows the read deadline of the session, whose
-  first value counts from `OPEN`. Before, a body kept the deadline that the session had when the POST
-  began, and the first one counted from the creation of the session, so a slow `ConnInitor` could cut a
-  body before the ping timeout. No limit of an upload is new or gone. `MaxPayload` bounds its size, and
-  the ping timeout its time: the client cannot send its `PONG` beside the upload, because a second POST
-  ends the session, so the body must be complete before that timeout, however steadily it arrives. The
-  handler of a body that is not complete then returns at the read deadline, `pingInterval` after the ping
-  timeout; for a body that had begun before the `PING` it returned at the ping timeout before. The
-  deadline replaces that of `http.Server.ReadTimeout` during the read, as before.
 - `engineio.Server` upgrades a session at most once (roadmap 2.1): it reserves the upgrade
   before the websocket transport hijacks the request. A websocket request with the `sid` of a
   session that is upgrading is answered before the hijack with HTTP 400,

@@ -656,6 +656,12 @@ Package `v2/client`, stages C2 to C4 of 2.3C and F4 of 2.3F. Compared with the s
   event that it reads together with the DISCONNECT, from its own client too: an application that needs its
   last event handled there waits for an acknowledgement before `Close`.
 - Acknowledgement IDs start at 0 and go on across the connections of a client.
+- A server with connection state recovery (`connectionStateRecovery` in Node) sends a `pid` in the CONNECT ack
+  and appends an offset, a string, to the arguments of the events that it stores. On a namespace connection with
+  a `pid` a typed handler gets the arguments without it: an EVENT or BINARY_EVENT without an acknowledgement ID
+  that has another number of arguments than the descriptor takes is decoded once more without its last argument,
+  if that is a string. A handler of `RegisterEvent` gets the offset as the last argument, as a listener of Node
+  does. The client sends no `pid` and no `offset`, so every connection is a new session.
 - Events that arrive in front of a DISCONNECT, or before the session is lost, are handled before
   `OnDisconnect` runs, as in Node. `Close` discards those that wait.
 - A DISCONNECT or a CONNECT_ERROR ends its namespace. The session goes on while another namespace is connected

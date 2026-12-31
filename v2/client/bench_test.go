@@ -17,6 +17,7 @@ import (
 	"github.com/sshaplygin/go-socket.io/v2/engineio/transport"
 	"github.com/sshaplygin/go-socket.io/v2/engineio/transport/polling"
 	"github.com/sshaplygin/go-socket.io/v2/engineio/transport/websocket"
+	"github.com/sshaplygin/go-socket.io/v2/internal/sio"
 	"github.com/sshaplygin/go-socket.io/v2/parser"
 )
 
@@ -144,6 +145,21 @@ func (quietConn) ID() string { return "id" }
 // is BenchmarkEventDispatch of package socketio for the client: all of it runs on one
 // goroutine, without a transport and without the start of the goroutine of the handlers.
 func BenchmarkClientEventDispatch(b *testing.B) {
+	text := strings.Repeat("m", 64)
+	benchDispatch(b, false, `21["echo","`+text+`"]`, `31[null,"`+text+`"]`)
+}
+
+// BenchmarkClientOffsetDispatch is BenchmarkClientEventDispatch for an event that asks for no
+// acknowledgement, on a connection whose server has connection state recovery. With the offset of a
+// stored event its payload is decoded twice.
+func BenchmarkClientOffsetDispatch(b *testing.B) {
+	text := strings.Repeat("m", 64)
+	b.Run("without", func(b *testing.B) { benchDispatch(b, true, `2["echo","`+text+`"]`, "") })
+	b.Run("with", func(b *testing.B) { benchDispatch(b, true, `2["echo","`+text+`","QBCL6UV.0"]`, "") })
+}
+
+// benchDispatch handles message, whose answer is answer, "" for none.
+func benchDispatch(b *testing.B, offsets bool, message, answer string) {
 	cl, err := New("http://127.0.0.1", WithLogger(quiet))
 	require.NoError(b, err)
 	handled := 0
@@ -152,12 +168,15 @@ func BenchmarkClientEventDispatch(b *testing.B) {
 		return v, nil
 	}))
 	s, ses := cl.base, &session{c: cl, conn: quietConn{}, out: cl.out}
-	work := func(f func()) (queued string) {
+	work := func(f func(), answered bool) (queued string) {
 		cl.mu.Lock()
 		s.working = true // wake would start a goroutine
 		cl.mu.Unlock()
 		f()
 		s.work(nil)
+		if !answered {
+			return ""
+		}
 		groups := ses.out.Take()
 		ses.out.Done(groups, true)
 		return string(groups[0].Messages()[0].Data)
@@ -167,19 +186,21 @@ func BenchmarkClientEventDispatch(b *testing.B) {
 		defer cl.mu.Unlock()
 		cl.ses = ses
 		s.greet(ses)
+		if offsets {
+			s.conn.ctx = sio.WithOffsets(s.conn.ctx)
+		}
 		s.accepted("id")
-	}))
+	}, true))
 	assembler, err := parser.NewAssembler(cl.options.limits)
 	require.NoError(b, err)
-	text := strings.Repeat("m", 64)
-	message, answer := []byte(`21["echo","`+text+`"]`), `31[null,"`+text+`"]`
+	data := []byte(message)
 	b.ReportAllocs()
 	for b.Loop() {
-		p, _, err := assembler.Text(message)
+		p, _, err := assembler.Text(data)
 		if err != nil {
 			b.Fatal(err)
 		}
-		if queued := work(func() { err = ses.handle(p) }); err != nil || queued != answer {
+		if queued := work(func() { err = ses.handle(p) }, answer != ""); err != nil || queued != answer {
 			b.Fatal(queued, err)
 		}
 	}

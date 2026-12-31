@@ -131,6 +131,14 @@ func replied(results parser.Arguments, acked, plain bool) outcome {
 // an event decode as for Handle, and a server that asked for an acknowledgement gets what a
 // client gets from Handle. An answer that the connection does not take any more is dropped.
 //
+// A server with connection state recovery appends an offset, a string, to the arguments of the
+// events that it stores. On a namespace connection of package client whose server has told that it
+// does (a pid in its CONNECT ack), an event with another number of arguments than T takes is
+// therefore decoded once more without its last argument, if that is a string and the event has no
+// acknowledgement ID. So h gets the arguments that the server emitted.
+// An event that the server emitted with one argument fewer than T takes can reach h with the offset
+// in its place.
+//
 // c calls h: it decides on which goroutine, passes itself as the Endpoint, and reports a
 // failure. The errors that h returns and those of a payload reach c as they are.
 func (e Event[T]) HandleClient(c ClientRegistration, h func(context.Context, Endpoint, T) error) error {

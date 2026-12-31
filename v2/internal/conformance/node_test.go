@@ -367,10 +367,11 @@ func (t *tail) Write(b []byte) (int, error) {
 	return len(b), nil
 }
 
-// startReference starts server.mjs, which has no steps, and records its events in events.
-func startReference(t *testing.T, script string, events *journal) *server {
+// startReference starts server.mjs, which has no steps, and records its events in events. The options
+// are those of its Server, in JSON.
+func startReference(t *testing.T, script string, events *journal, options ...string) *server {
 	t.Helper()
-	p, err := startNode("server.mjs", script)
+	p, err := startNode(append([]string{"server.mjs", script}, options...)...)
 	if err != nil {
 		t.Fatal(err)
 	}

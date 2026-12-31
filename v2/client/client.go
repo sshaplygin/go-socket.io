@@ -184,7 +184,8 @@ func (c *Client) OnError(f func(ctx context.Context, cl *Client, err error)) {
 // in every state of the client; an event that arrived before and has not started gets it too. It
 // returns an error for a nil h and for a name that has a handler. Applications use
 // socketio.Event.HandleClient and socketio.AckEvent.HandleClient, which decode the arguments and
-// answer; an h of RegisterEvent gets them as they arrived and answers itself with RawEvent.Ack.
+// answer; an h of RegisterEvent gets them as they arrived, with the offset that a server with
+// connection state recovery appends, and answers itself with RawEvent.Ack.
 //
 // The Endpoint that h gets is c, also when the connection of the event has ended, so what it emits
 // goes to the connection of that time. RawEvent.Ack belongs to the connection of the event.

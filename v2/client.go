@@ -1,6 +1,7 @@
 package socketio
 
 import (
+	"bytes"
 	"context"
 	"errors"
 	"fmt"
@@ -101,6 +102,11 @@ func handleClient(c ClientRegistration, name string, handle func(ctx context.Con
 	}
 	return c.RegisterEvent(name, func(ctx context.Context, e Endpoint, raw RawEvent) error {
 		o := handle(ctx, e, raw.Args, raw.Ack != nil)
+		if o.failure == invalidPayload && raw.Ack == nil && errors.Is(o.err, parser.ErrArity) && sio.HasOffsets(ctx) {
+			if args, ok := withoutOffset(raw.Args); ok {
+				o = handle(ctx, e, args, false) // the first one has not called the handler
+			}
+		}
 		if raw.Ack != nil {
 			o = o.respond(ctx, name, raw.Ack.Respond)
 		}
@@ -110,6 +116,18 @@ func handleClient(c ClientRegistration, name string, handle func(ctx context.Con
 		o.reply = nil
 		return &eventError{o}
 	})
+}
+
+// withoutOffset returns args without the last argument when that can be an offset: it is a string
+// (docs/ROADMAP.md, 2.3, Offset argument). A string names no attachment, so the attachments and the
+// placeholders of the other arguments stay as they are.
+func withoutOffset(args parser.Arguments) (parser.Arguments, bool) {
+	last := len(args.Values) - 1
+	if last < 0 || !bytes.HasPrefix(args.Values[last], []byte{'"'}) {
+		return args, false
+	}
+	args.Values = args.Values[:last]
+	return args, true
 }
 
 // eventError is the error that the function of handleClient returns for an event that it has

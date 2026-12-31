@@ -1,13 +1,13 @@
-// The reference server of one case: node server.mjs <script>. It prints its port, {port},
-// and one JSON line for each event, {nsp, socket, event}, in the words of the Go server
-// of node_test.go. It ends with its stdin.
+// The reference server of one case: node server.mjs <script> [options of the Server in JSON]. It
+// prints its port, {port}, and one JSON line for each event, {nsp, socket, event}, in the words of
+// the Go server of node_test.go. It ends with its stdin.
 import assert from "node:assert/strict";
 import { createServer } from "node:http";
 import { Server } from "socket.io";
 
 const print = (line) => process.stdout.write(JSON.stringify(line) + "\n");
 const http = createServer();
-const io = new Server(http);
+const io = new Server(http, JSON.parse(process.argv[3] || "{}"));
 
 // of returns io.of(name). A RegExp gets one parent namespace, where each io.of(regexp) makes another.
 const parents = new Map();

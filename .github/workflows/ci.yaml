@@ -83,8 +83,8 @@ jobs:
             cat reasons.txt outputs.txt
             echo '```'
           } >> "$GITHUB_STEP_SUMMARY"
-      # Not every path starts a job that runs gofmt (a v1-API example of v2 starts none), so the
-      # format of every changed Go file is checked here.
+      # Not every path starts a job that runs gofmt on it (the v2 examples that wait for the Redis
+      # adapter or the Go client are in none), so the format of every changed Go file is checked here.
       - name: Format of the changed Go files
         if: github.event_name == 'pull_request'
         env:
@@ -298,7 +298,7 @@ jobs:
     needs: changes
     if: needs.changes.outputs.v2 == 'true'
     runs-on: ubuntu-latest
-    timeout-minutes: 10
+    timeout-minutes: 15
     defaults:
       run:
         working-directory: v2
@@ -609,12 +609,14 @@ jobs:
             echo '```'
           } >> "$GITHUB_STEP_SUMMARY"
 
+  # The examples of v2 with socket.io-client 4, and _examples/gradual-migration also with 2.5.0. That one
+  # requires both library modules, so a code change of either selects this job.
   examples-v2:
     name: Examples v2
     needs: changes
     if: needs.changes.outputs.examples_v2 == 'true'
     runs-on: ubuntu-latest
-    timeout-minutes: 10
+    timeout-minutes: 20
     defaults:
       run:
         working-directory: v2
@@ -625,15 +627,18 @@ jobs:
           go-version: stable
           check-latest: true
           cache-dependency-path: |
+            go.sum
             v2/go.sum
-            v2/_examples/admin/go.sum
-            v2/_examples/observability/go.sum
+            v2/_examples/*/go.sum
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 'lts/*'
+      - name: Install the pinned clients
+        run: make examples-deps
       - name: Install golangci-lint
         # As in experiments-v2: make examples lints each module.
         run: go install github.com/golangci/golangci-lint/v2/cmd/golangci-lint@v2.15.0
-      # The examples written against the v1 API do not build until stage 2.5D migrates them: of
-      # these only the identical copies of chat.go are compared.
-      - name: Vet, format, lint and test the examples of the v2 API
+      - name: Vet, format, lint and test the examples
         run: make examples
 
   experiments-v2:

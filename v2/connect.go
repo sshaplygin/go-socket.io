@@ -455,6 +455,8 @@ type connectTask struct {
 	message string  // of the CONNECT_ERROR for err, when q finds no namespace
 	matched bool    // a rule has matched
 	pattern string  // of that rule
+
+	creation *creation // that the CONNECT has waited for, nil before a match
 }
 
 // info identifies the CONNECT for the hooks.

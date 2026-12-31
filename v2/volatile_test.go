@@ -155,6 +155,7 @@ func TestVolatile(t *testing.T) {
 				f.queued(s.ses, 0)
 				require.NoError(t, news.Emit(bg, s.Volatile(), tt.drops))
 				require.Equal(t, `2["news","`+tt.drops+`"]`, p.next())
+				f.queued(s.ses, 0) // the client can have the message before its write has returned
 				p.alive()
 			})
 		}

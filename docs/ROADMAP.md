@@ -2425,16 +2425,26 @@ a `docs/MIGRATION.md` anchor. Categories:
   callbacks, socket accessors,
   `Count`, `RoomLen` and `To` of 2.3 *v1 continuity*; `Conn.Namespace()` to the `Name()` of
   the namespace on which the enclosing callback or handler is registered (category C where
-  there is none); `Context` and `SetContext` to `Data` and `SetData`; the client
-  constructor, options and callbacks, and `Socket(nsp)`; `Serve()` used as a statement or in a `go` statement,
-  removed, since v2 has no `Serve` loop.
+  there is none); `Context` and `SetContext` to `Data` and `SetData`, with category B for a
+  `Context().(T)` of one result, which becomes the zero value where v1 panicked; `Rooms` to a
+  `[]string` of the names; the client
+  constructor, options and callbacks, and `Socket(nsp)`; `Serve()` used as a statement (`_ = server.Serve()`
+  is one) or in a `go` statement, removed, since v2 has no `Serve` loop, together with a
+  `go func() { ... }()` that does nothing else.
 - B, fix with a diagnostic for review: untyped `OnEvent` to
   `NewAckEvent[T, R](name).PlainAck().Handle`, and a handler without a result to
   `NewEvent[T](name).PlainAck().Handle`, so a peer that requests an ACK gets `[]` as from v1
-  (`Args2` for two arguments), with `return x` becoming `return x, nil`; a handler without a
+  (`Args2` for two arguments, and for two results), with `return x` becoming `return x, nil`;
+  a handler whose only result is an error to `NewEvent[T](name).Handle` without `PlainAck`,
+  whose ACK is `[null]` for a nil error as from v1, and one that returns a value and an error
+  to `NewAckEvent[T, R](name).PlainAck().Handle`, whose ACK has the value or the error, not
+  both; a function literal is rewritten in place, and any other function keeps its signature
+  and is called by a literal that the tool writes, evaluated once before the registration when
+  a later statement can change the expression; a handler without a
   payload parameter to `T` = `struct{}` (2.3 *v1 continuity*, *Events without a payload*),
   whose handler ignores the value, and an emit without arguments to an emit of
-  `struct{}{}`; a payload parameter of type `interface{}` to `json.RawMessage`; the
+  `struct{}{}`; a payload parameter of type `interface{}` to `json.RawMessage`, except in a
+  function that is not a literal, whose payload type stays `interface{}`; the
   client's `OnEvent` to `HandleClient` under the same rules; `Emit` to
   descriptor emits, where `T` is the static type of the single argument (`Args2` for
   two) and the descriptor is written inline at the call site, as
@@ -2446,7 +2456,8 @@ a `docs/MIGRATION.md` anchor. Categories:
   where `ev` is `NewAckEvent[T, R](name).PlainAck()` so the reply of a v1-style peer is
   read as the result, `R` comes from the parameters of the callback `f` (`struct{}` for
   none, `Args2` for two), and `f`, unchanged, runs only for a reply, as in v1, the error
-  being discarded; room and
+  being discarded, and a receiver, event name, argument or callback that a later statement can
+  change is an argument of the goroutine; room and
   namespace broadcasts to `EmitTo`; an emit through `Volatile()` to the same emit on
   `Volatile()` of the v2 socket, broadcast or client (2.3F); an adapter generated in the user package where a `Conn`
   flows into a user interface (below); the client's `Connect()` to `Connect(ctx)` with the
@@ -2471,7 +2482,11 @@ a `docs/MIGRATION.md` anchor. Categories:
   `DisableCORS`; MIGRATION.md describes it for applications that write their own CORS
   headers in front of the server.
 - C, diagnostic only: option lists built at run time; handlers with more than two
-  arguments or an `interface{}` type switch; `OfFunc`, a `disconnecting` handler, per-socket
+  arguments or more than two results; a payload of type `interface{}`
+  that its handler asserts, switches on, compares with a value or copies to a new variable; a
+  handler, emit or callback whose types have a `parser.Buffer`; a registration of a reserved
+  event name; an acknowledgement callback on a broadcast; `Except` on an emit of one socket;
+  `OfFunc`, a `disconnecting` handler, per-socket
   `Use`, `Compress`, `WithCookie` and `WithCookieEnabled(true)`, HTTP compression and
   permessage-deflate options; the client's `OnPing` and `OnPong` and the v1
   typed `RegisterEvent`, `SendEvent` and `RequestAck`; `EIO=3` literals; the JavaScript
@@ -2505,7 +2520,10 @@ becomes `_, err := x`, and any other use of the error becomes
 `func() error { _, err := x; return err }()`. Each inserted `ctx` is, in this order:
 the `ctx` parameter of the v2 handler or callback the tool wrote around the call; the
 innermost `context.Context` parameter of an enclosing function; `s.Context()` for an
-operation on one socket `s`; `context.Background()`.
+operation on one socket `s`; `context.Background()`. The context of `OnConnect` ends with the
+callback, so a call in it that can run later, in a nested function literal or in the goroutine of an
+emit with an ack callback, takes `s.Context()` of the socket. The parameter that the tool adds is
+named `ctx`, or `ctx2`, `ctx3`, ... where the function uses another `ctx`.
 
 *Generated adapter.* Where a v1 `Conn` value flows into an interface that the project
 declares (the lab's `Wire`), the tool generates an adapter type in a form that a
@@ -2520,7 +2538,8 @@ with the smallest suffix `2`, `3`, ... that avoids a name already in the package
 The imports it needs are added by the edit that rewrites that file's import declaration,
 so the edits do not overlap. The adapter is a struct holding the `*socketio.Socket` and the
 `*socketio.Namespace` on which the enclosing callback is registered; each conversion site
-becomes a pointer to a composite literal of it (a site with no such namespace gets
+becomes a composite literal of it, a value and not a pointer, so that two conversions of one
+socket are equal and are the same map key, as with v1 `Conn` (a site with no such namespace gets
 `TODO_socketio_migrate_namespace`). Each interface method that matches a v1
 `Conn` method gets a body: `Emit(event string, args ...interface{})` encodes each argument
 as one positional argument with `parser.JSON[any]` at the default limits and joins them
@@ -2536,15 +2555,19 @@ func argument, which v1 took as an ack callback, fails the encoding and so drops
 The diagnostic at the adapter names both changes.
 `Join` and `Leave` convert each name to `Room`, and they and `LeaveAll` discard the error
 as v1 did; `Close` returns `Socket.Close()`; the accessors map as in category A. A method
-without a v2 target gets `TODO_socketio_migrate_conn_<method>`.
+without a v2 target gets `TODO_socketio_migrate_conn_<method>`. An interface without a name, a
+generic one and one whose methods have types that the file cannot name get category C and no
+adapter, as does a type assertion or switch from such an interface to `Conn`.
 
 Staging: T1 has the imports, the options with `MaxPayload`, `Conn`, the IDs, `Join`,
 `Leave`, `Disconnect`, `Of` and `Namespace.To`/`Except`, the googollee diagnostic, and the
 category C diagnostic of every other v1 declaration, so that a project that uses one gets
 no wrong edit; a later stage takes a declaration out of that rule by a rule that runs before it. T2
-(events, acks, the callbacks, the 2.3S accessors `RoomLen`, `Rooms`, `LeaveAll`,
-`Socket.To`, `Count` and `Data`, the client, `Serve` and `Close`, the generated adapter)
-starts once the 2.3S, 2.3C and 2.3F declarations it targets are on `master`; *Errors and
+has a server part (events, acks, the callbacks, volatile emits, the 2.3S accessors `RoomLen`,
+`Rooms`, `LeaveAll`, `Socket.To`, `Count` and `Data`, `Serve` and `Close`, the generated adapter)
+and a client part (the constructor, options, callbacks, `HandleClient`, `Socket(nsp)`, emits,
+`Volatile` and `Connect`); each needs the 2.3S, 2.3C and 2.3F declarations it targets, and until the
+client part is written, the client is category C and keeps its import. *Errors and
 contexts* applies from the stage that rewrites each call; T3 (category C and the corpus) runs in 2F with 2.5D. DoD: `analysistest` golden
 pairs for each analyzer, including the four CORS cases (no option without and with
 `CheckOrigin` on both transports, `WithCORS(false)` with and without a transport
@@ -2568,7 +2591,11 @@ value left unconverted there (a later use of a variable declared in that range) 
 by listing the line of that use in the golden, and an error on any other line fails. The
 category C notices that no code breaks on (the JavaScript client upgrade, `EIO=3` literals)
 do not make a build fail and are left out of that rule. The harness needs the Go version of the
-v2 module: it skips itself on an older one, and the stable Go run fails when it is skipped;
+v2 module: it skips itself on an older one, and the stable Go run fails when it is skipped. The
+same run builds and starts the golden of `testdata/program` and compares its packets over
+polling with those of v1: the acknowledgement of each handler form, the answer to an emit
+with an ack callback in `OnConnect`, an emit of the generated adapter, the broadcasts and
+the CONNECT_ERROR of a rejecting `OnConnect`;
 from T3, when 2.5D has created
 `docs/MIGRATION.md`, a test that every diagnostic anchor exists there (T1 and T2 name their
 anchors in their golden files, and T3 adds the sections); a corpus test that runs the tool

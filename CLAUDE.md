@@ -80,7 +80,8 @@ and failure checks. Both targets also fail when `--- FAIL` appears anywhere in t
 because `go test` exits 0 when a benchmark fails in a repetition after the first.
 For v2, use `make -C v2 <target>`; `graph`, `freeze` and `fixtures` check its API
 contract, and `experiments`, `contrib` and `migrate` lint and test its standalone modules. `migrate` also
-builds the rewritten subjects of `v2/cmd/socketio-migrate` with the v2 module and fails with a Go older
+builds the rewritten subjects of `v2/cmd/socketio-migrate` with the v2 module, starts the one in
+`testdata/program` and compares its packets with those of v1, and fails with a Go older
 than that module requires. `conformance` runs the
 official Engine.IO v4 and Socket.IO v5 test suites and cases of `socket.io-client` 4 against the
 v2 server under Node, and compares the handshake of a socket with that of `socket.io` 4, after

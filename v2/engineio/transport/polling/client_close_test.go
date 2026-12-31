@@ -390,6 +390,21 @@ func TestClientFailedPost(t *testing.T) {
 		assert.Equal(t, []string{"4a"}, posts())
 		assert.EqualValues(t, 1, polls.Load())
 	})
+	// The answer has arrived, and the reader comes for it after the bound.
+	t.Run("read late", func(t *testing.T) {
+		c, _, answer, _ := start(t)
+		answer <- "4one\x1e4two"
+		require.Eventually(t, c.Closed, 5*closeTimeout, time.Millisecond)
+		for _, want := range []string{"one", "two"} {
+			_, _, r, err := c.NextReader()
+			require.NoError(t, err)
+			b, _ := io.ReadAll(r)
+			assert.Equal(t, want, string(b))
+			require.NoError(t, r.Close())
+		}
+		_, _, _, err := c.NextReader()
+		require.ErrorContains(t, err, "400")
+	})
 	t.Run("not answered", func(t *testing.T) {
 		c, posts, _, _ := start(t)
 		begin := time.Now()

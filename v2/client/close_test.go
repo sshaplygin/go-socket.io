@@ -103,6 +103,25 @@ func TestClientClose(t *testing.T) {
 		close(stuck.leave)
 	})
 
+	// A dial can bring its connection after the client has left it. It is closed like any other.
+	t.Run("connection that comes late", func(t *testing.T) {
+		f := start(t, nil, engineio.Options{})
+		late := &lateConn{entered: make(chan struct{}), leave: make(chan struct{})}
+		done := make(chan struct{})
+		go func() {
+			defer close(done)
+			f.cl.dialed(&link{cancel: func() {}}, late, nil)
+			<-late.entered
+			f.cl.Connected()
+		}()
+		select {
+		case <-done:
+		case <-time.After(waitFor):
+			t.Error("the client waits for the connection")
+		}
+		close(late.leave)
+	})
+
 	t.Run("Connect while it drains", func(t *testing.T) {
 		g := &gated{Transport: websocket.Default}
 		g.shut()()
@@ -353,6 +372,18 @@ func (exiting) Name() string { return "exiting" }
 func (exiting) Dial(*url.URL, http.Header) (transport.Conn, error) {
 	runtime.Goexit()
 	return nil, nil
+}
+
+// lateConn is a connection whose Close returns when leave is closed.
+type lateConn struct {
+	engineConn
+	entered, leave chan struct{}
+}
+
+func (c *lateConn) Close() error {
+	close(c.entered)
+	<-c.leave
+	return nil
 }
 
 // stuckClose is a transport whose connections close when leave is closed.

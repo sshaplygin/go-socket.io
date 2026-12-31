@@ -496,3 +496,49 @@ func (f *fixture) held(n int) {
 		return len(f.cl.base.held) == n
 	}, waitFor, time.Millisecond)
 }
+
+// A Connect of another socket that finds a first dial has the bounds of a first Connect: the end of its
+// ctx, or WithTimeout, ends its socket, during the dial and on the session, and the dial goes on for
+// the socket that started it.
+func TestConnectJoinsDial(t *testing.T) {
+	for _, how := range []string{"ctx", "WithTimeout", "WithTimeout on the session"} {
+		t.Run(how, func(t *testing.T) {
+			d := &diverted{Transport: websocket.Default}
+			f := start(t, d, engineio.Options{})
+			opened := make(chan struct{})
+			d.by(func() (transport.Conn, error) { <-opened; return nil, nil })
+			a, b := f.cl.Socket("/"), f.cl.Socket("/b")
+			first := connects(bg, a)
+			waits(t, a, 1)
+			ctx, cancel := context.WithCancel(bg)
+			defer cancel()
+			if how != "ctx" {
+				f.timeout(300 * time.Millisecond)
+			}
+			second := connects(ctx, b)
+			waits(t, b, 1)
+			var p *peer
+			if how == "WithTimeout on the session" {
+				close(opened)
+				p = receive(t, f.peers)
+				require.Equal(t, "0", p.next())
+				require.Equal(t, "0/b,", p.next())
+			}
+			if how == "ctx" {
+				cancel()
+				require.ErrorIs(t, receive(t, second), context.Canceled)
+			} else {
+				require.ErrorIs(t, receive(t, second), ErrConnectTimeout)
+			}
+			closed(t, b)
+			if p == nil {
+				close(opened)
+				p = receive(t, f.peers)
+				require.Equal(t, "0", p.next())
+			}
+			p.ack(a, "a")
+			require.NoError(t, receive(t, first))
+			p.works(a)
+		})
+	}
+}

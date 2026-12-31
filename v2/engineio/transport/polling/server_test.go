@@ -304,7 +304,8 @@ func TestServerPostTimerFiresLate(t *testing.T) {
 			r.Body = io.NopCloser(strings.NewReader("4a"))
 			served := make(chan struct{})
 			go func() { defer close(served); conn.ServeHTTP(w, r) }()
-			synctest.Wait() // the packet waits for the reader
+			time.Sleep(10 * time.Millisecond) // the packet waits for the reader
+			synctest.Wait()
 			if bound != nil {
 				late()
 			}

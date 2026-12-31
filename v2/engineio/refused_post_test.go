@@ -49,7 +49,7 @@ func TestUnfinishedPostEnds(t *testing.T) {
 				first := p.dial()
 				_, _ = io.WriteString(first, "POST "+p.path+" HTTP/1.1\r\nHost: pipe\r\n"+body)
 				go func() { _, _ = io.Copy(io.Discard, first) }()
-				synctest.Wait()
+				time.Sleep(10 * ms) // the server reads its body
 			}},
 		{name: "chunked, over the limit", post: "Transfer-Encoding: chunked\r\n\r\nc8\r\n4" + strings.Repeat("a", 150),
 			status: http.StatusRequestEntityTooLarge, ends: 700 * ms},
@@ -69,8 +69,7 @@ func TestUnfinishedPostEnds(t *testing.T) {
 			before: func(_ *engineio.Server, c engineio.Conn, p *pipePeer) {
 				p.do(waitStep{text: probe})
 				p.do(waitStep{text: upgrade})
-				time.Sleep(ms)
-				synctest.Wait()
+				time.Sleep(10 * ms) // the switch
 			}},
 	} {
 		for _, readTimeout := range []time.Duration{0, 200 * ms, time.Second} {

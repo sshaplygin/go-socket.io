@@ -107,7 +107,7 @@ func TestServerUnfinishedPostEnds(t *testing.T) {
 			before: func(_ *serverConn, ln pipeServer) {
 				c := ln.dial()
 				go func() { _, _ = postEnd(c, unfinished, "4a") }()
-				synctest.Wait() // the server reads its body
+				time.Sleep(10 * time.Millisecond) // the server reads its body
 			}},
 		{name: "chunked, over the limit", head: "Transfer-Encoding: chunked", body: "c8\r\n4" + strings.Repeat("a", 150), status: http.StatusRequestEntityTooLarge},
 		{name: "announced, over the limit", head: "Content-Length: 200", body: "4a", status: http.StatusRequestEntityTooLarge},

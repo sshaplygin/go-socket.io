@@ -1403,12 +1403,14 @@ nsp.OnRaw(func(ctx context.Context, s *socketio.Socket, e socketio.RawEvent) err
     outbound group budget, with v1's defaults (1 MiB, 64). `WithMaxMessageSize` is also the
     `MaxEventBytes` of the client, and a value above 8 MiB raises its outbound and handler byte
     budgets with it. The other limits are the defaults of `socketio.Options` and have no option.
-    `WithTransports` keeps the order of v1, whose last transport is dialed first and the ones
-    before it when that fails; the v2 dialer has no upgrade, so a session stays on the transport
-    that opened it. `New` refuses an empty address with `ErrEmptyAddr`, as v1, and a `WithAuth`
+    `WithTransports` takes the list in v1's order, polling before websocket. V1 opens the first
+    transport and upgrades to a later one; the v2 dialer has no upgrade: it dials the last one, and
+    the ones before it when that fails, so a session starts and stays on the transport to which v1
+    upgrades. `New` refuses an empty address with `ErrEmptyAddr`, as v1, and a `WithAuth`
     that is no JSON object or is over the message limit, with an error that does not quote it.
     The path of `addr` selects the namespace, as in v1. `*Client` implements
-    `socketio.ClientRegistration`, so `HandleClient`, `Emit`, `EmitWithAck` and plain descriptors work on it; v1's untyped
+    `socketio.ClientRegistration`, so `HandleClient`, `Emit`, `EmitWithAck` and plain
+    descriptors work on it; v1's untyped
     `Emit` and `OnEvent` map to descriptors.
   - *Connect.* `Connect(ctx)` dials, sends the CONNECT and returns nil once the CONNECT ack
     arrived, where v1 returned once the CONNECT was queued; `OnConnect` runs after that,
@@ -1432,8 +1434,10 @@ nsp.OnRaw(func(ctx context.Context, s *socketio.Socket, e socketio.RawEvent) err
     or the error of `ctx` when `ctx` ends first, which leaves the loop running. A call after
     `Close`, after a CONNECT_ERROR, after an `OnConnect` error or after `OnReconnectFailed`
     starts a new connection with the same options and callbacks, as in v1. It does not wait for
-    a session that `Close` still drains. From a reconnect callback, `Connect` waits for the loop
-    that runs the callback, so it returns when its `ctx` ends; the godoc says so.
+    a session that `Close` still drains, nor for a callback that still runs. From
+    `OnReconnectAttempt`, `OnReconnect` and `OnReconnectError`, `Connect` waits for the loop that
+    runs the callback, so it returns when its `ctx` ends; the godoc says so. `OnReconnectFailed`
+    runs after the loop, so a `Connect` in it starts a new connection.
   - *Close.* `Close` is `Socket.Close` of the server for the client: it queues a DISCONNECT for a
     connected namespace, and none for one whose CONNECT is not answered, and ends the session once
     the queue is written or the bound of `WithCloseTimeout` passed. It returns before that and
@@ -1444,19 +1448,25 @@ nsp.OnRaw(func(ctx context.Context, s *socketio.Socket, e socketio.RawEvent) err
     | Packet | CONNECT not answered | connected | otherwise |
     | --- | --- | --- | --- |
     | CONNECT ack | connects; one without a `sid` ends the session with `parse error`, where Node's client reports `connect_error` and waits | dropped, where Node's client connects again | dropped |
-    | CONNECT_ERROR | *Connect* and *Reconnection* | dropped, where Node's client stays connected and stops reconnecting | dropped |
-    | DISCONNECT | the client ends without `OnDisconnect`, which Node's client calls | the client ends with `server namespace disconnect` | dropped |
+    | CONNECT_ERROR | *Connect* and *Reconnection* | dropped, where Node's client emits `connect_error`, leaves the namespace and closes the connection with its last one, without `disconnect` | dropped |
+    | DISCONNECT | the client ends without `OnDisconnect`, which Node's client calls | the client ends with `server namespace disconnect`, after the events that wait | dropped |
     | EVENT | waits for `OnConnect` as one after the ack; Node's client delivers it before `connect` | handled | dropped |
-    | ACK | dropped | completes its request, or is dropped | dropped |
+    | ACK | dropped, where Node's client completes an emit that waits for the CONNECT ack | completes its request, or is dropped | dropped |
 
-    A malformed packet and an exceeded limit end the session with `parse error`, an overflow of
-    the outbound or the handler queue with its reason (*Disconnect reasons*); the client then
-    reconnects.
+    A packet for another namespace is dropped. A malformed packet and an exceeded limit end the
+    session with `parse error`, an overflow of
+    the outbound or the handler queue with its reason (*Disconnect reasons*), and a message that
+    the transport refuses with `transport error`; the client then reconnects.
   - *Callbacks.* They are setters, as in v1: a later call replaces the handler and nil
     removes it. `OnConnect` runs off the reader after the CONNECT ack, so `EmitWithAck`
     inside it completes; event handlers start only after it returned nil, and events
     received meanwhile wait in arrival order and are discarded when it fails; a non-nil
     error goes to `OnError` and closes the client as `Close` does, with no reconnection.
+    Events that arrived before a DISCONNECT of the server or the loss of the session are handled,
+    with a `ctx` that is done, before `OnDisconnect` runs, so an event that a server emits right
+    before it disconnects a client is not lost; Node's client and v1 do the same, while the server
+    discards such events. `Close`, an `OnConnect` error and `handler queue full` discard them. The
+    limits of the handler queue are those of the namespace, across its connections.
     `OnDisconnect` runs once per namespace connection that reached `OnConnect`, with a 2.4
     disconnect reason, `client namespace disconnect` after `Close`; it is not called after an
     `OnConnect` error, as the server does not
@@ -1467,12 +1477,16 @@ nsp.OnRaw(func(ctx context.Context, s *socketio.Socket, e socketio.RawEvent) err
     The callbacks and handlers of a namespace run one at a time, also across a reconnection:
     `OnConnect` of the next connection starts after `OnDisconnect` of the last one returned. A
     connection that ended before its `OnConnect` started still gets both, as from Node's client,
-    unless the next one is acknowledged first: then it gets neither, so callbacks that block pile
-    nothing up. An `OnConnect` error of a connection that was lost meanwhile does not close the
-    client: the reconnection goes on, and `OnError` gets the error unless it matches that of the
+    unless the next one is acknowledged first: then it gets neither and its events are discarded,
+    so callbacks that block pile nothing up. For the same reason `OnError` does not get a
+    CONNECT_ERROR when the next attempt is answered before it could start. An `OnConnect` error
+    of a connection that was lost meanwhile does not close the
+    client: the reconnection goes on, `OnDisconnect` does not run for it, and `OnError` gets
+    the error unless it matches that of the
     `ctx` or `ErrSocketClosed`. A CONNECT_ERROR and an `OnConnect` error have the record
     `socketio: unhandled error`, at DEBUG when `OnError` or a call of `Connect` gets the error and
-    at WARN otherwise. No record of the client has the error of a dial or of a transport, whose
+    at WARN otherwise; a DISCONNECT in place of the ack of a reconnection has it at WARN. No
+    record of the client has the error of a dial or of a transport, whose
     text can have the credentials of a URL: Engine.IO logs these redacted.
   - *Reconnection*, part of 2.3C by M3, with v1's options and defaults, which are those of
     Node's `socket.io-client` 4: on, unlimited attempts, delay 1 s, maximum 5 s,
@@ -1481,7 +1495,8 @@ nsp.OnRaw(func(ctx context.Context, s *socketio.Socket, e socketio.RawEvent) err
     the loss of a session that reached the CONNECT ack, or that a reconnection opened, caused
     neither by `Close` nor by a server namespace DISCONNECT, the client waits and then dials,
     for attempts `n = 1, 2, ...`: the base delay is `delay·2^(n-1)`; with a factor `f` in
-    (0, 1] one uniform sample chooses a deviation `floor(sample·f·base)` and whether it is subtracted or added, as v1
+    (0, 1] one uniform sample chooses a deviation `floor(sample·f·base)` and whether it is
+    subtracted or added, as v1
     and Node's `backo2` do; the result is then capped at the maximum, so no delay exceeds
     it. The growth saturates at the maximum for every `n`: it is computed without an
     integer shift that can overflow `time.Duration` (v1 grows a float and caps a NaN or
@@ -1500,7 +1515,10 @@ nsp.OnRaw(func(ctx context.Context, s *socketio.Socket, e socketio.RawEvent) err
     within the outbound budget and sent after the next CONNECT ack, as v1 queues
     pre-connect events; an emit that would exceed that budget returns `ErrWriteBufferFull`
     and is not queued, and the client and the emits already queued stay as they are, since
-    there is no session to close. On a connected namespace it ends the session with `write buffer
+    there is no session to close. An emit whose `ctx` has ended returns the error of `ctx` and is
+    not queued, so an `OnConnect` that passes its own `ctx` on queues nothing for the connection
+    after its own, whose `OnConnect` sends the same. On a connected namespace it ends the
+    session with `write buffer
     full`. An `EmitWithAck` that ended while its emit was queued in this way is not sent, as in
     Node. The client is *ended* after `Close`, a CONNECT_ERROR, an
     `OnConnect` error, a failed first dial, `OnReconnectFailed`, a server namespace
@@ -1600,16 +1618,16 @@ nsp.OnRaw(func(ctx context.Context, s *socketio.Socket, e socketio.RawEvent) err
 
   | Stage | After | Content | Owned files | Budget |
   | --- | --- | --- | --- | --- |
-  | C1 | S2, S4 | the seam `internal/sio`; `HandleClient` of both descriptors; in Engine.IO a dial that a context ends, and the close reason and ping timeout of a client connection | new `internal/sio/`, new root `client.go` and `client_test.go`, `event.go` (`HandleClient`), `errors.go` (godoc), `skeleton_test.go`, `graph_test.go`, `engineio/client/`, `engineio/transport/websocket/transport.go`, `engineio/transport/polling/client_close_test.go` | 300/900 |
+  | C1 | S2, S4 | the seam `internal/sio`; `HandleClient` of both descriptors; in Engine.IO a dial that a context ends, and the close reason and ping timeout of a client connection | new `internal/sio/`, new root `client.go` and `client_test.go`, `event.go` (`HandleClient`), `errors.go` (godoc), `skeleton_test.go`, `graph_test.go`, `engineio/client/`, `engineio/transport/websocket/transport.go` and `proxy.go`, `engineio/transport/polling/client_close_test.go` | 300/900 |
   | C2 | C1 | `New` with its options, `Connect`, `Close`, callbacks, events, acknowledgements, queue and limits; the loss of a session ends the client | new `client/`, `internal/fixtures/positive/` | 950/1900 |
   | C3 | C2 | reconnection with its options and callbacks | `client/` | 300/1100 |
   | C4 | C3 | the client against Node's `socket.io` server; the client cases of 2.4 | `internal/conformance/`, `logger_instance_test.go`, `client/logger_test.go`, `docs/OBSERVABILITY.md`, `logger/logger.go` (godoc) | 30/900 |
 
   | Stage | Command of the DoD | Accepted when |
   | --- | --- | --- |
-  | C1 | `go test -race -run '^(TestHandleClient\|TestClientSeam\|TestDialContext\|TestClientCloseReason\|TestPausedClientKeepsSession\|TestPackageGraph\|TestForbiddenEdge)$' . ./engineio/client ./engineio/transport/polling` | the four rows of the descriptor table pass against a fake `ClientRegistration` in both acknowledgement conventions; a group over the budget of a queue without a session leaves the queue open; a context that ends before a dial, in the TCP connect, in the handshake or in the wait for OPEN ends the dial at once on both transports, also of a transport that ignores it, whose late connection is closed, and no further transport is tried; each cause gives its close reason; a paused polling client keeps its session after an unusable response |
-  | C2 | `go test -race -run '^(TestNew\|TestConnect\|TestConnectShared\|TestConnectCancelled\|TestEmitBeforeConnect\|TestClientSetters\|TestClientOnConnect\|TestClientEvents\|TestClientPackets\|TestClientLimits\|TestClientBlocked\|TestClientExit\|TestClientClose)$' ./client/` | the client sentences of the acceptance above on `Connect` without a reconnection, on an emit before the first `Connect`, on the setters and on `OnConnect`, with the goroutine check; *Packets by state* of the client; heartbeat and acks go on while a callback blocks; `runtime.Goexit` and `Close` in every callback, handler and log handler |
-  | C3 | `go test -race -run '^(TestReconnectDelay\|TestReconnectRestart\|TestReconnectConnect\|TestReconnectBudget\|TestReconnectRejected\|TestReconnectFailed\|TestClientEnded\|TestReconnectClose\|TestReconnectLost\|TestReconnectAcks\|TestReconnectExit)$' ./client/` | the other client sentences of the acceptance above; a session lost before its ack, during `OnReconnect` and during `OnConnect` is reconnected; IDs of acknowledgements go on across connections and a late ack completes no other request (2.0) |
+  | C1 | `go test -race -run '^(TestHandleClient\|TestClientSeam\|TestDialContext\|TestClientCloseReason\|TestPausedClientKeepsSession\|TestPackageGraph\|TestForbiddenEdge)$' . ./engineio/client ./engineio/transport/polling` | the four rows of the descriptor table pass against a fake `ClientRegistration` in both acknowledgement conventions; a group over the budget of a queue without a session leaves the queue open; a context that ends before a dial, in the TCP connect, in the CONNECT to a proxy, in the handshake or in the wait for OPEN ends the dial at once on both transports, also of a transport that ignores it, whose late connection is closed, and no further transport is tried; each cause gives its close reason; a paused polling client keeps its session after an unusable response |
+  | C2 | `go test -race -run '^(TestNew\|TestConnect\|TestConnectShared\|TestConnectCancelled\|TestEmitBeforeConnect\|TestClientSetters\|TestClientOnConnect\|TestClientEvents\|TestClientPackets\|TestClientLimits\|TestClientBlocked\|TestClientExit\|TestClientClose)$' ./client/` | the client sentences of the acceptance above on `Connect` without a reconnection, on an emit before the first `Connect`, on the setters and on `OnConnect`, with the goroutine check; *Packets by state* of the client; events that a server sends right before its DISCONNECT, or before it closes the session, are handled before `OnDisconnect`, also when `OnConnect` blocks, and after `Close` none starts; heartbeat and acks go on while a callback blocks; `runtime.Goexit` and `Close` in every callback, handler and log handler |
+  | C3 | `go test -race -run '^(TestReconnectDelay\|TestReconnectRestart\|TestReconnectConnect\|TestReconnectBudget\|TestReconnectRejected\|TestReconnectFailed\|TestClientEnded\|TestReconnectClose\|TestReconnectLost\|TestReconnectAcks\|TestReconnectExit)$' ./client/` | the other client sentences of the acceptance above; a session lost before its ack, during `OnReconnect` and during `OnConnect` is reconnected; an emit with the `ctx` of an ended connection is not sent on the next one; while a reconnect callback blocks, `Close` followed by `Connect` connects, and no callback of a later loop overlaps it; `Connect` in `OnReconnectFailed` connects; IDs of acknowledgements go on across connections and a late ack completes no other request (2.0) |
   | C4 | `make conformance` and `go test -race -run '^(TestInstanceLoggerGoClient\|TestClientRecords)$' . ./client/` | against a Node server, on polling and websocket: connect with auth, a rejection with data, the descriptor table in both directions and conventions with binary, both kinds of `disconnect`, `Close` and a restart of the server; the logger gate of 2.4 with two Go clients, a failed dial included; the levels of the records with and without `OnError`, and no credential or payload value in any of them |
 
 - Example migration is owned by 2.5D after runtime and observability gates pass.

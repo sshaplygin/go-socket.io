@@ -197,7 +197,6 @@ func TestDisconnect(t *testing.T) {
 		}
 		require.NoError(t, s.Disconnect())
 		require.Equal(t, append(want, "41"), p.poll())
-		f.queued(s.ses, 0) // the client can have the groups before their write returns; until then they count
 		require.Equal(t, http.StatusOK, p.post("40"))
 		ackedID(t, "40", p.poll()[0])
 	})

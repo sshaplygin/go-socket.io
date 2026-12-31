@@ -192,15 +192,21 @@ func TestDynamicNamespaces(t *testing.T) {
 		f.rule(DynamicNamespace{Pattern: "second", Match: asks("second", "/a")})
 		f.namespace("/a/own")
 
+		// Between two CONNECTs the test waits for the task of the first one, whose ConnectEnd follows the
+		// answer.
 		p := f.dial(nil)
 		f.connect(p, "/a/own")
+		f.idle()
 		require.Empty(t, asked, "a registered namespace wins")
 		p.send(`0/a/1,{"t":1}`)
 		ackedID(t, "0/a/1,", p.next())
+		f.idle()
 		p.send("0/a2,")
 		ackedID(t, "0/a2,", p.next())
+		f.idle()
 		p.send(`0/b{"t":2}`) // no comma: the credentials are a part of the name
 		require.Equal(t, `4/b{"t":2},`+unknownError, p.next())
+		f.idle()
 		other := f.dial(nil)
 		f.connect(other, "/a/1") // exists
 		f.idle()
@@ -270,6 +276,7 @@ func TestDynamicNamespaces(t *testing.T) {
 		for _, p := range peers {
 			ackedID(t, "0/x,", p.next())
 		}
+		f.idle() // a client can have its ack before the socket counts
 		built, _ := c.of("/x")
 		require.Equal(t, 1, built)
 		require.EqualValues(t, 1, setups.Load())
@@ -410,6 +417,7 @@ func TestDynamicNamespaces(t *testing.T) {
 		require.Empty(t, seen.list())
 		step.Store(3)
 		f.connect(p, "/x")
+		f.idle() // its ConnectEnd comes before that of the next one
 		refused("/x2", unknownError, `Invalid namespace: the dynamic namespace "p" has 1 children`)
 		ends = o.find("ConnectEnd")
 		require.ErrorIs(t, of[error](ends[len(ends)-1]), ErrUnknownNamespace)
@@ -457,6 +465,24 @@ func TestDynamicNamespaces(t *testing.T) {
 		}
 	}
 	record := []string{`WARN socketio: unhandled error nsp=/x err=socketio: namespace "/x": no database`}
+
+	// The application waits for the namespace too. It does not count towards Max any more.
+	t.Run("failure of a permanent child", func(t *testing.T) {
+		f, entered, fail := failing(t, Options{ConnectTimeout: time.Hour})
+		p := f.dial(nil)
+		p.send("0/x,")
+		receive(t, entered)
+		result := make(chan error, 1)
+		go func() { _, err := f.srv.Namespace(bg, "/x"); result <- err }()
+		require.Eventually(t, func() bool { return f.counted("p") == 0 }, waitFor, time.Millisecond)
+		p.send("1/x,")
+		f.used("/x", 0)
+		fail()
+		require.ErrorContains(t, receive(t, result), "no database")
+		require.Zero(t, f.counted("p"))
+		require.Eventually(t, func() bool { return len(f.log.all()) > 0 }, waitFor, time.Millisecond)
+		require.Equal(t, record, f.log.all())
+	})
 
 	// The CONNECT has its answer, and its hook runs when Setup fails.
 	t.Run("failure during ConnectEnd", func(t *testing.T) {
@@ -749,6 +775,130 @@ func TestDynamicNamespaces(t *testing.T) {
 		f.gone("/x")
 		slow.let(nil)
 		f.idle()
+	})
+
+	// A CONNECT that waits for a slot or gets none ends its use of a child, whatever ends it.
+	t.Run("no use without a task", func(t *testing.T) {
+		busy := func(t *testing.T, opts Options) (f *fixture, p *peer, slow *hold) {
+			opts.MaxConcurrentConnects = 1
+			f, slow = start(t, opts), newHold(t)
+			f.use(f.namespace("/slow"), slow.middleware)
+			f.rule(DynamicNamespace{Pattern: "p", Match: under("/x"), Idle: time.Millisecond})
+			p = f.dial(nil)
+			f.connect(p, "/x")
+			f.idle()
+			return f, p, slow
+		}
+		removed := func(f *fixture, p *peer) {
+			f.t.Helper()
+			f.used("/x", 1)
+			p.send("1/x,")
+			f.gone("/x")
+		}
+		t.Run("refused", func(t *testing.T) {
+			f, p, _ := busy(t, Options{HandlerQueueBytes: 50})
+			other := f.dial(nil)
+			other.send(`0/x,{"t":"` + strings.Repeat("x", 60) + `"}`)
+			require.Equal(t, "4/x,"+refusedError, other.next())
+			removed(f, p)
+		})
+		t.Run("overdue", func(t *testing.T) {
+			// The slot is taken from the start on: the test does not depend on the time.
+			f, p, slow := busy(t, Options{ConnectTimeout: 200 * time.Millisecond})
+			other := f.dial(nil)
+			other.send("0/slow,")
+			slow.next()
+			other.send("0/x,")
+			for text := ""; text != "closed"; {
+				text = other.next()
+				require.Contains(t, []string{"4/slow," + deadlineError, "closed"}, text)
+			}
+			removed(f, p)
+		})
+		t.Run("no room for the answer", func(t *testing.T) {
+			o := &observer{}
+			opts := Options{ConnectTimeout: time.Hour, OutboundQueueGroups: 1}
+			o.watch(&opts)
+			f, p, slow := busy(t, opts)
+			other := f.poller()
+			require.Equal(t, http.StatusOK, other.post("40/slow,"))
+			slow.next()
+			require.Equal(t, http.StatusOK, other.post("40/x,"))
+			f.used("/x", 2)
+			slow.let(errors.New("no")) // its answer waits for a poll
+			o.wait(t, "WriteBufferFull", 1)
+			require.Equal(t, []string{`/x pattern="p" socket=false`}, o.infos("WriteBufferFull"))
+			removed(f, p)
+		})
+	})
+
+	// A CONNECT to a name that is not registered waits for its slot. The name can be registered by then.
+	t.Run("registered in the queue", func(t *testing.T) {
+		var asked atomic.Int32
+		f := start(t, Options{MaxConcurrentConnects: 1, ConnectTimeout: time.Hour})
+		slow := newHold(t)
+		f.use(f.namespace("/slow"), slow.middleware)
+		f.rule(DynamicNamespace{Pattern: "p", Match: func(context.Context, string, Handshake) bool { asked.Add(1); return true }})
+		p, other := f.dial(nil), f.dial(nil)
+		other.send("0/slow,")
+		slow.next()
+		other.send("0/x,")
+		f.slots(f.session(other.conn.ID()), 1, 1)
+		f.connect(p, "/x")
+		slow.let(nil)
+		ackedID(t, "0/slow,", other.next())
+		ackedID(t, "0/x,", other.next())
+		require.EqualValues(t, 1, asked.Load())
+		f.used("/x", 2)
+	})
+
+	// The record of one that has waited too long has no credentials.
+	t.Run("overdue in the queue", func(t *testing.T) {
+		f := start(t, Options{MaxConcurrentConnects: 1, ConnectTimeout: 200 * time.Millisecond})
+		slow := newHold(t)
+		f.use(f.namespace("/slow"), slow.middleware)
+		f.rule(DynamicNamespace{Pattern: "p", Match: under("/x")})
+		p := f.dial(nil)
+		p.send("0/slow,")
+		slow.next()
+		p.send(`0/x{"token":"SECRET"}`)
+		for text := ""; text != "closed"; {
+			text = p.next()
+			require.Contains(t, []string{"4/slow," + deadlineError, "closed"}, text)
+		}
+		require.Eventually(t, func() bool { return len(f.log.all()) == 1 }, waitFor, time.Millisecond)
+		require.Equal(t, []string{"WARN socketio: unhandled error nsp=/x{... err=" + errConnectWait.Error()}, f.log.all())
+		require.Zero(t, f.counted("p"))
+	})
+
+	// The timer of a child has fired, and its goroutine comes late.
+	t.Run("late timer", func(t *testing.T) {
+		c := newCloses()
+		f := start(t, Options{Adapter: c.factory})
+		f.rule(DynamicNamespace{Pattern: "p", Match: under("/x")})
+		p := f.dial(nil)
+		k := f.connect(p, "/x").nsp.child
+		left := func() int {
+			f.used("/x", 1)
+			p.send("1/x,")
+			f.used("/x", 0)
+			f.srv.mu.Lock()
+			defer f.srv.mu.Unlock()
+			return k.turn
+		}
+		f.idle()
+		turn := left()
+		f.connect(p, "/x")
+		f.idle()
+		f.srv.remove(k, turn)
+		require.Equal(t, []string{"/x"}, f.children("p"), "it is in use")
+		again := left()
+		f.srv.remove(k, turn)
+		require.Equal(t, []string{"/x"}, f.children("p"), "it was in use since")
+		require.NoError(t, f.srv.Shutdown(bg))
+		f.srv.remove(k, again)
+		_, closed := c.of("/x")
+		require.Equal(t, 1, closed, "the shutdown has closed the adapter")
 	})
 
 	t.Run("permanent", func(t *testing.T) {
@@ -1100,6 +1250,26 @@ func TestDynamicNamespaces(t *testing.T) {
 		require.Equal(t, []string{`WARN socketio: unhandled error nsp=/x err=socketio: namespace "/x": close adapter: late`}, f.log.all())
 		_, n := c.of("/x")
 		require.Equal(t, 1, n)
+	})
+
+	// Shutdown waits for the record of a removal too.
+	t.Run("Shutdown during the record of a removal", func(t *testing.T) {
+		c := newCloses()
+		entered, release := make(chan struct{}), make(chan struct{})
+		c.close = func(string) error { close(entered); <-release; return errors.New("late") }
+		f := start(t, Options{Adapter: c.factory})
+		f.rule(DynamicNamespace{Pattern: "p", Match: under("/x"), Idle: time.Nanosecond})
+		p := f.dial(nil)
+		f.connect(p, "/x")
+		p.send("1/x,")
+		receive(t, entered)
+		done := make(chan error, 1)
+		go func() { done <- f.srv.Shutdown(bg) }()
+		f.waitStack("(*Server).finish.")
+		f.log.watch("socketio: unhandled error", func() { time.Sleep(10 * time.Millisecond) }) // can only miss a fault
+		close(release)
+		require.NoError(t, receive(t, done))
+		require.Len(t, f.log.all(), 1)
 	})
 
 	// A removal is in progress until it was reported and its adapter closed, also when there is nothing

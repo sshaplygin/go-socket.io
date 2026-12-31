@@ -46,21 +46,31 @@ described in [PROTOCOL.md](PROTOCOL.md#engineio-protocol-v3).
 - Heartbeat: the server sends `PING` (`2`)
   `pingInterval` after the handshake and `pingInterval` after each `PONG` (`3`), as the Node
   server does, and closes the session with reason `ping timeout` when no `PONG` arrives within
-  `pingTimeout` of a `PING`. The first packet other than a `PONG` that arrives in full while the
-  `PONG` is due starts `pingTimeout` again, once for each `PING`, as on the Node server: so a client
-  whose uplink holds the `PONG` back behind a message keeps its session. Such a packet can be of any
-  type but the client `PING` and `CLOSE`, which end the session; it counts also when the `PING`
-  still waits for a poll. A packet before the `PING`, or one that is not complete before the timeout,
-  does not count. The switch of an upgrade starts `pingTimeout` again too, because
-  `engine.io-client` sends no `PONG` between the answer to its probe and `UPGRADE`; the probe itself
-  does not count. A client that never answers therefore loses its session within twice `pingTimeout`
-  of a `PING`, or three times when the session is upgraded in that time. The Node server stops the
-  timeout at `UPGRADE` and waits for that `PONG` without a bound. Control packets are processed by the connection's reader, so the
-  heartbeat holds only while the application keeps reading; the contract is the godoc of
+  `pingTimeout` of a `PING`. The first packet other than a `PONG` that the reader takes while the
+  `PONG` is due starts `pingTimeout` again, once for each `PING`, as on the Node server. Such a packet
+  can be of any type but the client `PING` and `CLOSE`, which end the session; it counts also when the
+  `PING` still waits for a poll. The reader takes only complete packets, so one that is not complete
+  before the timeout does not count, and neither does one that it has taken before the `PING`. The
+  moment is that when `engineio.Conn.NextReader` takes the packet: behind a reader that is held up, a
+  packet that has arrived before the `PING` can use up the new start. The switch of an upgrade starts
+  `pingTimeout` again too, because `engine.io-client` sends no `PONG` between the answer to its probe
+  and `UPGRADE`; the probe itself does not count. A client that never answers therefore loses its
+  session within twice `pingTimeout` of a `PING`, or three times when the session is upgraded in that
+  time. The Node server stops the timeout at `UPGRADE` and waits for that `PONG` without a bound.
+  The new start bounds the server only. `engine.io-client` and the Go client have a timer of their
+  own, which no other packet moves: they close `pingInterval + pingTimeout` after the last `PING` that
+  they got, or after `OPEN`. The next `PING` leaves `pingInterval` after the `PONG` arrives, so when the
+  `PONG` arrives later than `pingTimeout` after its `PING`, such a client is still there for the next one
+  only if its `PING` had taken longer to reach it than the next one takes, by more than the `PONG` is
+  late: when it had waited for a poll, for the end of an upgrade or behind other data. A `PONG` that is
+  late only because of a slow uplink costs the session of these clients, on the Node server too.
+  Control packets are processed by the connection's reader, so the heartbeat holds only while the
+  application keeps reading; the contract is the godoc of
   `engineio.Conn.NextReader` and [ROADMAP.md](ROADMAP.md#20-generic-api-and-lifecycle-contract)
   (2.0). The transport read deadline is a backstop for reads the ping timeout cannot
-  interrupt, such as a polling POST body read: each `PING`, each new start of the timeout and each
-  `PONG` moves it to `pingInterval + pingTimeout` from then, so it expires no earlier than `pingInterval` after
+  interrupt, such as a polling POST body read, also one that is in progress: the opening of the
+  session, each `PING`, each new start of the timeout and each `PONG` move it to
+  `pingInterval + pingTimeout` from then, so it expires no earlier than `pingInterval` after
   the ping timeout of the outstanding `PING`, however late that `PING` was sent. A read that
   fails after it closes the session with reason `ping timeout`; writes are bounded by the
   write timeout below. A `PONG` counts only as the answer to a `PING` that has been written, and

@@ -134,6 +134,6 @@ func TestInstanceLoggerLaterDefault(t *testing.T) {
 // allocation while their level is off.
 func TestInstanceLoggerDisabledNoAlloc(t *testing.T) {
 	log := internal.ClientLogger(logger.Wrap(slog.New(slog.NewTextHandler(io.Discard, &slog.HandlerOptions{Level: slog.LevelError}))))
-	require.Zero(t, testing.AllocsPerRun(100, func() { dialFailed(log, 1, "polling", errBroken) }))
+	require.Zero(t, testing.AllocsPerRun(100, func() { dialFailed(log, false, "polling", errBroken) }))
 	require.Zero(t, testing.AllocsPerRun(100, func() { log.Debug("engineio: close reader failed", "err", errBroken) }))
 }

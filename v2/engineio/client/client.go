@@ -1,6 +1,7 @@
 package client
 
 import (
+	"errors"
 	"fmt"
 	"io"
 	"log/slog"
@@ -10,9 +11,12 @@ import (
 	"sync"
 	"time"
 
+	"github.com/sshaplygin/go-socket.io/v2/engineio"
 	"github.com/sshaplygin/go-socket.io/v2/engineio/frame"
 	"github.com/sshaplygin/go-socket.io/v2/engineio/packet"
+	"github.com/sshaplygin/go-socket.io/v2/engineio/payload"
 	"github.com/sshaplygin/go-socket.io/v2/engineio/transport"
+	"github.com/sshaplygin/go-socket.io/v2/engineio/transport/websocket"
 )
 
 // Opener is client connection which need receive open message first.
@@ -35,6 +39,36 @@ type SessionCloser interface {
 	CloseSession() error
 }
 
+// SessionState is an optional interface of an engineio.Conn, which the connections of Dialer
+// implement. Its methods may be called concurrently.
+type SessionState interface {
+	// CloseReason returns the first cause of the end of the session, or "" while there is none.
+	// It is set once NextReader has failed or Close has returned, and never changes:
+	//
+	//   - engineio.CloseTransportClose: the server sent CLOSE, or ended the websocket
+	//     connection with a close frame or without one;
+	//   - engineio.ClosePingTimeout: no PING arrived in time;
+	//   - engineio.CloseTransportError: a request, a read or a write failed otherwise, or the
+	//     server sent something that is no Engine.IO packet;
+	//   - engineio.CloseForced: Close was called while there was no other cause.
+	//
+	// A failed write sets it too, before NextReader fails. That of a message that the transport
+	// refuses, such as one over its limit, does not: the session goes on.
+	CloseReason() string
+
+	// PingTimeout returns the pingTimeout of the OPEN packet, the time after which a side gives
+	// up a peer that does not answer.
+	PingTimeout() time.Duration
+}
+
+var _ SessionState = (*client)(nil)
+
+// peerCloser is a connection, websocket, that knows that its peer has ended it.
+type peerCloser interface{ PeerClosed() bool }
+
+// closedConn is a connection, polling, that knows whether it is closed.
+type closedConn interface{ Closed() bool }
+
 type client struct {
 	conn      transport.Conn
 	params    transport.ConnParameters
@@ -45,10 +79,10 @@ type client struct {
 
 	// pingTimer closes the client when no PING arrives within pingInterval +
 	// pingTimeout, as the Node client does; each PING restarts it.
-	mu        sync.Mutex // guards pingTimer, closed and timedOut
+	mu        sync.Mutex // guards pingTimer, closed and reason
 	pingTimer *time.Timer
 	closed    bool
-	timedOut  bool // pingTimer closed the client
+	reason    engineio.CloseReason // the first cause of the end, "" while there is none
 }
 
 // startHeartbeat starts the ping timeout once the OPEN packet is read.
@@ -59,9 +93,7 @@ func (c *client) startHeartbeat() {
 }
 
 func (c *client) pingTimedOut() {
-	c.mu.Lock()
-	c.timedOut = !c.closed
-	c.mu.Unlock()
+	c.observe(engineio.ClosePingTimeout)
 	if err := c.Close(); err != nil {
 		c.log.Debug("engineio: close connection failed", "err", err)
 	}
@@ -81,11 +113,65 @@ func (c *client) restartHeartbeat() {
 func (c *client) readErr(err error) error {
 	c.mu.Lock()
 	defer c.mu.Unlock()
-	if c.timedOut {
+	if c.reason == engineio.ClosePingTimeout {
 		return fmt.Errorf("ping timeout: %w", err)
 	}
 	return err
 }
+
+// observe sets the reason unless a cause came first.
+func (c *client) observe(reason engineio.CloseReason) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if c.reason == "" {
+		c.reason = reason
+	}
+}
+
+// lost observes the end of the connection by a failure.
+func (c *client) lost() {
+	if p, ok := c.conn.(peerCloser); ok && p.PeerClosed() {
+		c.observe(engineio.CloseTransportClose)
+		return
+	}
+	c.observe(engineio.CloseTransportError)
+}
+
+// wrote observes a non-nil err of a write, unless it is that of a message that the connection
+// cannot carry, after which the session goes on. On polling such an error can also be the
+// failure that has closed the connection.
+func (c *client) wrote(err error) {
+	if err == nil || refused(err) && !c.failed() {
+		return
+	}
+	c.lost()
+}
+
+func refused(err error) bool {
+	return errors.Is(err, payload.ErrInvalidPayload) || errors.Is(err, payload.ErrTooLarge) ||
+		errors.Is(err, websocket.ErrInvalidPacket) || errors.Is(err, websocket.ErrTooLarge) ||
+		errors.Is(err, transport.ErrInvalidFrame)
+}
+
+// failed reports whether the connection has ended by itself, which no read or write has to have
+// met yet. It is also true once the client has closed the connection, which has a reason then.
+func (c *client) failed() bool {
+	if p, ok := c.conn.(peerCloser); ok && p.PeerClosed() {
+		return true
+	}
+	p, ok := c.conn.(closedConn)
+	return ok && p.Closed()
+}
+
+// CloseReason implements SessionState.
+func (c *client) CloseReason() string {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return string(c.reason)
+}
+
+// PingTimeout implements SessionState.
+func (c *client) PingTimeout() time.Duration { return c.params.PingTimeout }
 
 func (c *client) SetContext(v interface{}) {
 	c.context = v
@@ -107,11 +193,20 @@ func (c *client) Transport() string {
 // already written and for the CLOSE packet to reach the server, at most one second; NextReader
 // and the writers do not wait with it.
 func (c *client) Close() error {
+	if c.failed() {
+		c.lost()
+	}
+	c.observe(engineio.CloseForced)
 	c.stop()
-	if sc, ok := c.conn.(SessionCloser); ok {
+	return closeSession(c.conn)
+}
+
+// closeSession closes conn and tells the server, as Close says.
+func closeSession(conn transport.Conn) error {
+	if sc, ok := conn.(SessionCloser); ok {
 		return sc.CloseSession()
 	}
-	return c.conn.Close()
+	return conn.Close()
 }
 
 // closeFromReader is Close for the reader, which must not wait for CLOSE to reach the server.
@@ -150,6 +245,7 @@ func (c *client) NextReader() (frame.Type, io.ReadCloser, error) {
 	for {
 		ft, pt, r, err := c.conn.NextReader()
 		if err != nil {
+			c.lost()
 			return 0, nil, c.readErr(err)
 		}
 
@@ -166,6 +262,7 @@ func (c *client) NextReader() (frame.Type, io.ReadCloser, error) {
 				err = w.Close()
 			}
 			if err != nil {
+				c.lost()
 				c.closeFromReader()
 				return 0, nil, c.readErr(err)
 			}
@@ -173,6 +270,7 @@ func (c *client) NextReader() (frame.Type, io.ReadCloser, error) {
 
 		case packet.CLOSE:
 			// The server has ended the session: it is not told.
+			c.observe(engineio.CloseTransportClose)
 			c.stop()
 			if err = c.conn.Close(); err != nil {
 				c.log.Debug("engineio: close connection failed", "err", err)
@@ -192,7 +290,30 @@ func (c *client) NextReader() (frame.Type, io.ReadCloser, error) {
 }
 
 func (c *client) NextWriter(typ frame.Type) (io.WriteCloser, error) {
-	return c.conn.NextWriter(typ, packet.MESSAGE)
+	w, err := c.conn.NextWriter(typ, packet.MESSAGE)
+	if err != nil {
+		c.wrote(err)
+		return nil, err
+	}
+	return frameWriter{w, c}, nil
+}
+
+// frameWriter observes the failures of a write.
+type frameWriter struct {
+	io.WriteCloser
+	c *client
+}
+
+func (w frameWriter) Write(p []byte) (int, error) {
+	n, err := w.WriteCloser.Write(p)
+	w.c.wrote(err)
+	return n, err
+}
+
+func (w frameWriter) Close() error {
+	err := w.WriteCloser.Close()
+	w.c.wrote(err)
+	return err
 }
 
 func (c *client) URL() url.URL {

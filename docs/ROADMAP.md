@@ -42,6 +42,7 @@ owning contract and consumer fixtures together.
 | 4B | 4A | cluster chat profile; mixed Go/Node Redis tests in separate test directories | M5 cluster acceptance |
 | 5C-A | M5, M3A | freeze the 5C additions to the 5L contracts: the node snapshot/watermark adapter interface, the broker encoding of remote commands and the shared-store implementation contract; 5L-A signatures do not change | 5C contract gate |
 | 5C-B | 5C-A | Redis/NATS capability implementations; cluster statistics and updates; mixed Go/Node fallback; cluster browser tests | integrate and run M6 acceptance |
+| 2R | M5 | 2.3R connection state recovery: R1 the Go client (`client/`); R2 the server (new root `recovery.go`, the CONNECT task, the end of a socket, the send paths, the memory adapter in `adapter.go`) and `contrib/otel`; R3 the Node cases of `internal/conformance/` and the `-recovery` flag of `_examples/chat`. R2 overlaps 5C-A and 5C-B in `adapter.go` and `observer.go`, where the later PR rebases; no other wave waits for it | 2.3R DoD and Acceptance |
 | 6A | M6 | benchmark owner freezes versions, workload matrix, resource budgets and result schema | comparison contract and correctness checks pass |
 | 6B | 6A | our-v2, existing-Go and official-Node runners in separate directories; shared load generator owned by integrator | runners produce equivalent traffic/results |
 | 6C | 6B | measurements sequentially on reserved hosts; analysis/report follows complete raw results | M7 reproducibility and report acceptance |
@@ -1346,7 +1347,8 @@ nsp.OnRaw(func(ctx context.Context, s *socketio.Socket, e socketio.RawEvent) err
     `[]` under `PlainAck`, and `EmitWithAck` ignores the result arguments of a success
     reply. Every other `T` keeps the arity of its codec: `parser.JSON` requires exactly
     one argument and `Args2` two, where v1 zero-filled a missing argument and ignored extra
-    ones.
+    ones. The client makes one exception, for the offset of a server with connection state
+    recovery (*Offset argument* below).
   - *Plain acknowledgements.* `PlainAck` returns a copy of the descriptor, same name and
     types, whose acknowledgement keeps the wire of a v1 untyped handler. On success an
     `AckEvent` replies with its result arguments alone (`[r]`, two arguments for `Args2`)
@@ -1536,6 +1538,23 @@ nsp.OnRaw(func(ctx context.Context, s *socketio.Socket, e socketio.RawEvent) err
     goroutine of the client, never on the reader; `Close` during a backoff returns at once.
     `Close` is idempotent: on a client that never connected or has ended, and on a repeated
     call, it returns nil with no effect.
+  - *Offset argument.* A server with connection state recovery, Node's
+    `connectionStateRecovery` or 2.3R, answers a CONNECT with a `pid` beside the `sid` and
+    appends an offset, a string, as the last argument of every event it stores: an Event
+    without an ack ID and without attachments that is not volatile. A typed handler would
+    fail on each of them with the arity error of *Events without a payload*. On a namespace
+    connection whose CONNECT ack had a string `pid`, such an Event whose descriptor codec
+    returns an error matching `parser.ErrArity` is therefore decoded once more without its
+    last argument when that is a string, and the handler runs with the result; an error of
+    the second decoding reaches `OnError` as the first would. The handlers of `NewEvent[T]`
+    and `Args2` so get the arguments the server application emitted, a `struct{}`
+    descriptor ignores the offset as it ignores every argument, and `OnRaw` gets the
+    arguments as received, the offset included. The rule applies to nothing else: not to an
+    Event with an ack ID, to one with attachments or to an acknowledgement, which carry no
+    offset, and not when the ack had no `pid`. The client cannot tell an offset from an
+    argument: a stored event emitted with one argument fewer than its descriptor takes is
+    decoded with the offset as the last one when that one accepts a string. 2.3C sends no
+    `pid` back, so each reconnection gets a new session; 2.3R adds the recovery.
 
   Acceptance, its server part of the 2C-S join and its client part of the 2C-C join, under
   `-race` with the goroutine check at cleanup of the
@@ -1616,7 +1635,12 @@ nsp.OnRaw(func(ctx context.Context, s *socketio.Socket, e socketio.RawEvent) err
   a value in `[min(max, base·(1-f)), min(max, base·(1+f))]` for every sample, and returns
   exactly the maximum at `n = 64` and `n = 1000` for each factor; `Close` during a backoff
   returns at once and leaves no goroutine, and `Close` on a new client, on an ended one and
-  called twice returns nil.
+  called twice returns nil; against a Node `socket.io` 4.8.4 server with
+  `connectionStateRecovery`, the handlers of `NewEvent[string]`, `Args2` and `struct{}`
+  descriptors get the arguments the server emitted, `OnRaw` gets them with the offset as
+  the last one, and an event emitted with one argument too many reaches `OnError` as an
+  arity error; against the same server without the option, an event with a string argument
+  too many reaches `OnError`.
 
   *Stages of 2.3C.* They follow each other, under the rules and the common DoD of *Stages to the
   single server with Admin UI*. The client shares the codec, the conventions of the descriptors
@@ -1991,6 +2015,175 @@ go test -race -count=1 -json -run '^(TestMessagePackNodeClient|TestMessagePackNo
 [ "$(grep -E -c '"Action":"pass","Package":"[^"]+","Test":"TestMessagePackNode(Client|Server)/(websocket|polling)","Elapsed"' "$J")" -eq 4 ]
 if grep -q '"Action":"skip"' "$J"; then exit 1; fi
 ```
+
+### 2.3R Connection state recovery
+
+Entry: M5. Exit: the Acceptance below; [Milestones](#milestones) names the root minor that
+carries it. No gate of M6 or M7 waits for it; when it has passed its join gate before 6A,
+the support matrix of Stage 6 lists it. 2.3R adds the connection state recovery of
+`socket.io` 4.8.4 (`SessionAwareAdapter` of `socket.io-adapter` 2.5.9, `socket.io-client`
+4.8.4) to a server with the memory adapter and to the Go client. A client that reconnects
+within a set time after it lost its transport gets back its socket ID, its rooms, its `Data`
+and the events it missed. Recovery is off unless an option sets it, as in Node, and no
+frozen declaration changes ([API.md](API.md#not-frozen)).
+
+```go
+// Options gains the field Recovery.
+type RecoveryOptions struct {
+    MaxDisconnection time.Duration // how long a session and a packet are kept; zero: no recovery
+    RunMiddleware    bool          // false: a recovered CONNECT skips the middleware
+    MaxSessions      int           // stored sessions of a namespace; default 16384
+    MaxPackets       int           // stored packets of a namespace; default 16384
+    MaxBytes         int           // bytes of the stored packets of a namespace; default 8 MiB
+}
+const DefaultRecoveryMaxDisconnection = 2 * time.Minute // Node's default
+
+func (n *Namespace) Recovery() RecoveryOptions // nil-safe, for adapters in other modules
+func (s *Socket) Recovered() bool
+
+// Optional interface of an Adapter, found by type assertion.
+type RecoveryStore interface {
+    StorePacket(ctx context.Context, pkt parser.Packet, opts BroadcastOptions) (offset string, err error)
+    PersistSession(ctx context.Context, s RecoverySession) error
+    RestoreSession(ctx context.Context, pid, offset string) (RecoverySession, error)
+}
+type RecoverySession struct {
+    ID     SocketID
+    PID    string
+    Rooms  []Room
+    Data   any             // the value of SetData; a store in this process keeps it as it is
+    Missed []parser.Packet // set by RestoreSession, oldest first
+}
+var ErrNoSession error // RestoreSession: no such session, an expired one or an offset it does not hold
+
+// In client/.
+func (c *Client) Recovered() bool
+func (s *Socket) Recovered() bool
+```
+
+- **Selection.** A zero `MaxDisconnection` turns recovery off: every existing literal keeps
+  the wire of 2.3S, a CONNECT ack with `sid` only and no added argument, and the members
+  `pid` and `offset` of a CONNECT are ignored. `Options.Normalize` rejects a negative value
+  of every field; a zero bound selects its default. A namespace recovers only when its
+  adapter is a `RecoveryStore`, which the memory adapter is. On any other adapter the
+  namespace works as without the option, and its creation writes one WARN record; Node
+  sends a `pid` there and never recovers.
+- **Session.** Once its middleware has passed, a socket of such a namespace gets a private
+  ID, the `pid`, of at least 120 random bits, and its CONNECT ack is
+  `{"sid":"...","pid":"..."}`. The `pid` is a credential: who presents it gets the socket,
+  by default without the middleware. It appears in no log record, hook value,
+  `RemoteSocket`, observation or Admin UI event.
+- **Stored packets.** A packet is stored when it is an Event without attachments and without
+  an ack ID that is not volatile (2.3F), whether it goes to one socket or to a broadcast.
+  Events with binary values, events that ask for an ack and volatile events are not stored,
+  and a client misses them, as with Node.
+  - The server appends the offset that `StorePacket` returns, an opaque string that is
+    unique in its store, as the last element of the payload array. The handlers of the peer
+    therefore get one more argument, as from Node. A broadcast is still encoded once.
+  - An emit to one socket is stored with the ID room of the socket as its only room. What a
+    middleware sends to its socket, which is in no room yet, is not stored.
+  - `StorePacket` and the queueing of the packet on its local recipients are one step with
+    respect to the other stored packets of the namespace, so the packets in the outbound
+    queue of a socket follow the order of the store. A client reports only the last offset
+    it read; a packet stored earlier and queued later would be lost for it. With recovery
+    on, the stored sends of a namespace therefore run one at a time; with it off no send
+    path changes.
+  - The 2.4 hooks and the observation of 5L report the arguments of the application, without
+    the offset.
+- **End of a socket.** A socket with a `pid` is persisted when it ends after its CONNECT ack
+  was queued, or after it was recovered, with a reason that a client answers by reconnecting,
+  `server shutting down` excepted: `transport close`, `transport error`, `ping timeout`,
+  `parse error`, `write buffer full` and `handler queue full` (2.3 *Disconnect reasons*). The
+  session holds the ID, the `pid`, the rooms of `LastRooms` (2.3F) and the value of
+  `SetData`, all taken in the step that ends the socket; `PersistSession` is called outside
+  the lock of the socket. `Socket.Disconnect`, `Socket.Close`, a DISCONNECT of the client and
+  `connect timeout` persist nothing. Neither do `Server.Shutdown` and `Server.Close`: the
+  store ends with `Adapter.Close`, so after a restart every client gets a new session. Node
+  also persists at `server shutting down`, into a store that ends with its process.
+- **CONNECT with a `pid`.** When the payload of a CONNECT has the string members `pid` and
+  `offset`, the CONNECT task (2.3 *CONNECT tasks*) calls `RestoreSession` before the
+  middleware, off the reader and within `ConnectTimeout`.
+  - A session is returned once: the store forgets it, and a second CONNECT with the same
+    `pid` gets a new socket. Node keeps it until it expires and can give one ID to two
+    sockets.
+  - `Missed` holds the stored packets after `offset` whose rooms and exclusions select the
+    rooms of the session, by the rule of Node's `shouldIncludePacket`. They count toward
+    `OutboundQueueGroups` and `OutboundQueueBytes` of the session; when they do not fit,
+    the CONNECT goes on as one without a session.
+  - A restored socket has the ID, the `pid`, the rooms and the `Data` of the session, so
+    `Data[T]` returns the stored value, and `Recovered` returns true. The middleware is
+    skipped unless `RunMiddleware` is set, as with Node's `skipMiddlewares`. `OnConnect`
+    runs and can reject, as for every socket. The CONNECT ack is followed by the missed
+    packets in their order, before any other packet for the socket (2.3 *Packets before the
+    CONNECT ack*).
+  - Without a session, with an expired one, with an offset the store no longer holds or
+    after an error of the store, which is logged, the CONNECT goes on as one without a
+    `pid`: a new ID, a new `pid` and `Recovered` false. So does that of a client that has
+    read no stored packet and sends no `offset`, and of one that reconnects before the
+    server has seen the loss of its old session, both as with Node.
+- **Bounds.** The store of a namespace holds at most `MaxSessions` sessions and `MaxPackets`
+  packets of `MaxBytes` in all and drops the oldest first; it also drops what is older than
+  `MaxDisconnection`, on a timer that ends with `Adapter.Close`. A client whose session or
+  offset was dropped gets a new session. `Data` values are kept by reference and are not
+  counted. Node bounds its store by time only. A stored session does not keep a child of a
+  dynamic namespace in use (2.3F *Bound and removal*): its store goes with its adapter.
+- **Go client.** Each namespace socket keeps the `pid` of its last CONNECT ack and the last
+  offset. No option selects this, as in `socket.io-client`.
+  - *Offset.* On a namespace whose ack had a `pid`, the last argument of an Event without an
+    ack ID is the offset when it is a JSON string, the rule of `socket.io-client`. The
+    client records it when the event leaves the handler queue, so an event that was queued
+    and not started at the loss is sent again.
+  - *Arity.* The typed handlers already decode an event that carries an offset, by the
+    rule of 2.3C (2.3 *Offset argument*), which 2.3R does not change. The offset of an
+    event decoded that way is recorded as that of any other.
+  - *Reconnection.* The CONNECT of a reconnection adds `pid` and `offset` to the `WithAuth`
+    payload when that is absent or a JSON object; a member of the payload with the same name
+    wins, as `Object.assign` does in the Node client. `Recovered` returns true when the ack
+    repeats the `pid`; `OnConnect` then runs with the same socket ID, where 2.3
+    *Reconnection* gives a new one. Pending acks still end at the loss, and the emits queued
+    meanwhile are sent after the ack.
+- **Observability.** `SocketInfo` gains `Recovered bool`. `contrib/otel` sets it on the
+  connect span and counts the CONNECTs that carried a `pid` by result, recovered or not;
+  `docs/OBSERVABILITY.md` lists both. 5L observes a recovered socket as a connection with
+  the ID and the rooms of the socket whose end it observed before.
+- **Differences from Node**, which R2 records in `docs/V2_PROTOCOL.md`: the missed packets
+  follow the CONNECT ack, so `socket.io-client` emits them after `connect` and not before;
+  a session is restored once; the store has bounds; `server shutting down` persists nothing
+  and the two overflow reasons do; a namespace without a store sends no `pid`; hooks and
+  observation do not see the offset.
+- Out of scope: recovery across servers. The adapters of Stage 4b are no `RecoveryStore`,
+  as Node's `@socket.io/redis-adapter` restores no session; Node recovers in a cluster only
+  with its Redis Streams or MongoDB adapter ([Out of scope](#out-of-scope)).
+
+One stage is one PR, under the rules and the common DoD of *Stages to the single server with
+Admin UI*. R1 precedes R2, so that no root tag carries a server that restores sessions
+together with a Go client that cannot ask for one.
+
+| Stage | After | Content | Owned files | Budget |
+| --- | --- | --- | --- | --- |
+| R1 | M5 | the Go client: `pid`, offset, `Recovered` | `client/` | 200/600 |
+| R2 | R1 | `RecoveryOptions`, the `pid`, `RecoveryStore` and its memory implementation, the stored sends, the end of a socket, the CONNECT with a `pid`, the bounds, `SocketInfo.Recovered` and `contrib/otel` | new `recovery.go` and `recovery_test.go`; `options.go`, `namespace.go`, `connect.go`, `socket.go`, `session.go`, `outbound.go`, `event.go`, `local.go`, `adapter.go`, `observer.go`, `bench_test.go`, `contrib/otel/`, `docs/OBSERVABILITY.md`, `docs/V2_PROTOCOL.md` | 550/1400 |
+| R3 | R2 | the Node cases in both directions; the `-recovery` flag of the single-server profile of `_examples/chat` with a control of its page that closes the transport; `docs/MIGRATION.md` and `v2/README.md` | `internal/conformance/`, `_examples/chat/`, `docs/` | 0/500 |
+
+| Stage | Command of the DoD | Accepted when |
+| --- | --- | --- |
+| R1 | `go test -race -run '^TestClientRecovery$' ./client/` | against a scripted Engine.IO server: the CONNECT of a reconnection carries the `pid` and the last offset beside the members of `WithAuth`, and a `pid` of that payload wins; it carries no `offset` before the first stored event and neither member on a namespace whose ack had no `pid`; `Recovered` is true only when the ack repeats the `pid`, and `OnConnect` then gets the same socket ID; an event that waited behind a blocked handler at the loss does not move the offset; three namespaces of one client keep their own `pid` and offset; the offset of an event that a `NewEvent[string]` handler got by the rule of 2.3C is the one the next CONNECT carries |
+| R2 | `go test -race -run '^TestRecovery' .`, `make contrib` and `go test -run '^$' -bench '^(BenchmarkBroadcast\|BenchmarkEventDispatch\|BenchmarkRecovery)$' -benchmem -count 10 .` | on both transports: with zero `Recovery` the packets equal those of 2.3S and a CONNECT with a `pid` gets a new socket; after each reason that persists, a client that reconnects has its ID, its rooms, the same `Data` value and `Recovered` true, and reads the events emitted to it and broadcast to its rooms meanwhile once and in order, after the CONNECT ack and before an emit of `OnConnect`, with none of a room it had left or of a broadcast that excluded it; after `Disconnect`, `Close`, a DISCONNECT of the client, `connect timeout`, `MaxDisconnection` on a clock of the test, an unknown `pid`, an unknown offset, a CONNECT without `offset`, a second use of the `pid`, missed packets above the outbound budget and a restart of the server, it gets a new ID, a new `pid` and `Recovered` false; the middleware is skipped by default and runs with `RunMiddleware`, and a rejection by it or by `OnConnect` gives the CONNECT_ERROR and leaves no session; a binary event, an event with an ack and a volatile one carry no offset and are not sent again; while 16 goroutines emit and broadcast to one socket whose transport is cut 100 times, the client reads every stored event once and in the order of the store; each of the three bounds drops the oldest entry and the heap of the store stays within `MaxBytes` under 1 000 000 stored events; no goroutine remains after `Close`; a namespace on an adapter without `RecoveryStore` sends no `pid` and no offset and writes one record; no record, hook value, snapshot or observation of the run contains a `pid`, and the observed arguments have no offset; with zero `Recovery`, `benchstat` of `BenchmarkBroadcast` and `BenchmarkEventDispatch/no-hooks` against the merge base shows 0 added allocs/op and at most 2% more time; the results of `BenchmarkRecovery` (a stored broadcast, a restore of 1000 packets) are in `CHANGELOG.md` with host, versions and command |
+| R3 | `make conformance` and `make examples` | over polling, over websocket and with the upgrade, `socket.io-client` 4.8.4 against the Go server: after `socket.io.engine.close()` the client has `recovered` true and the same `id` and gets the events emitted meanwhile once and in order; after `MaxDisconnection` it has `recovered` false and a new `id`; the same case against the Node server gives the same events, the order of `connect` and the missed events apart; the Go client against a Node server with `connectionStateRecovery` recovers, and its typed handlers decode the events that carry an offset; the example builds with the flag |
+
+DoD for 2.3R: the three commands above pass under the common DoD, counted so that a missing
+test fails; `make g2` passes with a positive fixture for `Options.Recovery` and for a
+`RecoveryStore` of another module; `docs/V2_PROTOCOL.md` has the differences from Node and
+no longer lists recovery as missing, `docs/API.md` and `CHANGELOG.md` list the declarations,
+and `docs/MIGRATION.md` says that a stored event has one more argument.
+
+Acceptance for 2.3R: the owner starts the single-server chat of `_examples/chat` with
+`-recovery 2m` and opens two tabs in one room. The first tab closes its transport with the
+control of the page; while it reconnects, the second sends three messages. The first tab
+shows them once and in order, `recovered: true` and its former socket ID, and gets the next
+message of the room without joining again. With `-recovery 2s` and the first tab offline
+for longer, it shows `recovered: false` and a new ID. The first case is repeated with the
+Go client of the example.
 
 ### 2.4 Observability
 
@@ -3580,15 +3773,16 @@ versions and the results.
 Each milestone takes the next root minor at its tag; the numbers above assume the
 order M3 with 5L merged, M4, M5, M6. 2.3M (wave 2M) is not a milestone and renumbers none: the first root
 minor tagged after its join gate carries it and repeats the 2.3M Acceptance command at tag
-time. Acceptance checks run before tagging. Publication checks that require released
+time. The same holds for 2.3R (wave 2R) and the command of its stage R3. Acceptance checks run before tagging. Publication checks that require released
 module versions run at tag time. Tags require the owner's explicit instruction;
 see [CONTRIBUTING.md](../CONTRIBUTING.md#releases). A reviewed M2 snapshot does not
 receive development PRs; topic branches continue to target `master`.
 
 ## Out of scope
 
-Engine.IO v3 in v2; JSONP polling; connection state recovery; permessage-deflate
-in v2; a server-sent events transport (one direction only; polling is the fallback);
+Engine.IO v3 in v2; JSONP polling; connection state recovery across servers, which needs an
+adapter that keeps sessions and packets in the broker (2.3R recovers on one server);
+permessage-deflate in v2; a server-sent events transport (one direction only; polling is the fallback);
 WebSocket over HTTP/3 (RFC 9220); WebTransport over HTTP/2; Redis sharded Pub/Sub, Cluster, Ring and replica-routed clients;
 cluster broadcast ACKs; NATS JetStream persistence; framework-specific integration
 packages; trace-context propagation through the Redis adapter.

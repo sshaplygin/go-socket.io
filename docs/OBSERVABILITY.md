@@ -538,9 +538,11 @@ DEBUG when `Namespace.OnError` gets the error, `socketio: packet dropped` and
 
 `socketio: unhandled error` without a hook is also the record of a CONNECT that a rule refused: `err` is
 `Invalid namespace`, that with the number of children at a reached `Max`, or the error of `Setup` or of
-the `AdapterFactory`, which the client does not get. It has no `sid` when the adapter of a removed
-namespace could not be closed, and when `Setup` or the factory failed after every CONNECT that waited
-for it had ended. A CONNECT that `ConnectTimeout` ended has only the `err` of `namespace connect`.
+the `AdapterFactory`, which the client does not get. A failure of `Setup` or of the factory has at
+least one such record, unless the server was shutting down by then. The record has no `sid` when no
+CONNECT is refused for the failure, because each one that waited has ended for another reason, and when
+the adapter of a removed namespace could not be closed. A CONNECT that `ConnectTimeout` ended has only
+the `err` of `namespace connect`.
 
 ### Records of the Go client
 

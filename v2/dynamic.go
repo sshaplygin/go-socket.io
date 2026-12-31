@@ -214,8 +214,9 @@ func (k *child) keep() {
 }
 
 // join returns the creation of the namespace called name for a CONNECT that r has matched, and enters
-// it: the one that there is, whoever has started it, or a new one of r. The error matches
-// ErrNamespaceClosed once shutdown has begun, else ErrUnknownNamespace, when r has no place.
+// it: the one that there is, whoever has started it, or a new one of r. A CONNECT that gets no namespace
+// from it calls unheard. The error matches ErrNamespaceClosed once shutdown has begun, else
+// ErrUnknownNamespace, when r has no place.
 func (s *Server) join(name string, r *rule) (*creation, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -232,6 +233,7 @@ func (s *Server) join(name string, r *rule) (*creation, error) {
 		c = s.startCreation(strings.Clone(name), &child{rule: r})
 	}
 	s.enter(c.child)
+	c.waits++
 	return c, nil
 }
 
@@ -407,7 +409,7 @@ func (t *connectTask) create(q *search) (n *Namespace, open bool) {
 		t.err = err
 		return nil, !errors.Is(err, ErrNamespaceClosed)
 	}
-	q.child = c.child
+	q.child, t.creation = c.child, c
 	if c.child != nil { // of an earlier rule, perhaps
 		t.pattern = c.child.rule.Pattern
 	}
@@ -451,9 +453,14 @@ func (t *connectTask) match(q *search) *rule {
 // chosen its name, which metrics must not have.
 func unmatched(cause error) error { return fmt.Errorf("%w: %w", ErrUnknownNamespace, cause) }
 
-// refuse answers a CONNECT that has found no namespace.
+// refuse answers a CONNECT that has found no namespace. When its creation has failed, a CONNECT that is
+// refused for that logs it (logRefused), else the last one that has waited for it, here, before a hook.
 func (t *connectTask) refuse() {
+	srv := t.s.ses.srv
 	t.rejected = t.s.ses.rejectSearch(t.q, reasonServerDisconnect, t.message) == searching
+	if t.creation != nil && srv.unheard(t.creation, t.rejected) {
+		srv.logFailure(t.q.name, t.creation.err)
+	}
 }
 
 func (t *connectTask) logRefused() {

@@ -81,6 +81,11 @@ type creation struct {
 
 	child *child          // nil for an ordinary namespace
 	after <-chan struct{} // closed once the removal of the last namespace of the name is reported; or nil
+
+	// Who logs the failure of a dynamic namespace (Server.unheard). Server.mu guards them.
+	waits  int  // CONNECT tasks that wait for the outcome and have not called unheard
+	heard  bool // one of them reports the failure
+	failed bool // before shutdown began
 }
 
 // NewServer validates opts and returns a server. It creates no namespace, "/"
@@ -394,12 +399,17 @@ func (s *Server) settle(c *creation, n *Namespace, adapter Adapter, err error) {
 	}
 	if s.fail(c, n, adapter, err, failed) {
 		defer s.logging.leave()
-		s.log.WarnContext(s.ctx, "socketio: unhandled error", "nsp", clip(n.label(), loggedName), "err", failed)
+		s.logFailure(n.name, failed)
 	}
 }
 
-// fail settles c without a namespace. It reports whether nobody waits for the failure of a dynamic
-// namespace, whose CONNECTs have ended meanwhile: the caller then logs it and leaves logging.
+// logFailure logs why the dynamic namespace called name was not created, when no CONNECT does it.
+func (s *Server) logFailure(name string, err error) {
+	s.log.WarnContext(s.ctx, "socketio: unhandled error", "nsp", clip(withoutPayload(name), loggedName), "err", err)
+}
+
+// fail settles c without a namespace. It reports whether a dynamic namespace has failed for which no
+// CONNECT waits any more: the caller then logs that and leaves logging. Else a CONNECT does (unheard).
 func (s *Server) fail(c *creation, n *Namespace, adapter Adapter, err, failed error) (unheard bool) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -410,15 +420,30 @@ func (s *Server) fail(c *creation, n *Namespace, adapter Adapter, err, failed er
 	} else {
 		c.err = failed
 		delete(s.namespaces, n.name)
-		if k := c.child; k != nil && !k.permanent {
-			k.rule.children--
-			if unheard = k.users == 0; unheard {
+		if k := c.child; k != nil {
+			if !k.permanent {
+				k.rule.children--
+			}
+			c.failed = true
+			if unheard = c.waits == 0; unheard {
 				s.logging.enter()
 			}
 		}
 	}
 	s.settled(c)
 	return unheard
+}
+
+// unheard ends the wait of a CONNECT task for c, which join has counted. reported tells that the task
+// reports the failure of c. The result tells that c has failed and none has reported it, this task being
+// the last: the caller then logs the failure. So a CONNECT that has ended for another reason, and whose
+// hook still runs, does not count as one that reports.
+func (s *Server) unheard(c *creation, reported bool) bool {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	c.waits--
+	c.heard = c.heard || reported
+	return c.failed && !c.heard && c.waits == 0
 }
 
 // settled wakes the callers that wait for c. mu is held.

@@ -438,6 +438,91 @@ func TestDynamicNamespaces(t *testing.T) {
 		require.Zero(t, f.counted("p"))
 	})
 
+	// One failure has at least one record, whatever the CONNECTs that wait for it do meanwhile. Setup
+	// fails when the test says so.
+	failing := func(t *testing.T, opts Options) (f *fixture, entered chan struct{}, fail func()) {
+		f = start(t, opts)
+		entered, release := make(chan struct{}), make(chan struct{})
+		goOn := sync.OnceFunc(func() { close(release) })
+		t.Cleanup(goOn)
+		f.rule(DynamicNamespace{Pattern: "p", Match: under("/x"), Setup: func(context.Context, *Namespace) error {
+			close(entered)
+			<-release
+			return errors.New("no database")
+		}})
+		return f, entered, func() {
+			t.Helper()
+			goOn()
+			require.Eventually(t, func() bool { return f.counted("p") == 0 }, waitFor, time.Millisecond)
+		}
+	}
+	record := []string{`WARN socketio: unhandled error nsp=/x err=socketio: namespace "/x": no database`}
+
+	// The CONNECT has its answer, and its hook runs when Setup fails.
+	t.Run("failure during ConnectEnd", func(t *testing.T) {
+		atDeadline(t, 50*time.Millisecond, func(t *testing.T, timeout time.Duration) bool {
+			ended, leave := make(chan error, 1), make(chan struct{})
+			goOn := sync.OnceFunc(func() { close(leave) })
+			defer goOn()
+			f, entered, fail := failing(t, Options{ConnectTimeout: timeout, Hooks: &Hooks{
+				ConnectEnd: func(_ context.Context, _ SocketInfo, err error, _ time.Duration) { ended <- err; <-leave },
+			}})
+			p := f.dial(nil)
+			p.send("0/x,")
+			require.Equal(t, "4/x,"+deadlineError, p.next())
+			require.ErrorIs(t, receive(t, ended), context.DeadlineExceeded)
+			if f.counted("p") == 0 {
+				return false // the deadline came before Setup
+			}
+			receive(t, entered)
+			fail()
+			require.Eventually(t, func() bool { return len(f.log.all()) > 0 }, waitFor, time.Millisecond, "a record while the hook runs")
+			goOn()
+			f.idle()
+			require.Equal(t, record, f.log.all())
+			return true
+		})
+	})
+
+	// The time of the CONNECT is over, and Setup fails before the task has ended the search.
+	t.Run("failure at the deadline", func(t *testing.T) {
+		atDeadline(t, 50*time.Millisecond, func(t *testing.T, timeout time.Duration) bool {
+			f, entered, fail := failing(t, Options{ConnectTimeout: timeout})
+			p := f.dial(nil)
+			p.send("0/x,")
+			require.Eventually(t, func() bool { return isClosed(entered) || len(p.packets) > 0 }, waitFor, time.Millisecond)
+			ses := f.session(p.conn.ID())
+			unlock := f.lock(&ses.mu)
+			if len(ses.searches) == 0 {
+				unlock()
+				return false // the deadline came before the test
+			}
+			f.waitStack("(*connectTask).create(", "(*session).rejectSearch(")
+			fail()
+			unlock()
+			require.Equal(t, "4/x,"+deadlineError, p.next())
+			f.idle()
+			require.Equal(t, record, f.log.all())
+			return true
+		})
+	})
+
+	// Of two CONNECTs one has left, and the other one has the record.
+	t.Run("failure for one of two", func(t *testing.T) {
+		f, entered, fail := failing(t, Options{ConnectTimeout: time.Hour})
+		p, other := f.dial(nil), f.dial(nil)
+		p.send("0/x,")
+		receive(t, entered)
+		other.send("0/x,")
+		f.used("/x", 2)
+		p.send("1/x,")
+		f.used("/x", 1)
+		fail()
+		require.Equal(t, "4/x,"+internalError, other.next())
+		f.idle()
+		require.Equal(t, record, f.log.all())
+	})
+
 	// A client that leaves out the comma has its credentials in the name. Nobody gets them when the
 	// namespace was not created, in the text of the error either, however the name is matched.
 	t.Run("credentials in the name", func(t *testing.T) {

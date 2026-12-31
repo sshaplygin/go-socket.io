@@ -332,22 +332,65 @@ func TestFactoryRetry(t *testing.T) {
 		}
 	})
 
-	// Another server of the same options can have the binding after the factory that the module wraps has failed.
+	// Another server of the same options can have the binding after the factory that the module wraps has failed,
+	// however it failed.
 	t.Run("release", func(t *testing.T) {
+		for name, fail := range map[string]func() (socketio.Adapter, error){
+			"error":      func() (socketio.Adapter, error) { return nil, broken },
+			"no adapter": func() (socketio.Adapter, error) { return nil, nil },
+			"no return":  func() (socketio.Adapter, error) { runtime.Goexit(); return nil, nil },
+		} {
+			t.Run(name, func(t *testing.T) {
+				synctest.Test(t, func(t *testing.T) {
+					calls := 0
+					opts, a := instrument(t, socketio.Options{Adapter: func(ctx context.Context, nsp *socketio.Namespace) (socketio.Adapter, error) {
+						if calls++; calls == 1 {
+							return fail()
+						}
+						return socketio.MemoryAdapter(ctx, nsp)
+					}}, Options{Authenticate: basic(t)})
+					if err := a.Start(bg, newServer(t, opts)); err == nil || name == "error" && !errors.Is(err, broken) {
+						t.Fatalf("first Start: %v", err)
+					}
+					srv := newServer(t, opts)
+					if err := a.Start(bg, srv); err != nil {
+						t.Fatalf("another server after the failure: %v", err)
+					}
+					p := open(t, srv)
+					p.send(login)
+					p.accepted(true)
+				})
+			})
+		}
+	})
+
+	// After Start the factory refuses a namespace of an earlier creation of the same server too, before the
+	// factory of the application runs.
+	t.Run("refused after Start", func(t *testing.T) {
 		synctest.Test(t, func(t *testing.T) {
 			calls := 0
 			opts, a := instrument(t, socketio.Options{Adapter: func(ctx context.Context, nsp *socketio.Namespace) (socketio.Adapter, error) {
-				if calls++; calls == 1 {
-					return nil, broken
-				}
+				calls++
 				return socketio.MemoryAdapter(ctx, nsp)
 			}}, Options{Authenticate: basic(t)})
-			if err := a.Start(bg, newServer(t, opts)); !errors.Is(err, broken) {
-				t.Fatalf("first Start: %v", err)
+			inner := opts.Adapter
+			var first *socketio.Namespace // of the creation that is given up
+			opts.Adapter = func(ctx context.Context, nsp *socketio.Namespace) (socketio.Adapter, error) {
+				if first == nil {
+					first = nsp
+					return nil, broken
+				}
+				return inner(ctx, nsp)
 			}
 			srv := newServer(t, opts)
+			if err := a.Start(bg, srv); !errors.Is(err, broken) {
+				t.Fatalf("first Start: %v", err)
+			}
 			if err := a.Start(bg, srv); err != nil {
-				t.Fatalf("another server after the failure: %v", err)
+				t.Fatalf("second Start: %v", err)
+			}
+			if adapter, err := inner(bg, first); !errors.Is(err, errBound) || adapter != nil || calls != 1 {
+				t.Errorf("a call after Start: %v, %v; %d calls of the factory of the application, want 1", adapter, err, calls)
 			}
 			p := open(t, srv)
 			p.send(login)
@@ -428,6 +471,51 @@ func TestFactoryRetry(t *testing.T) {
 		}
 	})
 
+	// A fallback to another adapter is bound when it is in the factory given to Instrument. In a factory
+	// around the returned one it builds a namespace that no Start takes and that admits nobody.
+	t.Run("fallback", func(t *testing.T) {
+		fallback := func(first socketio.AdapterFactory) socketio.AdapterFactory {
+			return func(ctx context.Context, nsp *socketio.Namespace) (socketio.Adapter, error) {
+				if adapter, err := first(ctx, nsp); err == nil {
+					return adapter, nil
+				}
+				return socketio.MemoryAdapter(ctx, nsp)
+			}
+		}
+		down := func(context.Context, *socketio.Namespace) (socketio.Adapter, error) { return nil, broken }
+		for _, inside := range []bool{true, false} {
+			t.Run(fmt.Sprint("inside ", inside), func(t *testing.T) {
+				synctest.Test(t, func(t *testing.T) {
+					var opts socketio.Options
+					var a *Admin
+					if inside {
+						opts, a = instrument(t, socketio.Options{Adapter: fallback(down)}, Options{Authenticate: basic(t)})
+					} else {
+						opts, a = instrument(t, socketio.Options{Adapter: down}, Options{Authenticate: basic(t)})
+						opts.Adapter = fallback(opts.Adapter)
+					}
+					srv := newServer(t, opts)
+					p := open(t, srv)
+					if inside {
+						if err := a.Start(bg, srv); err != nil {
+							t.Fatal(err)
+						}
+						p.send(login)
+						p.accepted(true)
+						return
+					}
+					for range 2 {
+						if err := a.Start(bg, srv); !errors.Is(err, errForeign) {
+							t.Errorf("Start: %v", err)
+						}
+					}
+					p.send(login)
+					p.expect(`44/admin,{"message":"invalid credentials"}`)
+				})
+			})
+		}
+	})
+
 	t.Run("context", func(t *testing.T) {
 		synctest.Test(t, func(t *testing.T) {
 			entered, leave := make(chan struct{}), make(chan struct{})
@@ -492,6 +580,9 @@ func TestStart(t *testing.T) {
 		}
 		if err := a.Start(bg, twin); !errors.Is(err, errBound) {
 			t.Errorf("a second server of the same options: %v", err)
+		}
+		if err := a.Start(bg, newServer(t, socketio.Options{})); !errors.Is(err, errForeign) {
+			t.Errorf("a server of other options while its own is bound: %v", err)
 		}
 		if err := a.Start(bg, srv); err != nil {
 			t.Fatal(err)

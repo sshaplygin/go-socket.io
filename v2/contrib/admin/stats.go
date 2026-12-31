@@ -187,6 +187,10 @@ type perSecond struct {
 const pollingTransport = "polling"
 
 // hooks returns the hooks of the counters. SessionOpen also keeps the session ID for the records.
+//
+// A log handler that ends its goroutine with runtime.Goexit in the record of one of these events
+// leaves the counters wrong: polling stays one too high after the record of a session open or of an
+// upgrade end, and the entry in sessions stays after that of a session close (ADMIN_UI.md, Lifecycle).
 func (c *counters) hooks() *engineio.Hooks {
 	return &engineio.Hooks{
 		SessionOpen: func(ctx context.Context, s engineio.SessionInfo) context.Context {

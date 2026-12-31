@@ -287,6 +287,11 @@ a command.
   bound beside it, and another server is still refused. `Start` takes the namespace that the
   server has. From then on the factory refuses every namespace, and a call of it that is still
   running for an earlier creation changes nothing, whenever it returns.
+- A fallback of the application, an adapter of its own when the broker cannot be reached, belongs
+  in the `Options.Adapter` that is given to `Instrument`. In a factory around the returned one it
+  gives the server a namespace whose binding the failed call has released: every `Start` then
+  returns `admin: the server was not built from the options that Instrument returned`, and the
+  middleware rejects every client for the life of the server.
 - After the factory it wraps has returned an adapter, the factory of the module does nothing
   that can fail, so it never returns an error while it holds an open adapter. An adapter
   that is returned into a shutdown is closed by the server (ROADMAP 2.2, *Shutdown*).
@@ -708,6 +713,10 @@ development mode, the transport of each session, and nothing else.
   `MaxDevelopmentClients` is free before that.
 - A hook or a log handler that ends the goroutine of the statistics with `runtime.Goexit` costs the
   clients one `server_stats` at most.
+- A log handler that ends its goroutine with `runtime.Goexit` in the record `engineio: session
+  open`, `engineio: upgrade end` or `engineio: session close` leaves the statistics wrong for the
+  life of the server: `pollingClientsCount` stays one too high after the first two, and the module
+  keeps the transport of the session after the last.
 - `Admin.Close` waits for a worker that may run `RedactData`, `RedactArguments` or a
   `MarshalJSON` of the application. It must not be called from one of them, nor from a hook or a
   log handler of the server, which can run on a goroutine that it waits for.
@@ -993,7 +1002,8 @@ type Admin struct{ /* unexported */ }
 // Start creates the admin namespace of srv and admits clients. It fails when NewServer did
 // not build srv from the options that Instrument returned, or when an earlier call
 // succeeded; after a failure it can be called again. ctx bounds the creation of the
-// namespace.
+// namespace. It also fails, each time, when a factory of the application around the returned
+// one has built the namespace although the returned one failed.
 func (a *Admin) Start(ctx context.Context, srv *socketio.Server) error
 
 // Close ends the admin clients, rejects later ones and waits until no goroutine of the
@@ -1091,7 +1101,7 @@ Stage 5L-B adds these tests to those of its table in [ROADMAP.md](ROADMAP.md); a
 | Subject | Stage | Test |
 | --- | --- | --- |
 | admission | B3 | `TestAdmission`: clients send CONNECT without credentials and a command while the application creates the namespace and `Start` runs: none is accepted and no command runs. The middleware of the module runs before one that the factory of the application registers, whose registration of `OnConnect` fails as a duplicate |
-| factory | B3 | `TestFactoryRetry`: the factory of the application fails once and then succeeds: the first `Start` returns its error, the second admits clients, and no adapter stays open. The same for a factory of the application around that of the module, with a second server that is refused before and after. A `Start` whose context ended while the factory ran succeeds when it is called again. `Namespace: "admin"` gives `/admin`. `TestInstrumentTwice`: `Instrument` on instrumented options returns an error; with a factory of the application between the two, `Server.Namespace` does |
+| factory | B3 | `TestFactoryRetry`: the factory of the application fails once and then succeeds: the first `Start` returns its error, the second admits clients, and no adapter stays open. The same for a factory of the application around that of the module, with a second server that is refused before and after. A `Start` whose context ended while the factory ran succeeds when it is called again. With a fallback to another adapter in the factory given to `Instrument`, `Start` succeeds; with it around the returned factory every `Start` fails and no client is admitted. `Namespace: "admin"` gives `/admin`. `TestInstrumentTwice`: `Instrument` on instrumented options returns an error; with a factory of the application between the two, `Server.Namespace` does |
 | login | B3 | `TestLoginDeadline`: an `AuthFunc` that waits for its context is answered with `invalid credentials` one second before `ConnectTimeout`; one that ignores it keeps its slot, and the fifth CONNECT of its session waits. A login with an empty or missing password never reaches `Authenticate`. A `BasicAuth` check whose turn comes too late does not run bcrypt |
 | statistics | B3 | `TestStatsTimer`, on a clock that the test controls: the `server_stats` that follows an admission has an empty `aggregatedEvents`; the next ones are two seconds apart, with none between them; a second client gets the same counts; none is sent after the last client left |
 | boundary | B1, B4 | the last observer (B1, `TestObserverChurn`) or development client (B4, `TestClientChurn`) leaves and the first one arrives, repeatedly, while sockets connect, join, leave and end: no deadlock, no duplicate, no missed change. `TestObserverBoundary` stops a change while it runs: `Observe` and `stop` return after it. `TestObserverSnapshotRunning`: no change completes while a snapshot copies the rooms |

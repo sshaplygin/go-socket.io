@@ -624,10 +624,11 @@ func TestObserverBoundary(t *testing.T) {
 			t.Error("a change that completed after Observe had returned was not observed")
 		}
 	})
-	for name, change := range map[string]func(*Socket){
-		"join": func(s *Socket) { _ = s.Join("a") },
-		"data": func(s *Socket) { SetData(s, 1) },
-		"end":  func(s *Socket) { _ = s.Disconnect() },
+	for name, change := range map[string]func(*Server, *Socket){
+		"connection": func(srv *Server, _ *Socket) { quietSocket(srv, "new", "/") },
+		"join":       func(_ *Server, s *Socket) { _ = s.Join("a") },
+		"data":       func(_ *Server, s *Socket) { SetData(s, 1) },
+		"end":        func(_ *Server, s *Socket) { _ = s.Disconnect() },
 	} {
 		t.Run("stop/"+name, func(t *testing.T) {
 			srv, _ := quietServer(t, Options{})
@@ -644,7 +645,7 @@ func TestObserverBoundary(t *testing.T) {
 			}})
 			require.NoError(t, err)
 			changed := make(chan struct{})
-			go func() { defer close(changed); change(s) }()
+			go func() { defer close(changed); change(srv, s) }()
 			receive(t, reporting)
 			waiting, stopped := waits(t, srv, stop)
 			close(resume)

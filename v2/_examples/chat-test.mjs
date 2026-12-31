@@ -2,7 +2,9 @@
 //
 // Each example is built with the race detector and started in its directory on a free port. The clients
 // use its page and its chat. Two stay connected, one of them over polling with a message that it has not
-// fetched. SIGTERM then has to end the example with status 0, after that message is fetched. Needs `npm ci` in this directory.
+// fetched. SIGTERM then has to end the example with status 0, after that message is fetched. Each example
+// then runs once more, with a client that never fetches its message: SIGTERM has to end it with status 0
+// and a warning. Needs `npm ci` in this directory.
 import assert from "node:assert/strict";
 import { execFileSync, spawn } from "node:child_process";
 import { once } from "node:events";
@@ -19,16 +21,19 @@ const DEADLINE_MS = 30_000;
 // The time between SIGTERM and the shutdown of graceful-shutdown.
 const DELAY_MS = 3_000;
 
+// How long the shutdown of an example waits for a client that does not fetch its messages.
+const DRAIN_MS = 10_000;
+
 // The arguments besides -addr, the path of the page where it is not "/", and the check of what else an
 // example shows, whose result, a function too, is called after SIGTERM. alice is a client that is connected.
 const flags = { "graceful-shutdown": ["-delay", `${DELAY_MS}ms`], pprof: ["-debug-addr", "127.0.0.1:0"] };
 const pages = { gf: "/public/", "gin-cors": "/public/", "gin-gonic": "/public/" };
 const extras = { "graceful-shutdown": notReady, pprof: profiles };
 
-function within(promise, what) {
+function within(promise, what, ms = DEADLINE_MS) {
   let timer;
   const late = new Promise((_, reject) => {
-    timer = setTimeout(() => reject(new Error(`no ${what} within ${DEADLINE_MS} ms`)), DEADLINE_MS);
+    timer = setTimeout(() => reject(new Error(`no ${what} within ${ms} ms`)), ms);
   });
   return Promise.race([promise, late]).finally(() => clearTimeout(timer));
 }
@@ -127,17 +132,86 @@ async function chat(url) {
   return alice;
 }
 
-// notReady checks that the example is ready until SIGTERM, and then serves its clients for DELAY_MS more.
-async function notReady({ url, alice, until }) {
+// notReady checks that the example is ready until SIGTERM, and that its shutdown comes DELAY_MS later or
+// more. stillServing has what the example does meanwhile.
+async function notReady({ url }) {
   assert.equal((await fetch(url + "/ready")).status, 200);
-  return async (start) => {
-    await until(/graceful-shutdown: not ready/);
-    assert.equal((await fetch(url + "/ready")).status, 503);
-    assert.equal(await within(alice.socket.emitWithAck("typing"), "acknowledgement after SIGTERM"), null);
-    await within(once(alice.socket, "disconnect"), "disconnect");
+  return async (start, disconnected) => {
+    await within(disconnected, "disconnect");
     const served = performance.now() - start;
     assert.ok(served >= DELAY_MS, `the shutdown came ${served} ms after SIGTERM`);
   };
+}
+
+// stillServing checks that graceful-shutdown is not ready after SIGTERM and serves its clients all the same.
+// The delay is longer than the test, which ends the example itself, so no pause of this process or of the
+// example lets the shutdown begin before the checks.
+async function stillServing(directory, binary) {
+  const { server, until, log } = start(directory, binary, ["-delay", "1h"]);
+  try {
+    const [, url] = await until(/^Listening on (http:\S+)$/m);
+    const alice = await connect(url, "websocket");
+    server.kill("SIGTERM");
+    await until(/graceful-shutdown: not ready/);
+    assert.equal((await fetch(url + "/ready")).status, 503);
+    assert.equal(await within(alice.socket.emitWithAck("typing"), "acknowledgement after SIGTERM"), null);
+    await connect(url, "polling"); // a new client too
+  } catch (err) {
+    process.stderr.write(log());
+    throw err;
+  } finally {
+    server.kill("SIGKILL");
+  }
+}
+
+// discards checks the end of an example with a client over polling that is gone and has a message in its
+// queue. The shutdown waits DRAIN_MS for it, and the example then ends with status 0 and a warning.
+async function discards(directory, binary) {
+  const name = basename(directory);
+  const { server, exited, until, log } = start(directory, binary, flags[name] ?? []);
+  try {
+    const [, url] = await until(/^Listening on (http:\S+)$/m);
+    await SilentClient.connect(url);
+    const alice = await connect(url, "websocket");
+    // The acknowledgement comes after the message is queued for all others.
+    assert.equal(await within(alice.socket.emitWithAck("new message", "lost"), "acknowledgement"), null);
+    server.kill("SIGTERM");
+    assert.deepEqual(await within(exited, `end of ${name}`, DRAIN_MS + DELAY_MS + DEADLINE_MS), [0, null]);
+    assert.match(log(), /shutdown: messages were discarded/);
+  } catch (err) {
+    process.stderr.write(log());
+    throw err;
+  } finally {
+    server.kill("SIGKILL");
+  }
+}
+
+// start runs the binary of an example in its directory on a free port. until waits until the output
+// matches the pattern, and log returns the output.
+function start(directory, binary, args) {
+  const server = spawn(binary, ["-addr", "127.0.0.1:0", ...args], { cwd: directory });
+  const exited = once(server, "close"); // after its last output
+  let log = "";
+  const more = new Set();
+  for (const output of [server.stdout, server.stderr]) {
+    createInterface({ input: output }).on("line", (line) => {
+      log += line + "\n";
+      for (const check of more) check();
+    });
+  }
+  const until = (pattern) => within(new Promise((done, failed) => {
+    const check = () => {
+      const found = pattern.exec(log);
+      if (found) {
+        more.delete(check);
+        done(found);
+      }
+    };
+    more.add(check);
+    check();
+    exited.then(([status]) => failed(new Error(`the example ended with status ${status}`)));
+  }), `output ${pattern}`);
+  return { server, exited, until, log: () => log };
 }
 
 // profiles checks that the profiles are on the second address and not on that of the chat.
@@ -151,33 +225,9 @@ async function profiles({ url, until }) {
   assert.equal((await fetch(url + "/debug/pprof/")).status, 404);
 }
 
-async function test(directory, scratch) {
+async function test(directory, binary) {
   const name = basename(directory);
-  const binary = join(scratch, name);
-  execFileSync("go", ["build", "-race", "-o", binary, "."], { cwd: directory, stdio: "inherit" });
-  const server = spawn(binary, ["-addr", "127.0.0.1:0", ...(flags[name] ?? [])], { cwd: directory });
-  const exited = once(server, "close"); // after its last output
-  let log = "";
-  const more = new Set();
-  for (const output of [server.stdout, server.stderr]) {
-    createInterface({ input: output }).on("line", (line) => {
-      log += line + "\n";
-      for (const check of more) check();
-    });
-  }
-  // until waits until the output matches the pattern.
-  const until = (pattern) => within(new Promise((done, failed) => {
-    const check = () => {
-      const found = pattern.exec(log);
-      if (found) {
-        more.delete(check);
-        done(found);
-      }
-    };
-    more.add(check);
-    check();
-    exited.then(([status]) => failed(new Error(`the example ended with status ${status}`)));
-  }), `output ${pattern}`);
+  const { server, exited, until, log } = start(directory, binary, flags[name] ?? []);
   try {
     const [, url] = await until(/^Listening on (http:\S+)$/m); // the first is that of the chat
 
@@ -192,17 +242,17 @@ async function test(directory, scratch) {
     const disconnected = once(alice.socket, "disconnect");
     const start = performance.now();
     server.kill("SIGTERM");
-    await signalled?.(start);
+    await signalled?.(start, disconnected);
     assert.equal((await within(disconnected, "disconnect"))[0], "transport close");
     // The shutdown has begun, and HTTP has to serve until the message is fetched.
     const last = JSON.stringify(["new message", { username: "alice", message: "last" }]);
     assert.equal((await within(silent.poll(), "answer to the last poll"))[0], `42${last}`);
     assert.deepEqual(await within(exited, "end of the example"), [0, null]);
-    assert.match(log, /chat: disconnected.* reason="client namespace disconnect"/);
-    assert.match(log, /chat: disconnected.* reason="server shutting down"/);
-    assert.doesNotMatch(log, /messages were discarded/);
+    assert.match(log(), /chat: disconnected.* reason="client namespace disconnect"/);
+    assert.match(log(), /chat: disconnected.* reason="server shutting down"/);
+    assert.doesNotMatch(log(), /messages were discarded/);
   } catch (err) {
-    process.stderr.write(log);
+    process.stderr.write(log());
     throw err;
   } finally {
     server.kill("SIGKILL");
@@ -211,10 +261,16 @@ async function test(directory, scratch) {
 
 const scratch = mkdtempSync(join(tmpdir(), "chat-test-"));
 try {
-  for (const example of process.argv.slice(2)) {
-    console.log(`==> ${example} with socket.io-client 4`);
-    await test(resolve(example), scratch);
+  const examples = process.argv.slice(2).map((example) => [resolve(example), join(scratch, basename(example))]);
+  for (const [directory, binary] of examples) {
+    console.log(`==> ${basename(directory)} with socket.io-client 4`);
+    execFileSync("go", ["build", "-race", "-o", binary, "."], { cwd: directory, stdio: "inherit" });
+    await test(directory, binary);
+    if (basename(directory) === "graceful-shutdown") await stillServing(directory, binary);
   }
+  // At the same time, because each of them waits DRAIN_MS.
+  console.log("==> the shutdown with a client that is gone");
+  await Promise.all(examples.map(([directory, binary]) => discards(directory, binary)));
 } catch (err) {
   console.error(err);
   process.exitCode = 1;

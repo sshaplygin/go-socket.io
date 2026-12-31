@@ -6,7 +6,6 @@ import (
 	"fmt"
 	"net/http"
 	"os"
-	"os/exec"
 	"runtime"
 	"strings"
 	"sync"
@@ -323,24 +322,13 @@ func TestCreationPanic(t *testing.T) {
 	if name := os.Getenv(creationPanicCase); name != "" {
 		panicInCreation(t, name)
 	}
+	cases := map[string]string{}
 	for _, code := range []string{"Setup", "factory", "error of the factory"} {
 		for _, waits := range []string{"nobody", "CONNECT", "Server.Namespace"} {
-			name := code + "/" + waits
-			t.Run(name, func(t *testing.T) {
-				ctx, cancel := context.WithTimeout(bg, time.Minute) // only a hang reaches it
-				defer cancel()
-				cmd := exec.CommandContext(ctx, os.Args[0], "-test.run=^TestCreationPanic$")
-				cmd.Env = append(os.Environ(), creationPanicCase+"="+name)
-				out, err := cmd.CombinedOutput()
-				require.NoError(t, ctx.Err(), "the process went on: %s", out)
-				var exit *exec.ExitError
-				require.ErrorAs(t, err, &exit)
-				require.Equal(t, 2, exit.ExitCode(), "%s", out)
-				require.Contains(t, string(out), "panic: "+name)
-				require.NotContains(t, string(out), applicationCalled)
-			})
+			cases[code+"/"+waits] = code + "/" + waits
 		}
 	}
+	requirePanics(t, creationPanicCase, cases, applicationCalled)
 }
 
 // applicationCalled is printed for a call of the application behind the panic.

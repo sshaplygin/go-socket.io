@@ -223,10 +223,11 @@ described in [PROTOCOL.md](PROTOCOL.md#engineio-protocol-v3).
   `UPGRADE` has paused polling, has the earliest of the three: over HTTP/1.1 `net/http` reads up to 256 KiB
   of the rest before the answer leaves, and the connection ends when that is not there in time. A POST that
   no polling session gets, for example with an unknown `sid` or one that has been upgraded, has
-  `pingInterval + pingTimeout` from its refusal for it, without `RequestBodyTimeout`, or `ReadTimeout` when
-  that is earlier. The server cannot tell when a request began, from where `net/http` counts `ReadTimeout`:
-  a refused POST can end later than that by the time that its head took. Over HTTP/2 the answer leaves at
-  once, and a bound ends its own stream only.
+  `ReadTimeout` for it, or `pingInterval + pingTimeout` from its refusal when there is no `ReadTimeout`;
+  `RequestBodyTimeout` is not for it. `net/http` counts `ReadTimeout` from the start of a request, which a
+  session cannot tell: when its own bound and `ReadTimeout` come close together, a POST that a polling
+  session refuses can end later than `ReadTimeout` by the time that its head took. Over HTTP/2 the answer
+  leaves at once, and a bound ends its own stream only.
 
   A middleware can replace `Request.Body` with one that ends before the request does. The POST is then
   accepted, and the rest of the request has `RequestBodyTimeout` and the read deadline of the session.

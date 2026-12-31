@@ -689,9 +689,10 @@ are recorded in Git commits and PRs; see the [contribution policy](../CONTRIBUTI
   `http.Server.ReadTimeout` when the POST had the content type `application/octet-stream`, announced more
   than `MaxPayload`, or came for a session that was closed, unknown or upgraded, and
   `http.Server.Shutdown` waited for it. Such a connection now ends at the read deadline of the session or
-  after `RequestBodyTimeout`, and for a POST that no session gets after `pingInterval + pingTimeout`;
-  `ReadTimeout` applies when it is earlier. This needs a `ResponseWriter` that supports `SetReadDeadline`:
-  behind a middleware whose wrapper has no `Unwrap` method only `ReadTimeout` ends such a connection.
+  after `RequestBodyTimeout`, or at `ReadTimeout` when that is earlier. For a POST that no session gets it
+  ends at `ReadTimeout`, or after `pingInterval + pingTimeout` without one. This needs a `ResponseWriter`
+  that supports `SetReadDeadline`: behind a middleware whose wrapper has no `Unwrap` method only
+  `ReadTimeout` ends such a connection.
 - A polling session whose `ConnInitor` runs longer than `pingTimeout` stays open. Before, it ended with
   `ping timeout` before its first `PING`.
 - The records `socketio: unhandled error`, at WARN, and `socketio: packet dropped`, at DEBUG, of every

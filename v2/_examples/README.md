@@ -18,14 +18,16 @@ Start an example in its own directory, because the chat takes its page from `../
 | `graceful-shutdown` | the chat behind a load balancer: after SIGTERM `/ready` answers 503, and the shutdown follows after `-delay` |
 | `pprof` | the chat, with the profiles of the process at `/debug/pprof/` on `-debug-addr` (`127.0.0.1:8001`) |
 | `dockerize-default-http` | the chat in a [Docker image](dockerize-default-http/README.md) |
+| `client` | the [Go client](#the-go-client) in the chat of another example |
 | [`gradual-migration`](gradual-migration/README.md) | one server for the clients of v1 and v2, for an application that cannot update all clients at once |
 | [`admin`](admin/README.md) | a server with the official Socket.IO Admin UI beside it |
 | [`observability`](observability/README.md) | OpenTelemetry traces, metrics and trace IDs in the log records |
 
-Three examples do not build yet, because they are written against the v1 API: `client` waits for the Go
-client of v2, and `redis-adapter` and `redis-adapter-unix-socket` for its Redis adapter
-([docs/ROADMAP.md](../../docs/ROADMAP.md), 2.3C and stage 4b). The [examples of v1](../../_examples/README.md)
-have them for v1.
+`smoke` has no program, but a [test](#tests) of the others.
+
+`redis-adapter` and `redis-adapter-unix-socket` do not build yet: they are written against the v1 API and
+wait for the Redis adapter of v2 ([docs/ROADMAP.md](../../docs/ROADMAP.md), stage 4b). The
+[examples of v1](../../_examples/README.md) have them for v1.
 
 ## The chat
 
@@ -48,6 +50,27 @@ from that in `default-http`, so change all of them together.
 the output with `Listening on http://` has the address. An example ends with status 0 on SIGINT and
 SIGTERM, and panics when it fails.
 
+## The Go client
+
+`client` adds a user to the chat of a running example, sends one message, waits for its acknowledgement
+and prints the events of the chat:
+
+```sh
+cd v2/_examples/client
+go run . -addr http://127.0.0.1:8000 -name gopher -message hello
+```
+
+- **The server restarts.** The client reconnects, by default without end, and adds its user again, because
+  each connection is a new socket for the server.
+- **The server rejects the client.** The path of `-addr` is the namespace, so
+  `-addr http://127.0.0.1:8000/missing` shows it: the program prints `rejected: Invalid namespace` and
+  panics with the error. It fails in the same way when no server answers the first connection or when
+  the server disconnects it.
+- **SIGINT or SIGTERM.** The client leaves the chat and the program ends with status 0.
+
+The [reference of package client](https://pkg.go.dev/github.com/sshaplygin/go-socket.io/v2/client) has
+the options and callbacks.
+
 ## Tests
 
 In `v2/`, with Node and golangci-lint:
@@ -63,3 +86,7 @@ websocket and with the upgrade, and ends it with SIGTERM. For one example:
 ```sh
 node v2/_examples/chat-test.mjs v2/_examples/gin-gonic
 ```
+
+`TestFrameworkSmoke` in `smoke/` starts `default-http`, `gin-gonic`, `go-echo`, `iris` and `gf`, logs in to
+each with the Go client over websocket and ends it with SIGTERM. `TestClientExample` does the same with
+`client`, once for each signal. Both skip on Windows, which has no such signal.

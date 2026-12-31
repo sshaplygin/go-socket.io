@@ -40,6 +40,7 @@ func TestSessionDeadlineAfterRestart(t *testing.T) {
 			PingInterval: interval, PingTimeout: timeout,
 		}, slog.New(logtest.NewRecorder()))
 		require.NoError(t, err)
+		defer func() { _ = s.Close() }()
 		require.NoError(t, s.InitSession())
 		errs := readUntilError(s)
 		require.Equal(t, packet.OPEN, conn.receive(t).pt)
@@ -58,7 +59,7 @@ func TestSessionDeadlineAfterRestart(t *testing.T) {
 		done := make(chan struct{})
 		go func() { defer close(done); s.upgrading("websocket", next) }()
 		probe(t, next)
-		time.Sleep(timeout / 2)
+		time.Sleep(timeout / 2) // after the session has sent its NOOP to the connection that it leaves
 		next.send(t, packet.UPGRADE)
 		<-done
 		moved(next)

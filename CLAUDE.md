@@ -25,6 +25,7 @@ internal tests live beside the implementation they verify.
 | `v2/` | Independent API and runtime work; contracts in `docs/API.md` |
 | `v2/contrib/otel/` | OpenTelemetry traces and metrics of a v2 server; its own module |
 | `v2/contrib/admin/` | The Socket.IO Admin UI on a v2 server; its own module. `testdata/` has the recorded packets and pins the npm packages, `browsertest/` the tests with the UI in headless Chrome (tag `browsertest`) |
+| `v2/cmd/socketio-migrate/` | Tool that rewrites a project on the v1 module into v2 code; its own module with a Go 1.22 floor. `internal/migrate/testdata/` has the subjects and goldens (`go test ./internal/migrate -update` writes them) |
 | `v2/_examples/admin/` | A server and the pinned Admin UI in Docker Compose; its own module |
 | `v2/_examples/observability/` | Chat on the v2 API with a collector, Jaeger and `/metrics`; its own module |
 
@@ -78,7 +79,9 @@ gate fails under wasm. `bench-browser` runs `BenchmarkBrowserConnect` of
 and failure checks. Both targets also fail when `--- FAIL` appears anywhere in the output,
 because `go test` exits 0 when a benchmark fails in a repetition after the first.
 For v2, use `make -C v2 <target>`; `graph`, `freeze` and `fixtures` check its API
-contract, and `experiments` and `contrib` lint and test its standalone modules. `conformance` runs the
+contract, and `experiments`, `contrib` and `migrate` lint and test its standalone modules. `migrate` also
+builds the rewritten subjects of `v2/cmd/socketio-migrate` with the v2 module and fails with a Go older
+than that module requires. `conformance` runs the
 official Engine.IO v4 and Socket.IO v5 test suites and cases of `socket.io-client` 4 against the
 v2 server under Node, and compares the handshake of a socket with that of `socket.io` 4, after
 `conformance-deps` has installed the pinned npm packages. `examples`
@@ -118,7 +121,10 @@ never add a package to the native test jobs. `contrib_v2` selects the `contrib-v
 (`make -C v2 contrib` on Linux, part of `ci-ok`) on a full run, for every change under
 `v2/contrib/` except Markdown and for a change of the code of a v2 package, against which these modules
 build. The same changes, and those of `v2/_examples/`, set `examples_v2` for the `examples-v2` job
-(`make -C v2 examples`). `browser_v2` selects the `test-v2-browser` job (`make -C v2 admin-browser` on
+(`make -C v2 examples`). `migrate_v2` selects the `migrate-v2` job (part of `ci-ok`: `make -C v2 migrate`
+with the stable Go, and the tests of `v2/cmd/socketio-migrate` with Go 1.22, which skip the build with v2) on a
+full run, for every change under `v2/cmd/socketio-migrate/` except Markdown and for a change of the code
+of a v1 or v2 package, against which its goldens are type-checked. `browser_v2` selects the `test-v2-browser` job (`make -C v2 admin-browser` on
 Linux, part of `ci-ok`) on a full run, for every change under `v2/contrib/admin/` except Markdown and for a
 change of the code of a v2 package. `conformance_v2` selects the `conformance-v2`
 job (`make -C v2 conformance` on Linux, part of `ci-ok`) on a full run and when a change

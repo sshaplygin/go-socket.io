@@ -10,6 +10,12 @@ are recorded in Git commits and PRs; see the [contribution policy](../CONTRIBUTI
 
 ### Added
 
+- `cmd/socketio-migrate`, a module of its own (roadmap 2.5M, stage T1): `go run` of it with `-fix` rewrites
+  the imports, the server and engine options, `Conn`, the IDs of the sockets, `Join`, `Leave`,
+  `Disconnect`, `Of` and the `To` and `Except` of a namespace of a project on the v1 module into v2 code.
+  Every other use of a v1 declaration, such as the callbacks, events, acknowledgements, the client,
+  `Serve` and `Close`, gets a diagnostic and does not build with v2. `make migrate` lints and tests the
+  tool, and builds its rewritten test subjects with the v2 module.
 - `_examples/admin`, the tests of `contrib/admin` with the official Admin UI 0.5.1 in a headless Chrome
   (`make admin-browser`) and `BenchmarkAdmin` (roadmap stage 5, B5). The example has a server, a page with
   rooms and the unchanged UI in Docker Compose.

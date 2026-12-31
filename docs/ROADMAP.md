@@ -59,8 +59,8 @@ client, so M3A can be accepted before M3. No tag precedes M3: its content and re
 [Milestones](#milestones), the client, the features of 2.3F and the tool included.
 2.5M writes its own module `cmd/socketio-migrate`, its CI job (the workflow job, its
 change-classifier entry and its place in `ci-ok`) and the `CLAUDE.md` layout row of the
-module, and joins no earlier gate: its T1 may start during 2B, 2C-S or 2C-C, each of its goldens
-using only declarations already on `master`, T2 starts once the 2.3S, 2.3C and 2.3F declarations it targets are on `master`,
+module, and joins no earlier gate: its T1 needs the declarations of 2B and 2C-S, T2 starts once the
+2.3S, 2.3C and 2.3F declarations it targets are on `master`,
 and T3 belongs to 2F (2.5M).
 
 ### Stages to the single server with Admin UI
@@ -2380,7 +2380,10 @@ and `-diff` that rewrites a v1 project into v2 code. It is the nested module
 `github.com/sshaplygin/go-socket.io/v2/cmd/socketio-migrate` with its own `go.mod`, so
 `x/tools` stays out of the v2 module's `go.mod`; `x/tools` is pinned to a release whose
 `go.mod` declares at most `go 1.22` (v0.30.0 does), keeping the Go 1.22 floor. Its `go.mod`
-has no `replace` directive, because `go run` with a version refuses one. It imports neither
+has no `replace` directive, because `go run` with a version refuses one. The go command that
+runs it has to be at least as new as the `go` directive of the project, and because
+`go run <package>@<version>` selects the toolchain of the tool, a user of an older local Go
+names one with `GOTOOLCHAIN`. It imports neither
 the v1 nor the v2 module: it matches v1 objects by import path in the type information of
 the project, which must build on v1 when the tool runs. The v1 import paths are
 `github.com/sshaplygin/go-socket.io` and every package below it outside `v2/`. A package
@@ -2393,20 +2396,33 @@ rewrite, because the upstream API differs from v1. Users preview the edits with
 module version `v0.X.Y` or `v1.X.Y`, since the module path has no `/vN` suffix; the git
 tag that publishes it is `v2/cmd/socketio-migrate/v0.X.Y` (*Repository layout*), created
 only on the owner's instruction. All analyzers apply in one `-fix` pass with edits that do
-not overlap. A rewrite the tool cannot finish leaves an undefined identifier
-`TODO_socketio_migrate_<reason>`, so the build fails exactly there. Every diagnostic links
+not overlap: one hidden analyzer, `socketioplan`, runs the rules in order and merges their
+edits, and each public analyzer reports the findings of its rule. It exports a package fact,
+which makes the driver type-check the dependencies from their source, because x/tools v0.30.0
+cannot read the export data of Go 1.27. A rewrite the tool cannot finish leaves an undefined
+identifier `TODO_socketio_migrate_<reason>`, so the build fails exactly there. The same holds
+for a declaration that the tool does not rewrite and whose name v2 also has, with another
+meaning or signature, for example `Conn.Context` or `Server.Close`: the name becomes
+`TODO_socketio_migrate_<name>`, so that no such use builds by accident. A file that uses cgo
+or has line directives, and a file that the current `GOOS`, `GOARCH` or build tags leave out,
+is not rewritten; the first has a category C diagnostic. Every diagnostic links
 a `docs/MIGRATION.md` anchor. Categories:
 
 - A, mechanical fix: import paths; `socketio.Conn` to `*socketio.Socket`; `Room` and
   `SocketID` conversions; literal `With*` option lists to `Options` and `engineio.Options`
-  literals (`WithMaxHTTPBufferSize` to `MaxPayload`, `WithWriteBufferSize` to
-  `OutboundQueueGroups`); removal of `engineio.WithCookieEnabled(false)`, which is the v2
+  literals (`WithMaxHTTPBufferSize` to `MaxPayload`, with a category B
+  diagnostic about `MaxEventBytes` above 1 MiB or for a value that is not constant,
+  `WithWriteBufferSize` to `OutboundQueueGroups`); of an option that occurs twice the last one, and
+  none for a constant that selects the default; removal of `engineio.WithCookieEnabled(false)`,
+  which is the v2
   behaviour, and of `engineio.WithCORS(false)`, whose behaviour the v2 default has whether
   or not a transport sets `CheckOrigin` (2.1 E2b); `Of` and namespace strings to
   `Server.Namespace(ctx, name)`, one variable per server and namespace string in a
-  function declaration, declared in its body before the statement of the first use and
-  reused by the function literals inside it (in the innermost block that encloses every
-  use, when the server value is not in scope in the body); the namespace callbacks, socket accessors,
+  function declaration, declared in the innermost block that encloses every use, before the
+  statement of the first one, where a function literal counts as the statement that has it, and
+  reused by the function literals inside it, so that a namespace of one branch is not created
+  in the other; a variable that already has the result of `Of` keeps its name; the namespace
+  callbacks, socket accessors,
   `Count`, `RoomLen` and `To` of 2.3 *v1 continuity*; `Conn.Namespace()` to the `Name()` of
   the namespace on which the enclosing callback or handler is registered (category C where
   there is none); `Context` and `SetContext` to `Data` and `SetData`; the client
@@ -2462,10 +2478,15 @@ a `docs/MIGRATION.md` anchor. Categories:
   client upgrade, reported once per package that imports a v1 package, at the first v1
   import of its first file in file-name order. Every v1 declaration the categories above do not
   list is category C, with a diagnostic linking the MIGRATION.md mapping table and the
-  code left as it is, for example `Conn.Request`, `Conn.EngineConn`, an `AckFunc` handler
+  code left as it is, apart from the names that v2 also has (above), for example `Conn.Request`,
+  `Conn.EngineConn`, an `AckFunc` handler
   parameter, `Server.ForEach`, `Rooms`, `ClearRoom`, `Remove` and `Engine`, and the options
   `WithAdapter`, `WithHooks`, `WithUpgrades`, `WithSessionIDGenerator`, `WithRequestChecker`
-  and `WithConnInitor`.
+  and `WithConnInitor`. An option of category C in a literal list stays in the `Options` literal
+  as the value of the field `TODO_socketio_migrate_option`. A package without a rewritten
+  counterpart in v2 (`adapter`, `adapter/redis`, `client`, `engineio/client`,
+  `engineio/parser`, `engineio/transport/browser`, `parser`) keeps its v1 import with one
+  diagnostic per file.
 
 *Errors and contexts.* v2 adds error results that v1 did not have. For a construction or
 registration call (`NewServer`, `Server.Namespace`, `Handle`,
@@ -2517,10 +2538,11 @@ The diagnostic at the adapter names both changes.
 as v1 did; `Close` returns `Socket.Close()`; the accessors map as in category A. A method
 without a v2 target gets `TODO_socketio_migrate_conn_<method>`.
 
-Staging: T1 (imports, options, `Conn`, IDs and the frozen room operations `Join`, `Leave`
-and `Namespace.To`/`Except`) may start before 2.3S; a T1 golden uses only declarations
-already on `master` when it merges, so the `MaxPayload` rule and its golden wait for 2.1
-E2a. T2 (events, acks, the callbacks, the 2.3S accessors `RoomLen`, `Rooms`, `LeaveAll`,
+Staging: T1 has the imports, the options with `MaxPayload`, `Conn`, the IDs, `Join`,
+`Leave`, `Disconnect`, `Of` and `Namespace.To`/`Except`, the googollee diagnostic, and the
+category C diagnostic of every other v1 declaration, so that a project that uses one gets
+no wrong edit; a later stage takes a declaration out of that rule by a rule that runs before it. T2
+(events, acks, the callbacks, the 2.3S accessors `RoomLen`, `Rooms`, `LeaveAll`,
 `Socket.To`, `Count` and `Data`, the client, `Serve` and `Close`, the generated adapter)
 starts once the 2.3S, 2.3C and 2.3F declarations it targets are on `master`; *Errors and
 contexts* applies from the stage that rewrites each call; T3 (category C and the corpus) runs in 2F with 2.5D. DoD: `analysistest` golden
@@ -2543,7 +2565,10 @@ must fail, and every error of its type check, run with `go/types` so that all er
 collected and not only the first, lies on a line within the source range of such an
 identifier or of the node a category C diagnostic reports; an error that follows from a
 value left unconverted there (a later use of a variable declared in that range) is matched
-by listing the line of that use in the golden, and an error on any other line fails;
+by listing the line of that use in the golden, and an error on any other line fails. The
+category C notices that no code breaks on (the JavaScript client upgrade, `EIO=3` literals)
+do not make a build fail and are left out of that rule. The harness needs the Go version of the
+v2 module: it skips itself on an older one, and the stable Go run fails when it is skipped;
 from T3, when 2.5D has created
 `docs/MIGRATION.md`, a test that every diagnostic anchor exists there (T1 and T2 name their
 anchors in their golden files, and T3 adds the sections); a corpus test that runs the tool
@@ -2568,8 +2593,9 @@ conversion site. The expected diagnostics are in a golden file, and the only cat
 diagnostics are the JavaScript client upgrade, one per package, and `EIO=3` literals. The corpus test also runs the ported gin-gonic server: 1 s after
 startup a polling handshake and a CONNECT to `/` succeed and the process is still running,
 and after its context is cancelled it exits with status 0 within 15 s. A CI job of its own
-runs the `analysistest` goldens and the build harness on Go 1.22, with `GOTOOLCHAIN=local`
-so that no newer toolchain is selected, and on the stable Go. The corpus test runs on the
+runs the `analysistest` goldens on Go 1.22, with `GOTOOLCHAIN=local`
+so that no newer toolchain is selected, and the goldens with the build harness on the stable Go. The
+corpus test runs on the
 stable Go only, because its inputs do not build with Go 1.22: `_examples/gin-gonic`
 declares `go 1.26.0` and requires `gin` v1.12.0, whose `go.mod` declares `go 1.25.0`, and
 the lab declares `go 1.25.0`. It skips itself on a toolchain older than the highest `go`

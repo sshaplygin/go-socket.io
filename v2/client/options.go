@@ -249,10 +249,16 @@ func resolve(opts []Option) (*options, error) {
 		case nil:
 			return nil, errNoTransport
 		case *websocket.Transport:
+			if t == nil {
+				return nil, errNoTransport
+			}
 			c := *t
 			c.MaxPayload = size
 			o.transports[i] = &c
 		case *polling.Transport:
+			if t == nil {
+				return nil, errNoTransport
+			}
 			c := *t
 			c.MaxPayload = size
 			o.transports[i] = &c

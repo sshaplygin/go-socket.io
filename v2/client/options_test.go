@@ -42,7 +42,9 @@ func TestNew(t *testing.T) {
 		require.Error(t, err)
 		_, err = New("http://host/a,b")
 		require.ErrorContains(t, err, `"/a,b" cannot be the name`)
-		for _, transports := range [][]transport.Transport{{}, {websocket.Default, nil}} {
+		for _, transports := range [][]transport.Transport{
+			{}, {websocket.Default, nil}, {(*websocket.Transport)(nil)}, {(*polling.Transport)(nil)},
+		} {
 			_, err = New("http://host", WithTransports(transports...))
 			require.ErrorIs(t, err, errNoTransport)
 		}

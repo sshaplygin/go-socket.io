@@ -128,7 +128,8 @@ func TestPongInOverlappingPost(t *testing.T) {
 
 	_, body := request(t, http.MethodGet, u, "", nil)
 	require.Equal(t, "2", body)
-	<-sent // the client can have the PING before its write returns, which fails when the session ends, and closes it
+	// The client can have the PING before its write returns, which fails when the session ends, and closes it.
+	receive(t, sent, "end of the write of the PING")
 	status, _ := request(t, http.MethodPost, u, "3", nil)
 	require.Equal(t, http.StatusBadRequest, status)
 
@@ -136,7 +137,11 @@ func TestPongInOverlappingPost(t *testing.T) {
 	require.NoError(t, err)
 	require.NoError(t, r.Close())
 	require.Equal(t, http.StatusOK, <-first)
-	_, _, err = conn.NextReader()
-	require.ErrorContains(t, err, "data request overlap from client")
+	last := make(chan error, 1)
+	go func() {
+		_, _, err := conn.NextReader()
+		last <- err
+	}()
+	require.ErrorContains(t, receive(t, last, "end of the session"), "data request overlap from client")
 	require.Equal(t, "transport error", conn.(engineio.Lifecycle).CloseReason())
 }

@@ -1540,21 +1540,23 @@ nsp.OnRaw(func(ctx context.Context, s *socketio.Socket, e socketio.RawEvent) err
     call, it returns nil with no effect.
   - *Offset argument.* A server with connection state recovery, Node's
     `connectionStateRecovery` or 2.3R, answers a CONNECT with a `pid` beside the `sid` and
-    appends an offset, a string, as the last argument of every event it stores: an Event
-    without an ack ID and without attachments that is not volatile. A typed handler would
-    fail on each of them with the arity error of *Events without a payload*. On a namespace
-    connection whose CONNECT ack had a string `pid`, such an Event whose descriptor codec
-    returns an error matching `parser.ErrArity` is therefore decoded once more without its
-    last argument when that is a string, and the handler runs with the result; an error of
-    the second decoding reaches `OnError` as the first would. The handlers of `NewEvent[T]`
-    and `Args2` so get the arguments the server application emitted, a `struct{}`
-    descriptor ignores the offset as it ignores every argument, and `OnRaw` gets the
-    arguments as received, the offset included. The rule applies to nothing else: not to an
-    Event with an ack ID, to one with attachments or to an acknowledgement, which carry no
-    offset, and not when the ack had no `pid`. The client cannot tell an offset from an
-    argument: a stored event emitted with one argument fewer than its descriptor takes is
-    decoded with the offset as the last one when that one accepts a string. 2.3C sends no
-    `pid` back, so each reconnection gets a new session; 2.3R adds the recovery.
+    appends an offset, a string, as the last argument of every event it stores: in Node an
+    Event without an ack ID that is not volatile, with attachments or without. A typed handler
+    would fail on each of them with the arity error of *Events without a payload*. On a
+    namespace connection whose CONNECT ack had a string `pid`, an Event without an ack ID whose
+    descriptor codec returns an error matching `parser.ErrArity` is therefore decoded once more
+    without its last argument when that is a string, and the handler runs with the result; an
+    error of the second decoding reaches `OnError` as the first would. The attachments of the
+    other arguments stay in their places, and a trailing attachment is never taken for an
+    offset, because its placeholder is an object. The handlers of `NewEvent[T]` and `Args2` so
+    get the arguments the server application emitted, a `struct{}` descriptor ignores the
+    offset as it ignores every argument, and `OnRaw` gets the arguments as received, the
+    offset included. The rule applies to nothing else: not to an Event with an ack ID or to an
+    acknowledgement, which carry no offset, and not when the ack had no `pid`. The client
+    cannot tell an offset from an argument: a stored event emitted with one argument fewer than
+    its descriptor takes is decoded with the offset as the last one when that one accepts a
+    string. 2.3C sends no `pid` back, so each reconnection gets a new session; 2.3R adds the
+    recovery.
 
   Acceptance, its server part of the 2C-S join and its client part of the 2C-C join, under
   `-race` with the goroutine check at cleanup of the
@@ -1636,9 +1638,10 @@ nsp.OnRaw(func(ctx context.Context, s *socketio.Socket, e socketio.RawEvent) err
   exactly the maximum at `n = 64` and `n = 1000` for each factor; `Close` during a backoff
   returns at once and leaves no goroutine, and `Close` on a new client, on an ended one and
   called twice returns nil; against a Node `socket.io` 4.8.4 server with
-  `connectionStateRecovery`, the handlers of `NewEvent[string]`, `Args2` and `struct{}`
-  descriptors get the arguments the server emitted, `OnRaw` gets them with the offset as
-  the last one, and an event emitted with one argument too many reaches `OnError` as an
+  `connectionStateRecovery`, the handlers of `NewEvent[string]`, `NewEvent[Binary]`, `Args2`
+  and `struct{}` descriptors get the arguments the server emitted, the bytes of the
+  attachments included, `OnRaw` gets them with the offset as the last one, and an event
+  emitted with one argument too many, with attachments or without, reaches `OnError` as an
   arity error; against the same server without the option, an event with a string argument
   too many reaches `OnError`.
 
@@ -2075,8 +2078,9 @@ func (s *Socket) Recovered() bool
   `RemoteSocket`, observation or Admin UI event.
 - **Stored packets.** A packet is stored when it is an Event without attachments and without
   an ack ID that is not volatile (2.3F), whether it goes to one socket or to a broadcast.
-  Events with binary values, events that ask for an ack and volatile events are not stored,
-  and a client misses them, as with Node.
+  Events that ask for an ack and volatile events are not stored, and a client misses them,
+  as with Node. Events with binary values are not stored either, which is a decision of
+  2.3R: Node stores them, appends the offset to them and sends them again.
   - The server appends the offset that `StorePacket` returns, an opaque string that is
     unique in its store, as the last element of the payload array. The handlers of the peer
     therefore get one more argument, as from Node. A broadcast is still encoded once.
@@ -2168,7 +2172,7 @@ together with a Go client that cannot ask for one.
 | Stage | Command of the DoD | Accepted when |
 | --- | --- | --- |
 | R1 | `go test -race -run '^TestClientRecovery$' ./client/` | against a scripted Engine.IO server: the CONNECT of a reconnection carries the `pid` and the last offset beside the members of `WithAuth`, and a `pid` of that payload wins; it carries no `offset` before the first stored event and neither member on a namespace whose ack had no `pid`; `Recovered` is true only when the ack repeats the `pid`, and `OnConnect` then gets the same socket ID; an event that waited behind a blocked handler at the loss does not move the offset; three namespaces of one client keep their own `pid` and offset; the offset of an event that a `NewEvent[string]` handler got by the rule of 2.3C is the one the next CONNECT carries |
-| R2 | `go test -race -run '^TestRecovery' .`, `make contrib` and `go test -run '^$' -bench '^(BenchmarkBroadcast\|BenchmarkEventDispatch\|BenchmarkRecovery)$' -benchmem -count 10 .` | on both transports: with zero `Recovery` the packets equal those of 2.3S and a CONNECT with a `pid` gets a new socket; after each reason that persists, a client that reconnects has its ID, its rooms, the same `Data` value and `Recovered` true, and reads the events emitted to it and broadcast to its rooms meanwhile once and in order, after the CONNECT ack and before an emit of `OnConnect`, with none of a room it had left or of a broadcast that excluded it; after `Disconnect`, `Close`, a DISCONNECT of the client, `connect timeout`, `MaxDisconnection` on a clock of the test, an unknown `pid`, an unknown offset, a CONNECT without `offset`, a second use of the `pid`, missed packets above the outbound budget and a restart of the server, it gets a new ID, a new `pid` and `Recovered` false; the middleware is skipped by default and runs with `RunMiddleware`, and a rejection by it or by `OnConnect` gives the CONNECT_ERROR and leaves no session; a binary event, an event with an ack and a volatile one carry no offset and are not sent again; while 16 goroutines emit and broadcast to one socket whose transport is cut 100 times, the client reads every stored event once and in the order of the store; each of the three bounds drops the oldest entry and the heap of the store stays within `MaxBytes` under 1 000 000 stored events; no goroutine remains after `Close`; a namespace on an adapter without `RecoveryStore` sends no `pid` and no offset and writes one record; no record, hook value, snapshot or observation of the run contains a `pid`, and the observed arguments have no offset; with zero `Recovery`, `benchstat` of `BenchmarkBroadcast` and `BenchmarkEventDispatch/no-hooks` against the merge base shows 0 added allocs/op and at most 2% more time; the results of `BenchmarkRecovery` (a stored broadcast, a restore of 1000 packets) are in `CHANGELOG.md` with host, versions and command |
+| R2 | `go test -race -run '^TestRecovery' .`, `make contrib` and `go test -run '^$' -bench '^(BenchmarkBroadcast\|BenchmarkEventDispatch\|BenchmarkRecovery)$' -benchmem -count 10 .` | on both transports: with zero `Recovery` the packets equal those of 2.3S and a CONNECT with a `pid` gets a new socket; after each reason that persists, a client that reconnects has its ID, its rooms, the same `Data` value and `Recovered` true, and reads the events emitted to it and broadcast to its rooms meanwhile once and in order, after the CONNECT ack and before an emit of `OnConnect`, with none of a room it had left or of a broadcast that excluded it; after `Disconnect`, `Close`, a DISCONNECT of the client, `connect timeout`, `MaxDisconnection` on a clock of the test, an unknown `pid`, an unknown offset, a CONNECT without `offset`, a second use of the `pid`, missed packets above the outbound budget and a restart of the server, it gets a new ID, a new `pid` and `Recovered` false; the middleware is skipped by default and runs with `RunMiddleware`, and a rejection by it or by `OnConnect` gives the CONNECT_ERROR and leaves no session; a binary event (by the decision of 2.3R; in Node it carries an offset and is sent again), an event with an ack and a volatile one carry no offset and are not sent again; while 16 goroutines emit and broadcast to one socket whose transport is cut 100 times, the client reads every stored event once and in the order of the store; each of the three bounds drops the oldest entry and the heap of the store stays within `MaxBytes` under 1 000 000 stored events; no goroutine remains after `Close`; a namespace on an adapter without `RecoveryStore` sends no `pid` and no offset and writes one record; no record, hook value, snapshot or observation of the run contains a `pid`, and the observed arguments have no offset; with zero `Recovery`, `benchstat` of `BenchmarkBroadcast` and `BenchmarkEventDispatch/no-hooks` against the merge base shows 0 added allocs/op and at most 2% more time; the results of `BenchmarkRecovery` (a stored broadcast, a restore of 1000 packets) are in `CHANGELOG.md` with host, versions and command |
 | R3 | `make conformance` and `make examples` | over polling, over websocket and with the upgrade, `socket.io-client` 4.8.4 against the Go server: after `socket.io.engine.close()` the client has `recovered` true and the same `id` and gets the events emitted meanwhile once and in order; after `MaxDisconnection` it has `recovered` false and a new `id`; the same case against the Node server gives the same events, the order of `connect` and the missed events apart; the Go client against a Node server with `connectionStateRecovery` recovers, and its typed handlers decode the events that carry an offset; the example builds with the flag |
 
 DoD for 2.3R: the three commands above pass under the common DoD, counted so that a missing

@@ -10,6 +10,12 @@ are recorded in Git commits and PRs; see the [contribution policy](../CONTRIBUTI
 
 ### Added
 
+- The Go client decodes the events of a server with connection state recovery (roadmap 2.3C, *Offset argument*):
+  Node's `connectionStateRecovery` appends an offset string to the events it stores. When the CONNECT ack of a
+  namespace had a `pid`, an event without an acknowledgement ID that has another number of arguments than its
+  descriptor takes is decoded once more without its last argument, if that is a string. `RegisterEvent` gets the
+  offset as the last argument. The second decoding adds 16 allocations and about 0.9 us to an event
+  (`BenchmarkClientOffsetDispatch`, Apple M1 Max, GOMAXPROCS 3).
 - `cmd/socketio-migrate`, a module of its own (roadmap 2.5M): with `-fix` it rewrites a server and a Go
   client on the v1 module into v2 code: the imports, the server and engine options, `Conn` and the IDs of the
   sockets, the callbacks and the middleware, untyped events and emits with their acknowledgements, rooms,

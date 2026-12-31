@@ -46,6 +46,7 @@ type pongWaitCase struct {
 	reason   string        // "ping timeout" when empty
 	interval time.Duration // 300 ms when zero
 	noPoll   bool          // polling: the client does not poll after the handshake
+	init     time.Duration // polling: how long ConnInitor runs, before OPEN
 }
 
 const ms = time.Millisecond
@@ -75,6 +76,8 @@ var pongWaitCases = []pongWaitCase{
 		closed: 400 * ms},
 	{name: "message that starts before the PING", steps: []waitStep{{at: -50 * ms, text: "4abcdef", end: 200 * ms}},
 		closed: 600 * ms},
+	{name: "message that does not end", steps: []waitStep{{at: -50 * ms, text: "4abcdef", end: 5 * time.Second}},
+		closed: 400 * ms},
 	{name: "NOOP", steps: []waitStep{{at: 300 * ms, text: "6"}}, closed: 700 * ms},
 	{name: "OPEN", steps: []waitStep{{at: 300 * ms, text: "0"}}, closed: 700 * ms},
 	{name: "UPGRADE without an upgrade", steps: []waitStep{{at: 300 * ms, text: "5"}}, closed: 700 * ms},
@@ -102,6 +105,8 @@ var pollingWaitCases = []pongWaitCase{
 	{name: "message and PONG in one body", steps: []waitStep{{at: 300 * ms, text: "4a\x1e3"}},
 		pings: []time.Duration{600 * ms}, closed: 1000 * ms},
 	{name: "two messages in one body", steps: []waitStep{{at: 300 * ms, text: "4a\x1e4b"}}, closed: 700 * ms},
+	{name: "slow ConnInitor, message that starts before the PING", init: 600 * ms, closed: 600 * ms,
+		steps: []waitStep{{at: -50 * ms, text: "4abcdef", end: 200 * ms}}},
 	{name: "no poll, silence", noPoll: true, closed: 400 * ms},
 	{name: "no poll, message", noPoll: true, steps: []waitStep{{at: 300 * ms, text: "4a"}}, closed: 700 * ms},
 	// The Node server keeps the session: there each PONG ends the wait, also for a PING that the
@@ -164,11 +169,12 @@ func testPongWait(t *testing.T, tr string, tc pongWaitCase) {
 		reason engineio.CloseReason
 	}
 	ended := make(chan end, 1)
-	srv := engineio.NewServer(&engineio.Options{PingInterval: interval, PingTimeout: 400 * ms, Hooks: &engineio.Hooks{
-		SessionClose: func(_ context.Context, _ engineio.SessionInfo, reason engineio.CloseReason, _ error, _ time.Duration) {
-			ended <- end{time.Now(), reason}
-		},
-	}})
+	srv := engineio.NewServer(&engineio.Options{PingInterval: interval, PingTimeout: 400 * ms,
+		ConnInitor: func(*http.Request, engineio.Conn) { time.Sleep(tc.init) }, Hooks: &engineio.Hooks{
+			SessionClose: func(_ context.Context, _ engineio.SessionInfo, reason engineio.CloseReason, _ error, _ time.Duration) {
+				ended <- end{time.Now(), reason}
+			},
+		}})
 	ln := make(pipeListener)
 	web := &http.Server{Handler: srv}
 	go func() { _ = web.Serve(ln) }()
@@ -299,25 +305,31 @@ func (p *pipePeer) request(method, body string, pause time.Duration) (string, er
 	defer func() { _ = c.Close() }()
 	head := fmt.Sprintf("%s %s HTTP/1.1\r\nHost: pipe\r\nConnection: close\r\nContent-Type: text/plain\r\nContent-Length: %d\r\n\r\n",
 		method, p.path, len(body))
-	if pause > 0 {
-		if _, err := io.WriteString(c, head+body[:2]); err != nil {
-			return "", err
+	type answer struct {
+		body string
+		err  error
+	}
+	answered := make(chan answer, 1)
+	go func() { // from the start, because the server can answer before it has the whole body
+		resp, err := http.ReadResponse(bufio.NewReader(c), nil)
+		if err != nil {
+			answered <- answer{err: err}
+			return
 		}
+		got, err := io.ReadAll(resp.Body)
+		if err == nil && resp.StatusCode != http.StatusOK {
+			err = fmt.Errorf("status %d: %s", resp.StatusCode, got)
+		}
+		answered <- answer{string(got), err}
+	}()
+	if pause > 0 {
+		_, _ = io.WriteString(c, head+body[:2])
 		time.Sleep(pause)
 		head, body = "", body[2:]
 	}
-	if _, err := io.WriteString(c, head+body); err != nil {
-		return "", err
-	}
-	resp, err := http.ReadResponse(bufio.NewReader(c), nil)
-	if err != nil {
-		return "", err
-	}
-	got, err := io.ReadAll(resp.Body)
-	if err == nil && resp.StatusCode != http.StatusOK {
-		err = fmt.Errorf("status %d: %s", resp.StatusCode, got)
-	}
-	return string(got), err
+	_, _ = io.WriteString(c, head+body) // a failure leaves no answer or an earlier one
+	a := <-answered
+	return a.body, a.err
 }
 
 // dialWS opens a websocket connection and reads it until it ends.

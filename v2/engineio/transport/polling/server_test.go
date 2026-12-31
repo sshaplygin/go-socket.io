@@ -6,9 +6,11 @@ import (
 	"net"
 	"net/http"
 	"net/http/httptest"
+	"os"
 	"strings"
 	"sync/atomic"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/stretchr/testify/assert"
@@ -197,4 +199,55 @@ func TestServerPostStalledBodyHitsReadDeadline(t *testing.T) {
 	require.NoError(t, err)
 	assert.Equal(t, http.StatusBadRequest, resp.StatusCode)
 	assert.Less(t, time.Since(start), 3*time.Second)
+}
+
+// endlessBody is the body of a request that never ends, and the ResponseWriter that sets the read
+// deadline of it.
+type endlessBody struct {
+	http.ResponseWriter
+	expired *time.Timer
+}
+
+func (b *endlessBody) SetReadDeadline(d time.Time) error {
+	b.expired.Reset(time.Until(d))
+	return nil
+}
+
+func (b *endlessBody) Read([]byte) (int, error) {
+	<-b.expired.C
+	return 0, os.ErrDeadlineExceeded
+}
+
+// TestServerPostBodyFollowsReadDeadline: the read of a body that is in progress ends at the read
+// deadline that the connection then has, not at the one of its start.
+func TestServerPostBodyFollowsReadDeadline(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		move time.Duration // of the deadline, 100 ms after the start; the first one is at 200 ms
+		want time.Duration
+	}{
+		{"not moved", 0, 200 * time.Millisecond},
+		{"later", 700 * time.Millisecond, 700 * time.Millisecond},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				conn := handshakeConn()
+				start := time.Now()
+				require.NoError(t, conn.SetReadDeadline(start.Add(200*time.Millisecond)))
+				rec := httptest.NewRecorder()
+				body := &endlessBody{ResponseWriter: rec, expired: time.NewTimer(time.Hour)}
+				r := pollRequest(http.MethodPost)
+				r.Body = io.NopCloser(body)
+				served := make(chan struct{})
+				go func() { defer close(served); conn.ServeHTTP(body, r) }()
+				time.Sleep(100 * time.Millisecond)
+				if tc.move > 0 {
+					require.NoError(t, conn.SetReadDeadline(start.Add(tc.move)))
+				}
+				<-served
+				require.InDelta(t, tc.want.Milliseconds(), time.Since(start).Milliseconds(), 40)
+				require.Equal(t, http.StatusBadRequest, rec.Code)
+			})
+		})
+	}
 }

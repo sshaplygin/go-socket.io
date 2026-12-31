@@ -18,6 +18,11 @@ import (
 	"github.com/sshaplygin/go-socket.io/v2/engineio/transport"
 )
 
+// noRooms is an adapter whose sockets are in no room.
+type noRooms struct{ *memoryAdapter }
+
+func (noRooms) SocketRooms(SocketID) []Room { return nil }
+
 // found returns what Sockets finds, sorted.
 func (n *Namespace) found(t testing.TB, rooms ...Room) []SocketID {
 	t.Helper()
@@ -369,6 +374,14 @@ func TestLastRooms(t *testing.T) {
 		for _, none := range []*Socket{nil, {}} {
 			require.Nil(t, none.LastRooms())
 		}
+
+		f = start(t, Options{Adapter: func(ctx context.Context, n *Namespace) (Adapter, error) {
+			return noRooms{newMemoryAdapter(n.LocalSockets())}, nil
+		}})
+		f.namespace("/")
+		s = f.connect(f.dial(nil), "/")
+		require.NoError(t, s.Disconnect())
+		require.Equal(t, []Room{}, s.LastRooms(), "an adapter can answer nil")
 	})
 
 	// Rooms change while the socket ends. The observer, which owns its rooms, gets the same.

@@ -1,7 +1,7 @@
 # go-socket.io v2
 
 The v2 module of go-socket.io, `github.com/sshaplygin/go-socket.io/v2`: a
-[Socket.IO](https://socket.io) server for Go with a typed event API, for Socket.IO
+[Socket.IO](https://socket.io) server and client for Go with a typed event API, for Socket.IO
 protocol v5 over Engine.IO protocol v4. Engine.IO is included as the `engineio`
 sub-package.
 
@@ -11,8 +11,9 @@ accepts Engine.IO sessions over polling and websocket, connects their clients to
 namespaces it has created and shuts down. The application can authenticate a client, accept
 or reject it and learn of its end, handle its events with typed handlers, send events, wait for
 acknowledgements, broadcast to rooms, read the handshake of a socket and store data with it,
-handle the errors, close the connection of a client and observe all of it with hooks. The client
-is missing. The working v1 server and client are the module at the
+handle the errors, close the connection of a client and observe all of it with hooks. The Go client,
+package `client`, connects to one namespace, sends and handles events and waits for
+acknowledgements; it does not reconnect yet. The working v1 server and client are the module at the
 repository root, `github.com/sshaplygin/go-socket.io`: see the [v1 README](../README.md).
 
 This is a maintained fork of the archived `googollee/go-socket.io`. The plan for v2 is in

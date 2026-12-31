@@ -1399,15 +1399,19 @@ nsp.OnRaw(func(ctx context.Context, s *socketio.Socket, e socketio.RawEvent) err
     `HandshakeTimeout` (default 10 s, 2.1) applies within it; `WithCloseTimeout` bounds the
     drain of `Close`, but 2.0 bounds an application close by the session ping timeout, so
     the smaller of the two applies and zero selects the ping timeout, not v1's one minute.
-    `WithMaxMessageSize` sets the transports' `MaxPayload` and `WithWriteBufferSize` the
-    outbound group budget, with v1's defaults (1 MiB, 64). `WithMaxMessageSize` is also the
+    `WithMaxMessageSize` sets the transports' `MaxPayload`, 1 MiB by default as in v1, and
+    `WithWriteBufferSize` the outbound group budget. Its default is that of
+    `Options.OutboundQueueGroups`, 1024, where v1 has 64: what was emitted without a connection
+    counts together with what `OnConnect` emits, and one group too many then ends the session and
+    discards all of them. `WithMaxMessageSize` is also the
     `MaxEventBytes` of the client, and a value above 8 MiB raises its outbound and handler byte
     budgets with it. The other limits are the defaults of `socketio.Options` and have no option.
     `WithTransports` takes the list in v1's order, polling before websocket. V1 opens the first
     transport and upgrades to a later one; the v2 dialer has no upgrade: it dials the last one, and
     the ones before it when that fails, so a session starts and stays on the transport to which v1
     upgrades. `New` refuses an empty address with `ErrEmptyAddr`, as v1, and a `WithAuth`
-    that is no JSON object or is over the message limit, with an error that does not quote it.
+    that is no JSON object or is over the message limit, with an error that does not quote it,
+    and a list of transports that is empty or has a nil.
     The path of `addr` selects the namespace, as in v1. `*Client` implements
     `socketio.ClientRegistration`, so `HandleClient`, `Emit`, `EmitWithAck` and plain
     descriptors work on it; v1's untyped
@@ -1453,10 +1457,11 @@ nsp.OnRaw(func(ctx context.Context, s *socketio.Socket, e socketio.RawEvent) err
     | EVENT | waits for `OnConnect` as one after the ack; Node's client delivers it before `connect` | handled | dropped |
     | ACK | dropped, where Node's client completes an emit that waits for the CONNECT ack | completes its request, or is dropped | dropped |
 
-    A packet for another namespace is dropped. A malformed packet and an exceeded limit end the
-    session with `parse error`, an overflow of
-    the outbound or the handler queue with its reason (*Disconnect reasons*), and a message that
-    the transport refuses with `transport error`; the client then reconnects.
+    A packet for another namespace is dropped. A malformed packet and an exceeded limit of the
+    Socket.IO layer end the session with `parse error`, a message over the limit of the transport
+    with `transport error`, an overflow of the outbound or the handler queue with its reason
+    (*Disconnect reasons*), and a message that the transport refuses with `transport error`; the
+    client then reconnects.
   - *Callbacks.* They are setters, as in v1: a later call replaces the handler and nil
     removes it. `OnConnect` runs off the reader after the CONNECT ack, so `EmitWithAck`
     inside it completes; event handlers start only after it returned nil, and events
@@ -1619,7 +1624,7 @@ nsp.OnRaw(func(ctx context.Context, s *socketio.Socket, e socketio.RawEvent) err
   | Stage | After | Content | Owned files | Budget |
   | --- | --- | --- | --- | --- |
   | C1 | S2, S4 | the seam `internal/sio`; `HandleClient` of both descriptors; in Engine.IO a dial that a context ends, and the close reason and ping timeout of a client connection | new `internal/sio/`, new root `client.go` and `client_test.go`, `event.go` (`HandleClient`), `errors.go` and `server.go` (godoc), `skeleton_test.go`, `graph_test.go`, `engineio/client/`, `engineio/transport/websocket/transport.go` and `proxy.go`, `engineio/transport/polling/client_close_test.go`, `internal/fixtures/positive/` | 632/1141 |
-  | C2 | C1 | `New` with its options, `Connect`, `Close`, callbacks, events, acknowledgements, queue and limits; the loss of a session ends the client | new `client/`, `internal/fixtures/positive/` | 950/1900 |
+  | C2 | C1 | `New` with its options, `Connect`, `Close`, callbacks, events, acknowledgements, queue and limits; the loss of a session ends the client | new `client/`, `internal/fixtures/positive/`, `.golangci.yml` (`os.Exit` in `client/main_test.go`) | 1759/2389 |
   | C3 | C2 | reconnection with its options and callbacks | `client/` | 300/1100 |
   | C4 | C3 | the client against Node's `socket.io` server; the client cases of 2.4 | `internal/conformance/`, `logger_instance_test.go`, `client/logger_test.go`, `docs/OBSERVABILITY.md`, `logger/logger.go` (godoc) | 30/900 |
 

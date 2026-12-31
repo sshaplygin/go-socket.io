@@ -19,8 +19,9 @@ errors of the application (2.3S, stage S2: `Namespace.OnError`, `AckError`, `Con
 `PlainAck` of both descriptors), the close of a connection by the application (2.3S, stage S4:
 `Socket.Close` and `Server.Count`), the commands of the Admin UI (5L-B, stage B2:
 `Namespace.Commands`, `BroadcastOperator.SendPacket` and `Socket.Flush`), the factory of the
-in-memory adapter (5L-B, stage B3: `MemoryAdapter`) and the observation of the server (5L-B,
-stage B1: `Server.Observe`, `Server.Snapshot`, `Server.Namespaces` and `Socket.Snapshot`).
+in-memory adapter (5L-B, stage B3: `MemoryAdapter`), the observation of the server (5L-B,
+stage B1: `Server.Observe`, `Server.Snapshot`, `Server.Namespaces` and `Socket.Snapshot`) and the
+Go client without its reconnection (2.3C, stage C2: package `client`).
 Behaviour is specified in
 [ROADMAP.md](ROADMAP.md) (sections 2.0 to 2.4) and, once it exists, in the godoc of each
 declaration. This file lists signatures and does not restate behaviour. A signature
@@ -226,7 +227,31 @@ reference is the godoc of the package; here only what binds other stages:
   `ErrArity`, `ErrUnsupported`, `ErrUnexpectedFrame` and `ErrAttachmentTimeout`.
 - `parser` imports nothing of this module.
 
-Engine.IO hook fields (`engineio.Hooks`):
+### Package `client`
+
+The Go client (2.3C, stage C2). It has the v1 names of ROADMAP 2.3 *v1 continuity*; the behaviour is in
+its godoc. The reconnection options and callbacks are declared by stage C3.
+
+| File | Declaration | Signature |
+| --- | --- | --- |
+| `client/client.go` | `Client` | implements `socketio.ClientRegistration`; no exported fields |
+| `client/client.go` | `New` | `New(addr string, opts ...Option) (*Client, error)` |
+| `client/client.go` | `Client.Connect` | `(*Client) Connect(ctx context.Context) error` |
+| `client/client.go` | `Client.Close` | `(*Client) Close() error` |
+| `client/client.go` | `Client.Connected`, `Client.ID` | `(*Client) Connected() bool`; `(*Client) ID() socketio.SocketID` |
+| `client/client.go` | `Client.OnConnect` | `(*Client) OnConnect(f func(ctx context.Context, cl *Client) error)` |
+| `client/client.go` | `Client.OnDisconnect` | `(*Client) OnDisconnect(f func(ctx context.Context, cl *Client, reason string))` |
+| `client/client.go` | `Client.OnError` | `(*Client) OnError(f func(ctx context.Context, cl *Client, err error))` |
+| `client/client.go` | `Client.RegisterEvent` | `(*Client) RegisterEvent(name string, h socketio.ClientRawHandler) error` |
+| `client/client.go` | `Client.SendPacket` | `(*Client) SendPacket(ctx context.Context, p parser.Packet) error` |
+| `client/client.go` | `Client.RequestAck` | `(*Client) RequestAck(ctx context.Context, p parser.Packet) (parser.Arguments, error)` |
+| `client/options.go` | `Option` | `type Option func(*options)` |
+| `client/options.go` | options | `WithPath(string)`, `WithQuery(url.Values)`, `WithHeader(http.Header)`, `WithAuth(json.RawMessage)`, `WithTimeout(time.Duration)`, `WithCloseTimeout(time.Duration)`, `WithWriteBufferSize(int)`, `WithMaxMessageSize(int64)`, `WithLogger(*slog.Logger)`, `WithTransports(...transport.Transport)`; each returns an `Option` |
+| `client/errors.go` | errors | `ErrEmptyAddr`, `ErrConnectTimeout`; the others are those of the root package |
+
+### Engine.IO hook fields
+
+`engineio.Hooks`:
 
 | Field | Function signature |
 | --- | --- |
@@ -339,7 +364,7 @@ defined by the stage named; all are additions to the frozen declarations.
 | Delivery of a received `ServerSideEmit` to application handlers, and acknowledgements of server-side emits | 4b, additively |
 | Further broadcast flags: compress, timeout | a later stage, additive |
 | The v1 features required by M3 ([ROADMAP 2.3F](ROADMAP.md#23f-v1-features-required-by-m3)): `Socket.LastRooms`; `Socket.Volatile`, `BroadcastOperator.Volatile`, `BroadcastFlags.Volatile`, `VolatileDeliverer`, `ErrVolatileDropped`; `DynamicNamespace`, `Server.NamespaceFunc`, `Server.DynamicNamespaces`, `Namespace.Pattern`, `ObserveNamespaceRemoved`, the `Pattern` field of `SocketInfo`, `BroadcastInfo` and `AdapterMessage`; in `client/`, `Client.Socket`, `Client.Volatile` and `Socket` | 2.3F |
-| `client/`, with the v1 names of ROADMAP 2.3 *v1 continuity*: `New`, the v1 `With*` options except `WithPerMessageDeflate`, with `WithAuth` and the reconnection options, `Client.Connect`, `Client.Close`, `Client.ID`, `Client.Connected`, `Client.OnConnect`, `Client.OnDisconnect`, `Client.OnError` and the reconnect callbacks; `*Client` implements `ClientRegistration` | 2.3C |
+| In `client/`: `WithReconnection`, `WithReconnectionAttempts`, `WithReconnectionDelay`, `WithReconnectionDelayMax`, `WithRandomizationFactor`; `Client.OnReconnectAttempt`, `Client.OnReconnect`, `Client.OnReconnectError`, `Client.OnReconnectFailed` | 2.3C, stage C3 |
 | The root additions of the Admin UI, all declared: the declarations of `observer.go`, `commands.go` and `MemoryAdapter`, and `Socket.Snapshot`; `docs/ADMIN_UI.md`, written by 5L-A, owns their contract | 5L-B (B1 to B3) |
 | The legacy fields of `engineio.Options` outside the two above, including `WriteBufferSize` | 2.1 |
 | `parser.Format` with `FormatJSON` (the zero value) and `FormatMessagePack`, `parser.EncodeMessagePack` and `parser.DecodeMessagePack`; the field `Options.Parser` and the client option `WithParser` ([ROADMAP 2.3M](ROADMAP.md#23m-opt-in-messagepack-parser)) | 2.3M, after M3A |
@@ -366,8 +391,9 @@ socketio (.)  ──> engineio ──> engineio/{frame,packet,payload,session,tr
      └──────────> parser ──> standard library only
 socketio (.) ──> internal/sio ──> parser, engineio/payload
 adapter/codec ──> parser, github.com/vmihailenco/msgpack/v5 (never socketio)
+client ──> socketio, internal/sio, parser, logger, engineio, engineio/{client,frame,payload,transport,transport/...}
 internal/fixtures/{positive,externaladapter,clientstub} ──> socketio, parser
-internal/fixtures/positive ──> engineio, engineio/{client,frame,packet,payload,session,transport,transport/websocket}
+internal/fixtures/positive ──> client, engineio, engineio/{client,frame,packet,payload,session,transport,transport/polling,transport/websocket}
 logger ──> standard library only
 socketio (.), engineio ──> internal/eio ──> standard library only
 ```
@@ -381,9 +407,8 @@ packages that do not exist yet):
   root never imports them); it may import `engineio/...`, `parser` and `logger` (ROADMAP
   wave 2D: instance loggers pass through `logger.Wrap`);
 - `engineio/...`, `parser` and `logger` never import the root. Every other package may:
-  the fixtures under `internal/fixtures` do today, and the future `client/` (it needs
-  `RawEvent`, `Endpoint` and `ClientRawHandler`), external adapters and `contrib/...`
-  will. The root never imports any of them;
+  `client/`, the external adapters, `contrib/...` and the fixtures under `internal/fixtures`
+  do. The root never imports any of them;
 - `adapter/codec` (exists since 2.2) never imports the root (it depends on `parser`, wire types of its
   own and `vmihailenco/msgpack/v5`, the only third-party package it imports), and the
   root never imports `adapter/...`, so the shared `RedactHandshake` lives in the root: the
@@ -411,8 +436,9 @@ Command: `make graph` (runs `go test -count=1 -run '^(TestPackageGraph|TestForbi
 `internal/fixtures/positive` (server and client registration, connection callbacks, emit, ack, room
 broadcast, `Args2`, binary data, the creating call with `ctx` and an `AdapterFactory`
 taking `ctx`, both hook structs, hook chaining, option composition, `Server` as an `http.Handler`,
-`engineio.Lifecycle`, `engineio.BatchWriter`, `client.SessionCloser`, `client.SessionState` and both
-`DialContext`) must compile. Each directory of
+`engineio.Lifecycle`, `engineio.BatchWriter`, `SessionCloser` and `SessionState` of
+`engineio/client`, both `DialContext`, and the options and methods of the Go client `client/`) must
+compile. Each directory of
 `testdata/negative` must fail with every fragment of its `diagnostic.txt` inside its
 `invalid.go`: wrong handler argument or return, ack request, result or return type,
 emitted or broadcast payload, `Args2` order, auth handler, client handler, adapter

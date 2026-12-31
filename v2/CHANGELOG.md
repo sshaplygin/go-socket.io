@@ -10,6 +10,14 @@ are recorded in Git commits and PRs; see the [contribution policy](../CONTRIBUTI
 
 ### Added
 
+- Package `client`, the Go client (roadmap 2.3C, stage C2), with the names of v1: `New` and its options,
+  `Connect`, `Close`, `Connected`, `ID`, `OnConnect`, `OnDisconnect` and `OnError`. Event descriptors
+  register handlers on it and emit to it. `Connect` returns after the CONNECT ack, takes a context and
+  returns a rejection as a `*socketio.ConnectError`; `WithAuth` sets the credentials. What is emitted
+  before the ack waits for it. Heartbeats and acknowledgements go on while a callback or handler runs.
+  Differences from v1: `WithWriteBufferSize` has the default 1024 and not 64, `WithCloseTimeout` the ping
+  timeout and not one minute, and a session opens on the last transport of the list and has no upgrade. The
+  client does not reconnect yet: that is stage C3.
 - `HandleClient` of `Event` and `AckEvent` works (roadmap 2.3C, stage C1): it registers a typed handler
   on a `ClientRegistration` and answers the events of the server with the conventions of `Handle`.
   Before, it returned `ErrNotImplemented`, which no operation returns any more.

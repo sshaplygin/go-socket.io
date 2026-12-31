@@ -594,6 +594,52 @@ In the other direction `EmitWithAck` returns a failure of the client as an `*Ack
 `PlainAck` it takes one object whose only members are the strings `code` and `message` for a
 failure, and any other answer for the result.
 
+## Implemented in `v2/`: the Go client
+
+Package `v2/client`, stage C2 of 2.3C. Compared with the source of `socket.io-client` 4.8.4 on
+`engine.io-client` 6.6.9.
+
+- The client dials with the last transport of its list, websocket by default, and with the one before it
+  when that fails. It has no upgrade. Then it sends the CONNECT of the namespace in the path of the
+  address, with the payload of `WithAuth`, `auth` in Node.
+- `Connect` returns once the CONNECT ack has arrived. A CONNECT_ERROR ends the client and is returned
+  with its `message` and `data`; Node's client stays usable in both cases and tells with `connect` and
+  `connect_error`.
+- What is emitted before the ack waits and follows it in order, as in Node. A request for an
+  acknowledgement that has ended before is not sent.
+- `Close` sends DISCONNECT behind what is queued and closes the session once this is written, over
+  polling with the Engine.IO CLOSE. A CONNECT without an answer gets no DISCONNECT.
+- Acknowledgement IDs start at 0 and go on across the connections of a client.
+- Events that arrive in front of a DISCONNECT, or before the session is lost, are handled before
+  `OnDisconnect` runs, as in Node. `Close` discards those that wait.
+- A DISCONNECT ends the client, and with it the session, as Node's client does when no namespace is left.
+
+Differences from `socket.io-client`:
+
+- An event that arrives before the CONNECT ack is handled after `OnConnect`; Node emits it before
+  `connect`. An acknowledgement that arrives before the ack is dropped; Node completes an emit that waits
+  with that ID.
+- A second CONNECT ack and a CONNECT_ERROR on a connected namespace are dropped. Node emits `connect`
+  again for the first; for the second it emits `connect_error` and leaves the namespace.
+- A CONNECT ack without a `sid` ends the session with `parse error`; Node reports a server of an old
+  version and waits.
+- A DISCONNECT in place of the ack ends the client without `OnDisconnect`, and `Connect` returns an error;
+  Node emits `disconnect`.
+- The limits: an event of 1 MiB with its attachments, 64 attachments, 10 s until the last attachment, 1024
+  events or 8 MiB that wait for a handler, 1024 messages or 8 MiB that wait for the transport, 128 pending
+  acknowledgements of 30 s each. Node's client has none of them but its 10 attachments.
+- A lost session is not opened again yet.
+
+| End of the connection | `OnDisconnect` gets | Node gives |
+| --- | --- | --- |
+| `Close` | `client namespace disconnect` | `io client disconnect` |
+| DISCONNECT of the server | `server namespace disconnect` | `io server disconnect` |
+| CLOSE of the server, end of the websocket connection | `transport close` | `transport close` |
+| no PING in time | `ping timeout` | `ping timeout` |
+| another failure of the transport, a refused poll, a message over `WithMaxMessageSize` in the transport, a message to send over the `maxPayload` of the server over polling | `transport error` | `transport error` |
+| malformed packet, limit of an event or its attachments | `parse error` | `parse error` |
+| full queues | `write buffer full`, `handler queue full` | no limit |
+
 ## Protocol changes from v1: Engine.IO v4 and Socket.IO v5
 
 Target of [ROADMAP.md](ROADMAP.md#stage-2-socketio-protocol-v5-over-engineio-protocol-v4-tag-v200).

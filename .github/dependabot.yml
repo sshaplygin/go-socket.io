@@ -74,6 +74,22 @@ updates:
     groups:
       go-minor-patch:
         update-types: ["minor", "patch"]
+  - package-ecosystem: gomod
+    # The migration tool of v2, a module of its own that declares go 1.22. These releases of its
+    # dependencies declare a later Go version; its TestModule fails above go 1.22.
+    directory: "/v2/cmd/socketio-migrate"
+    schedule:
+      interval: weekly
+    ignore:
+      - dependency-name: golang.org/x/tools
+        versions: [">= 0.31.0"]
+      - dependency-name: golang.org/x/mod
+        versions: [">= 0.24.0"]
+      - dependency-name: golang.org/x/sync
+        versions: [">= 0.12.0"]
+    groups:
+      go-minor-patch:
+        update-types: ["minor", "patch"]
   # The other standalone v2 modules have no entry. The rest of /v2/_examples/* is written against
   # the v1 API and does not build until stage 2.5D of docs/ROADMAP.md migrates it, and the go
   # command rejects its go.mod files. Add an entry for /v2/_examples/* with that stage, and for

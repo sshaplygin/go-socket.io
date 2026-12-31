@@ -57,6 +57,7 @@ type impact struct {
 	lint                                      bool // the lint job of the module, without packages to test
 	contrib                                   bool // the contrib modules of v2
 	admin                                     bool // the browser tests of contrib/admin
+	migrate                                   bool // the module v2/cmd/socketio-migrate
 	examples, experiments, gates, conformance bool
 	changes                                   []change
 	graph                                     *graph
@@ -136,11 +137,15 @@ func (d *decision) lint(mod, why string) {
 	d.note("%s: lint (%s)", mod, why)
 }
 
+// migrateDir is the directory of the migration tool in v2/, a module of its own.
+const migrateDir = "cmd/socketio-migrate/"
+
 // vulnInput reports whether rel is the go.mod or go.sum of a standalone module directly
-// under _examples/, _experiments/ or contrib/, which make vuln of the lint job scans.
+// under _examples/, _experiments/ or contrib/ or of the migration tool, which make vuln of the
+// lint job scans.
 func vulnInput(rel string) bool {
 	parts := strings.Split(rel, "/")
-	return len(parts) == 3 && (parts[0] == "_examples" || parts[0] == "_experiments" || parts[0] == "contrib") &&
+	return len(parts) == 3 && (parts[0] == "_examples" || parts[0] == "_experiments" || parts[0] == "contrib" || strings.HasPrefix(rel, migrateDir)) &&
 		(parts[2] == "go.mod" || parts[2] == "go.sum")
 }
 
@@ -353,6 +358,15 @@ func (d *decision) path(status, name string, before, after []byte) {
 		}
 		d.note("%s: contrib (%s)", mod, name)
 		return
+	case mod == v2 && strings.HasPrefix(rel, migrateDir):
+		// As for contrib, comments and testdata included: only make migrate lints and tests
+		// this module, and make vuln of lint-v2 scans it.
+		m.migrate = true
+		if vulnInput(rel) || (isGo && !slices.Contains(parts, "testdata") && !sameTokens(before, after, test)) {
+			d.lint(mod, name)
+		}
+		d.note("%s: migrate (%s)", mod, name)
+		return
 	case slices.Contains(parts, "testdata"):
 		d.fullRun(mod, true, "test fixture "+name)
 		return
@@ -440,8 +454,8 @@ func (d *decision) attribute(mod, root string) error {
 
 // result is the job input of one module.
 type result struct {
-	run, examples, experiments, contrib, gates, conformance, browser bool
-	packages, bench                                                  []string
+	run, examples, experiments, contrib, migrate, gates, conformance, browser bool
+	packages, bench                                                           []string
 }
 
 // jsOnly reports whether the GOOS=js GOARCH=wasm build compiles the Go file of c and the
@@ -487,6 +501,7 @@ func (d *decision) result(mod, root string) (result, error) {
 		examples:    m.full || m.examples,
 		experiments: m.full || m.experiments,
 		contrib:     m.contrib || (m.full && mod == v2),
+		migrate:     m.full || m.migrate,
 		gates:       m.full || m.gates,
 		conformance: m.full || m.conformance,
 		browser:     m.full || m.admin,
@@ -521,6 +536,11 @@ func (d *decision) result(mod, root string) (result, error) {
 	// a replace directive.
 	if len(code) > 0 {
 		r.examples = true
+	}
+	// The goldens of the migration tool are type-checked with v1 before the edits and with v2
+	// after them, and its tables name the declarations of both modules.
+	if len(code) > 0 {
+		r.migrate = true
 	}
 	if len(code) > 0 && mod == v1 {
 		r.conformance = true

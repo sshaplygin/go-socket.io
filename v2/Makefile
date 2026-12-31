@@ -55,7 +55,7 @@ vet:
 vuln:
 	set -e; \
 	govulncheck ./...; \
-	for d in $(EXPERIMENTS) $(CONTRIB) $(EXAMPLES); do \
+	for d in $(EXPERIMENTS) $(CONTRIB) $(EXAMPLES) cmd/socketio-migrate; do \
 		(cd "$$d" && govulncheck ./...); \
 	done
 
@@ -135,6 +135,16 @@ contrib:
 	done
 	cd contrib/admin && go vet -tags browsertest ./browsertest \
 		&& golangci-lint run --config "$(CURDIR)/.golangci.yml" --build-tags browsertest ./browsertest
+
+# Vet, format, lint and race tests of the migration tool, a module of its own. Its tests rewrite the
+# subjects of its testdata and build the result with the v2 module of this tree, for which the go
+# command has to be at least as new as the go directive of v2: the variable makes an older one fail
+# the tests instead of skipping that part.
+.PHONY: migrate
+migrate:
+	cd cmd/socketio-migrate && go vet ./... && test -z "$$(gofmt -s -l . | tee /dev/stderr)" \
+		&& golangci-lint run --config "$(CURDIR)/.golangci.yml" ./... \
+		&& SOCKETIO_MIGRATE_REQUIRE_BUILD=1 go test -race -count=1 ./...
 
 # The tests of contrib/admin with the official Admin UI in a headless Chrome: $CHROME, or the
 # google-chrome, chromium or chrome of PATH. Needs admin-browser-deps, which needs Node.

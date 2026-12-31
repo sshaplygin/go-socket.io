@@ -221,11 +221,12 @@ func (s *Server) lookup(name string) (n *Namespace, open bool) {
 //
 // ctx bounds only the caller's wait: when it ends first, the call returns ctx.Err(), the
 // creation goes on and its namespace is registered for a later call. A ctx that has
-// already ended starts no creation.
+// already ended starts no creation and waits for none.
 //
 // A namespace that a rule of NamespaceFunc has created, or is creating, is returned too, and becomes
 // permanent in the step that finds it: it is no longer removed when it is idle, and does not count
-// towards DynamicNamespace.Max. With another name the call creates an ordinary namespace, also when a
+// towards DynamicNamespace.Max. That holds also when ctx ends while the call waits for the creation, but
+// a ctx that had ended before makes nothing permanent that the call does not return. With another name the call creates an ordinary namespace, also when a
 // rule matches the name. So what the call returns lives until the shutdown, whatever a client did first.
 //
 // Once Shutdown or Close has begun, a call returns an error that matches
@@ -259,9 +260,10 @@ func (s *Server) Namespace(ctx context.Context, name string) (*Namespace, error)
 	return c.nsp, nil
 }
 
-// creation returns the creation of the namespace called name, starting it when there is
-// none and start is set. It returns nil once shutdown has begun, or when there is none.
-func (s *Server) creation(name string, start bool) *creation {
+// creation returns the creation of the namespace called name for a caller that waits for it or not. One
+// that waits gets the one in progress, and a new one when there is none. The other gets only one that is
+// registered. It returns nil without one and once shutdown has begun.
+func (s *Server) creation(name string, waits bool) *creation {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	if s.closing {
@@ -269,9 +271,11 @@ func (s *Server) creation(name string, start bool) *creation {
 	}
 	c := s.namespaces[name]
 	switch {
-	case c == nil && start:
+	case !waits && (c == nil || !isClosed(c.ready)):
+		return nil
+	case c == nil:
 		c = s.startCreation(name, nil)
-	case c != nil && c.child != nil:
+	case c.child != nil:
 		c.child.keep()
 	}
 	return c
@@ -554,8 +558,9 @@ func (s *Server) begin() (open []*session, dropped <-chan struct{}) {
 // repeated call either: nothing is queued, no creation and no removal of a namespace is in progress,
 // no CONNECT and none of the functions above is running, and no adapter of the application is left to
 // close. A CONNECT ends a moment after its client has the answer, and a removal takes a moment with the
-// in-memory adapter too, which has nothing to close. The connections are the exception: a call with a ctx that has already ended starts to close them and does not report
-// that it has not waited for them and their hooks.
+// in-memory adapter too, which has nothing to close. The connections are the exception: a call with a
+// ctx that has already ended starts to close them and does not report that it has not waited for them
+// and their hooks.
 //
 // Over polling a queue is written when the client polls. Called from a middleware, a callback, an event
 // handler, one of these hooks, the RequestChecker of a handshake, a ConnInitor or the log handler in

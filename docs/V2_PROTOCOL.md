@@ -159,7 +159,9 @@ described in [PROTOCOL.md](PROTOCOL.md#engineio-protocol-v3).
   malformed ends the client with an error; the server still has the session, so the client sends
   it `CLOSE` at once. It sends no `CLOSE` before OPEN, once `NextReader` has read the server's
   `CLOSE`, when a request had failed before `Close`, or when the POST in flight fails: with a
-  transport error, a status other than 200 or, for a poll, a wrong content type. The Node client
+  transport error, a status other than 200 or, for a poll, a wrong content type. A POST that fails
+  ends the client after the answer to the poll in flight, for which it waits one second at most; the
+  Node client drops that poll. The Node client
   (`engine.io-client` 6.6.4) also sends `CLOSE` after a response with another status and after a
   dropped connection, and it ignores a wrong content type. A client that disappears without `CLOSE` while no poll
   waits is noticed at the ping timeout.
@@ -664,6 +666,9 @@ Package `v2/client`, stages C2 to C4 of 2.3C and F4 of 2.3F. Compared with the s
   does. The client sends no `pid` and no `offset`, so every connection is a new session.
 - Events that arrive in front of a DISCONNECT, or before the session is lost, are handled before
   `OnDisconnect` runs, as in Node. `Close` discards those that wait.
+- A server that ends a session over polling answers an open POST with an error beside its last answer to a
+  poll. The client handles that answer first, also when it arrives up to 1 s after the error, and a DISCONNECT
+  in it decides the end: there is no reconnection.
 - A DISCONNECT or a CONNECT_ERROR ends its namespace. The session goes on while another namespace is connected
   or to be connected, and the client closes it after the last one, as Node's manager does.
 - `Socket.Disconnect` sends a DISCONNECT for a connected namespace and nothing for one whose CONNECT has no
@@ -686,6 +691,9 @@ Package `v2/client`, stages C2 to C4 of 2.3C and F4 of 2.3F. Compared with the s
 
 Differences from `socket.io-client`:
 
+- A POST that fails: Node ends the session at once with `transport error` and reconnects. It has handled an
+  answer to a poll that arrived before that and loses one that arrives after it; here the poll in flight is
+  handled in both cases.
 - An event that arrives before the CONNECT ack is handled after `OnConnect`; Node emits it before
   `connect`. An acknowledgement that arrives before the ack is dropped; Node completes an emit that waits
   with that ID.

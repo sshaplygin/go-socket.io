@@ -20,11 +20,15 @@ import (
 	"github.com/sshaplygin/go-socket.io/v2/engineio/transport/utils"
 )
 
-// closeTimeout bounds how long CloseSession waits for the POST in flight and for the CLOSE packet.
+// closeTimeout bounds how long CloseSession waits for the POST in flight and for the CLOSE packet,
+// and how long the poll in flight goes on after a POST that failed.
 const closeTimeout = time.Second
 
 // closeBody is the polling body that ends the session: one CLOSE packet.
 var closeBody = []byte{packet.CLOSE.StringByte()}
+
+// noopBody is what the payload flushes out while it is paused: one NOOP packet.
+var noopBody = string(packet.NOOP.StringByte())
 
 type clientConn struct {
 	*payload.Payload
@@ -41,8 +45,9 @@ type clientConn struct {
 
 	opened     atomic.Bool // the request URL carries the sid
 	endSession sync.Once
-	dropping   sync.Mutex // guards dropped and the close of the payload that goes with it
-	dropped    bool       // Close has run: no CLOSE is sent from now on
+	dropping   sync.Mutex  // guards dropped and the close of the payload that goes with it
+	dropped    bool        // Close has run, or a POST has failed: no CLOSE is sent from now on
+	lastPoll   atomic.Bool // a POST has failed: no poll follows the one in flight
 	// posting is held from the wait for packets to the answer of their POST: the server
 	// rejects overlapping POSTs, and CLOSE must follow the packets already accepted. No
 	// record is written under it: CloseSession, which a log handler can call, takes it.
@@ -52,22 +57,51 @@ type clientConn struct {
 // fail ends the connection after a request failed and returns the failure for logFailed. A
 // record follows the end, and the release of the response, because its handler can block.
 // Once the payload is closed it does nothing and returns nil: the reader and writer report why
-// it closed, and CloseSession may still be sending.
+// it closed, and CloseSession may still be sending. It returns nil after a failed POST too, whose
+// failure is the one that ends the connection.
 func (c *clientConn) fail(op string, err error) error {
 	if c.Payload.Closed() {
 		return nil
 	}
 	err = c.Payload.Store(op, err)
 	_ = c.Close() // always nil
+	if c.lastPoll.Load() {
+		return nil
+	}
 	return err
 }
 
-// failPost is fail for a POST of packets. It also ends a CloseSession that waits for that
-// POST, which then sends no CLOSE. The caller holds posting.
+// failPost is fail for a POST of packets. A server that ends the session answers the poll in
+// flight with its last packets and the POST with an error, in any order. So the connection ends
+// only when the reader has all packets of that poll, or closeTimeout has passed without the end of
+// its body. The packets that writers hand over meanwhile go nowhere, like those of the POST: the
+// reader does not have to wait for its PONG.
+//
+// It also ends a CloseSession that waits for that POST, which then sends no CLOSE. The caller holds
+// posting.
 func (c *clientConn) failPost(err error) error {
-	err = c.fail("post", err)
-	c.cancel()
+	if c.Payload.Closed() {
+		c.cancel()
+		return nil
+	}
+	err = c.Payload.Store("post", err)
+	c.lastPoll.Store(true)
+	defer time.AfterFunc(closeTimeout, c.endPolls).Stop()
+	var lost bytes.Buffer
+	for c.Payload.FlushOut(&lost) == nil && lost.String() != noopBody { // that of a pause: no poll goes on
+		lost.Reset()
+	}
+	c.endPolls()
 	return err
+}
+
+// endPolls ends the connection after a failed POST. A body that has arrived stays readable.
+func (c *clientConn) endPolls() {
+	c.dropping.Lock()
+	c.dropped = true
+	_ = c.Payload.Fail("post", io.EOF) // failPost has stored the failure
+	c.dropping.Unlock()
+	c.cancel()
 }
 
 // logFailed logs err as msg unless it is nil.
@@ -350,7 +384,7 @@ func (c *clientConn) endUnusable(err error, body io.ReadCloser) {
 	c.log.Debug("engineio: get response unusable", "err", err)
 }
 
-// serveGet polls until a request fails or the payload is closed or paused. If
+// serveGet polls until a request, also a POST, fails or the payload is closed or paused. If
 // after is not nil, the first poll is sent after it is closed.
 func (c *clientConn) serveGet(after <-chan struct{}) {
 	if after != nil {
@@ -365,6 +399,10 @@ func (c *clientConn) serveGet(after <-chan struct{}) {
 
 	query := req.URL.Query()
 	for {
+		if c.lastPoll.Load() {
+			c.endPolls()
+			return
+		}
 		query.Set("t", utils.Timestamp())
 		req.URL.RawQuery = query.Encode()
 

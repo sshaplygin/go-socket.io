@@ -53,7 +53,9 @@ type SessionState interface {
 	//   - engineio.CloseForced: Close was called while there was no other cause.
 	//
 	// A failed write sets it too, before NextReader fails. That of a message that the transport
-	// refuses, such as one over its limit, does not: the session goes on.
+	// refuses, such as one over its limit, does not: the session goes on. A POST that fails ends a
+	// session over polling after the poll in flight, for which the transport waits 1 s at most:
+	// NextReader returns the messages of that poll first.
 	CloseReason() string
 
 	// PingTimeout returns the pingTimeout of the OPEN packet, the time after which a side gives

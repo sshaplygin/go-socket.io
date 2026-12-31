@@ -37,6 +37,7 @@ const (
 	maxHandlerEvents = 1024
 	maxPendingAcks   = 128
 	ackTimeout       = 30 * time.Second
+	lossTimeout      = 5 * time.Second
 )
 
 // options are the settings of a Client. They do not change after New.
@@ -59,9 +60,10 @@ type options struct {
 	randomizationFactor  float64 // outside (0, 1] for none
 
 	// Without an option.
-	limits     parser.Limits
-	queueBytes int
-	ackTimeout time.Duration
+	limits      parser.Limits
+	queueBytes  int
+	ackTimeout  time.Duration
+	lossTimeout time.Duration // of the reader after a write that failed; it needs far less
 }
 
 // Option configures a Client. New applies the options in order, so the last setting of a value
@@ -199,8 +201,9 @@ func WithRandomizationFactor(value float64) Option {
 // resolve applies opts and the defaults and copies what the application can change.
 func resolve(opts []Option) (*options, error) {
 	o := &options{
-		transports: []transport.Transport{polling.Default, websocket.Default},
-		ackTimeout: ackTimeout,
+		transports:  []transport.Transport{polling.Default, websocket.Default},
+		ackTimeout:  ackTimeout,
+		lossTimeout: lossTimeout,
 
 		reconnection: true,
 	}

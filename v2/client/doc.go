@@ -72,8 +72,9 @@
 // with "handler queue full" and discards those that wait in this namespace.
 //
 // An event that arrived before the server disconnected the client, or before the session was
-// lost, is handled all the same, with a ctx that is done. After Close, and after an error of
-// OnConnect, no further event is handled.
+// lost, is handled all the same, with a ctx that is done. Over polling that includes the answer to
+// the poll in flight when a request to send fails: a server that ends the session refuses that request
+// beside its last answer. After Close, and after an error of OnConnect, no further event is handled.
 //
 // The ctx of a callback or handler is done when its connection ends. Pass it to what the callback
 // emits: an emit whose ctx is done sends nothing, so nothing of an old connection reaches the

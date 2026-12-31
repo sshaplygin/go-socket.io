@@ -311,7 +311,8 @@ func rejection(data []byte) *socketio.ConnectError {
 }
 
 // write is the only writer of the connection. It closes a draining session once the queue is
-// written.
+// written. A write that fails leaves the end of the session to the reader, which can still have
+// messages of the server, a DISCONNECT among them, but not for longer than options.lossTimeout.
 func (ses *session) write() {
 	for ses.out.Wait() {
 		groups := ses.out.Take()
@@ -320,10 +321,13 @@ func (ses *session) write() {
 		if err == nil {
 			continue
 		}
-		reason := ses.conn.CloseReason()
-		if reason != "" {
-			ses.lost(reason)
-			return
+		if reason := ses.conn.CloseReason(); reason != "" {
+			bound := time.AfterFunc(ses.c.options.lossTimeout, func() { ses.lost(reason) })
+			for ses.out.Wait() { // until the end, so that the queue does not fill
+				ses.out.Done(ses.out.Take(), false)
+			}
+			bound.Stop()
+			break
 		}
 		// The server may have a part of the group, so the session cannot go on.
 		ses.fail(socketio.DisconnectReasonTransportError, "", errRefused)

@@ -1472,7 +1472,11 @@ nsp.OnRaw(func(ctx context.Context, s *socketio.Socket, e socketio.RawEvent) err
     Events that arrived before a DISCONNECT of the server or the loss of the session are handled,
     with a `ctx` that is done, before `OnDisconnect` runs, so an event that a server emits right
     before it disconnects a client is not lost; Node's client and v1 do the same, while the server
-    discards such events. `Close`, an `OnConnect` error and `handler queue full` discard them. The
+    discards such events. A write that fails does not end the session before that: over polling a
+    server that ends the session answers a POST with an error beside its last answer to a poll, so
+    the client handles the packets of the poll in flight first, for whose answer it waits 1 s at
+    most, and a DISCONNECT among them is the end. Node's client ends at the failed POST and loses
+    an answer that arrives after it. `Close`, an `OnConnect` error and `handler queue full` discard them. The
     limits of the handler queue are those of the namespace, across its connections.
     `OnDisconnect` runs once per namespace connection that reached `OnConnect`, with a 2.4
     disconnect reason, `client namespace disconnect` after `Close`; it is not called after an

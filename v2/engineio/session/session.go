@@ -585,9 +585,7 @@ func (s *Session) open(hs internal.Handshake) error {
 	s.upgradeLocker.Unlock()
 
 	if !closed {
-		// The deadline of New can be old: the ConnInitor of the server runs before OPEN on polling.
-		// It fails only on a connection that has ended, which the next read reports.
-		_ = s.setDeadline()
+		_ = s.setDeadline() // again, because the write of OPEN can take long
 	}
 
 	if c := s.cause.Load(); closed && c.err != nil {
@@ -631,6 +629,9 @@ func (s *Session) writeOpen() (closeWriter, err error) {
 		return nil, err
 	}
 	s.openTaken.Store(true)
+	// On polling the ConnInitor of the server has run since New set the deadline. The client can send
+	// a POST as soon as it has OPEN, so the new one comes before it.
+	_ = s.setDeadline()
 	if _, err := s.params.WriteTo(w); err != nil {
 		return w.Close(), err
 	}

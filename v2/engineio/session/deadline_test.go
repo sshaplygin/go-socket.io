@@ -1,6 +1,7 @@
 package session
 
 import (
+	"io"
 	"log/slog"
 	"testing"
 	"testing/synctest"
@@ -63,6 +64,53 @@ func TestSessionDeadlineAfterRestart(t *testing.T) {
 		next.send(t, packet.UPGRADE)
 		<-done
 		moved(next)
+	})
+}
+
+// slowOpen is a connection whose writes take the time of write. atWrite is the read deadline that it had
+// when the last of them began.
+type slowOpen struct {
+	*peerConn
+	write   time.Duration
+	atWrite int64
+}
+
+func (c *slowOpen) NextWriter(ft frame.Type, pt packet.Type) (io.WriteCloser, error) {
+	w, err := c.peerConn.NextWriter(ft, pt)
+	return slowWriter{w, c}, err
+}
+
+type slowWriter struct {
+	io.WriteCloser
+	c *slowOpen
+}
+
+func (w slowWriter) Close() error {
+	w.c.atWrite = w.c.deadline.Load()
+	time.Sleep(w.c.write)
+	return w.WriteCloser.Close()
+}
+
+// TestSessionDeadlineAtOpen: the first read deadline counts from OPEN, not from the creation of the
+// session, which a ConnInitor can make much older: before the client can answer OPEN, and again when
+// the session is open, from where PingInterval counts.
+func TestSessionDeadlineAtOpen(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		const interval, timeout, write = 300 * time.Millisecond, 400 * time.Millisecond, 500 * time.Millisecond
+		conn := &slowOpen{peerConn: newPeerConn(), write: write}
+		s, err := New(conn, "sid1", "polling", transport.ConnParameters{PingInterval: interval, PingTimeout: timeout},
+			slog.New(logtest.NewRecorder()))
+		require.NoError(t, err)
+		defer func() { _ = s.Close() }()
+		time.Sleep(10 * time.Second) // the ConnInitor
+		near := func(want time.Time, got int64) {
+			t.Helper()
+			require.InDelta(t, want.UnixMilli(), time.Unix(0, got).UnixMilli(), 40)
+		}
+		start := time.Now()
+		require.NoError(t, s.InitSession())
+		near(start.Add(interval+timeout), conn.atWrite)
+		near(start.Add(write+interval+timeout), conn.deadline.Load())
 	})
 }
 

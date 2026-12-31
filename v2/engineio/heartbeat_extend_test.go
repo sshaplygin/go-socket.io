@@ -107,6 +107,11 @@ var pollingWaitCases = []pongWaitCase{
 	{name: "two messages in one body", steps: []waitStep{{at: 300 * ms, text: "4a\x1e4b"}}, closed: 700 * ms},
 	{name: "slow ConnInitor, message that starts before the PING", init: 600 * ms, closed: 600 * ms,
 		steps: []waitStep{{at: -50 * ms, text: "4abcdef", end: 200 * ms}}},
+	// Longer than PingTimeout, and than PingInterval + PingTimeout. The Node server has no ConnInitor.
+	{name: "long ConnInitor, PONG", init: 500 * ms, steps: []waitStep{{at: 100 * ms, text: "3"}},
+		pings: []time.Duration{400 * ms}, closed: 800 * ms},
+	{name: "longer ConnInitor, PONG", init: time.Second, steps: []waitStep{{at: 100 * ms, text: "3"}},
+		pings: []time.Duration{400 * ms}, closed: 800 * ms},
 	{name: "no poll, silence", noPoll: true, closed: 400 * ms},
 	{name: "no poll, message", noPoll: true, steps: []waitStep{{at: 300 * ms, text: "4a"}}, closed: 700 * ms},
 	// The Node server keeps the session: there each PONG ends the wait, also for a PING that the

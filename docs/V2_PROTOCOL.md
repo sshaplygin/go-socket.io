@@ -706,7 +706,8 @@ Differences from `socket.io-client`:
 - `Volatile` drops a message when another one waits for the transport or is being written, and always when the
   namespace is not connected. Node's `volatile` looks only at the transport: when that can write, a message of a
   namespace that is not connected waits for its CONNECT ack.
-- An error of `OnConnect` ends the namespace with a DISCONNECT; Node has no such callback.
+- An error of `OnConnect` ends the namespace with a DISCONNECT, unless the session has ended meanwhile or can send
+  nothing any more: the client then connects again. Node has no such callback.
 - A CONNECT ack without a `sid` ends the session with `parse error`; Node reports a server of an old
   version and waits.
 - A DISCONNECT in place of the ack ends the namespace without `OnDisconnect`, and `Connect` returns an error;

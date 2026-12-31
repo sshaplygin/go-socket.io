@@ -123,22 +123,23 @@ func stalledConn(t *testing.T, name string, timeout time.Duration) (transport.Co
 	return conn, held, peer
 }
 
-// hang bounds each wait of the test. It is below the default WriteTimeout of 10 s, which
-// must not end the stalled write in place of the WriteTimeout of the test.
-const hang = 8 * time.Second
+// hang bounds each wait for a step that no rule of the product bounds.
+const hang = 10 * time.Second
 
-// TestStalledPeerReleasesQueuedWriters: a peer that stops reading in the middle of a write
-// ends the session at WriteTimeout, with a PING queued behind the stalled write: the stalled
-// writer fails with the deadline, the PING, a writer queued after it and the reader return,
-// and the session closes as "transport error". The peer reads the first 64 bytes and stops,
-// so the write is in flight (it holds the websocket write lock, or the batch of the only GET)
-// before the PING is sent; Session.ping is called directly, with no timer to race. The
-// deadline of the write can pass only when the PING and the writer wait (pipeEnd), so that
-// both are behind the stalled write. Without the PING, only the failed write can end the
-// session: on polling the queued writer waits for a poll that never comes until the failure
-// closes the payload.
+// TestStalledPeerReleasesQueuedWriters: a peer that stops reading in the middle of a
+// write ends the session within WriteTimeout plus a margin, with a PING queued behind the
+// stalled write: the stalled writer fails with the deadline, the PING, a writer queued
+// after it and the reader return, and the session closes as "transport error". The peer
+// reads the first 64 bytes and stops, so the write is in flight (it holds the websocket
+// write lock, or the batch of the only GET) before the PING is sent; Session.ping is
+// called directly, with no timer to race. The deadline of the write can pass only when
+// the PING and the writer wait (pipeEnd), so that both are behind the stalled write. The
+// time counts from then: WriteTimeout runs since the start of the write, so no more than
+// WriteTimeout is left. Without the PING, only the failed write can end the session: on
+// polling the queued writer waits for a poll that never comes until the failure closes
+// the payload.
 func TestStalledPeerReleasesQueuedWriters(t *testing.T) {
-	const timeout = 300 * time.Millisecond
+	const timeout, margin = 300 * time.Millisecond, 4 * time.Second
 	// The functions in which the writers wait, and how many are there with the stalled one alone.
 	queues := map[string]struct {
 		function string
@@ -190,7 +191,7 @@ func TestStalledPeerReleasesQueuedWriters(t *testing.T) {
 				}, hang, time.Millisecond, "the writers do not wait behind the stalled one")
 				require.NoError(t, held.release())
 
-				bound := time.After(hang)
+				bound := time.After(timeout + margin)
 				select {
 				case err := <-stalled:
 					require.ErrorIs(t, err, os.ErrDeadlineExceeded)

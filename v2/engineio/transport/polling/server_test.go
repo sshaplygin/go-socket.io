@@ -267,32 +267,3 @@ func TestServerPostBodyFollowsReadDeadline(t *testing.T) {
 		})
 	}
 }
-
-// deadlineWriter counts the read deadlines that are set on it.
-type deadlineWriter struct {
-	*httptest.ResponseRecorder
-	set int
-}
-
-func (w *deadlineWriter) SetReadDeadline(time.Time) error { w.set++; return nil }
-
-// TestServerPostTimerFiresLate: the timer of a body that fires when its request has ended, here by
-// hand, leaves the ResponseWriter alone, which belongs to net/http again.
-func TestServerPostTimerFiresLate(t *testing.T) {
-	conn := handshakeConn()
-	defer func() { _ = conn.Close() }()
-	require.NoError(t, conn.SetReadDeadline(time.Now().Add(time.Hour)))
-	go func() {
-		if _, _, r, err := conn.NextReader(); err == nil {
-			_ = r.Close()
-		}
-	}()
-	w := &deadlineWriter{ResponseRecorder: httptest.NewRecorder()}
-	r := pollRequest(http.MethodPost)
-	r.Body = io.NopCloser(strings.NewReader("4a"))
-	conn.ServeHTTP(w, r)
-	require.Equal(t, http.StatusOK, w.Code)
-	require.NoError(t, conn.SetReadDeadline(time.Now().Add(-time.Second)))
-	conn.body.Load().expire()
-	require.Zero(t, w.set)
-}

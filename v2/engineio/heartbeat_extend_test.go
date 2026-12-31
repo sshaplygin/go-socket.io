@@ -41,6 +41,7 @@ type pongWaitCase struct {
 	first    time.Duration   // when the client gets the first PING
 	pings    []time.Duration // of the PINGs after the first one
 	closed   time.Duration
+	or       time.Duration // when positive, the session can end then instead of at closed
 	reason   string        // "ping timeout" when empty
 	interval time.Duration // 300 ms when zero
 	noPoll   bool          // polling: the client does not poll after the handshake
@@ -61,6 +62,7 @@ var pongWaitCases = []pongWaitCase{
 	{name: "two messages, PONG in time for the second only", closed: 600 * ms,
 		steps: []waitStep{{at: 200 * ms, text: "4a"}, {at: 500 * ms, text: "4b"}, {at: 700 * ms, text: "3"}}},
 	{name: "message after the timeout", steps: []waitStep{{at: 500 * ms, text: "4a"}}, closed: 400 * ms},
+	{name: "message at the timeout", steps: []waitStep{{at: 400 * ms, text: "4a"}}, closed: 400 * ms, or: 800 * ms},
 	{name: "message before the PING", steps: []waitStep{{at: -50 * ms, text: "4a"}}, closed: 400 * ms},
 	{name: "message that ends in time", steps: []waitStep{{at: 100 * ms, text: "4abcdef", end: 300 * ms}},
 		closed: 700 * ms},
@@ -160,7 +162,8 @@ func testPongWait(t *testing.T, tr string, tc pongWaitCase) {
 	first := time.Now().Add(interval) // of the first PING
 	conn, err := srv.Accept()
 	require.NoError(t, err)
-	go func() { _ = readAll(conn) }()
+	read := make(chan struct{})
+	go func() { defer close(read); _ = readAll(conn) }()
 	for _, step := range tc.steps {
 		time.Sleep(time.Until(first.Add(step.at)))
 		peer.do(step)
@@ -172,7 +175,11 @@ func testPongWait(t *testing.T, tr string, tc pongWaitCase) {
 	case <-time.After(10 * time.Second):
 		t.Fatal("the session has not ended")
 	}
+	<-read
 	const slack = 40 * ms
+	if at := got.at.Sub(first); tc.or > 0 && at > tc.closed+slack {
+		tc.closed = tc.or
+	}
 	require.InDelta(t, tc.closed.Milliseconds(), got.at.Sub(first).Milliseconds(), float64(slack/ms), "end of the session")
 	reason := "ping timeout"
 	if tc.reason != "" {

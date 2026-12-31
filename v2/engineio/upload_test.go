@@ -84,8 +84,6 @@ func TestPollingUpload(t *testing.T) {
 					_ = web.Close()
 					peer.close()
 					sender.Wait() // its next byte fails now
-					// net/http keeps a connection for 500 ms after the answer to a body that it has not read.
-					time.Sleep(time.Second)
 				}()
 				peer.open(t, tc.readTimeout > 0)
 				first := time.Now().Add(300 * ms)

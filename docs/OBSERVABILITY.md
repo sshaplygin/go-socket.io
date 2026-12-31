@@ -205,7 +205,7 @@ have none.
 | `EventStart` | for each event that the socket has queued, when it is its turn, also when it has no handler, does not decode or is discarded because the socket has ended | of the socket, thus done for a discarded event |
 | `EventEnd` | after the handler has returned and its acknowledgement was queued, before `Namespace.OnError`; for a discarded event right after `EventStart`. The time is that since the arrival of the event | that `EventStart` returned; it can be done, because the socket can have ended |
 | `Emit` | for each `Event.Emit` to a socket and each `Socket.SendPacket`, before the event is queued: an attempt, also on a socket that has ended | of the caller |
-| `MessageQueued` | for each event that was queued for a socket of this server, whether by `Emit`, `EmitWithAck`, a broadcast or an adapter | of the caller; that of `EmitStart` or `BroadcastStart` when there is one |
+| `MessageQueued` | for each event that was queued for a socket of this server, whether by `Emit`, `EmitWithAck`, a broadcast or an adapter; not for a volatile event that was dropped | of the caller; that of `EmitStart` or `BroadcastStart` when there is one |
 | `EmitStart` | for each `AckEvent.EmitWithAck` to a socket and each `Socket.RequestAck`, before the event is queued | of the caller |
 | `EmitEnd` | with the acknowledgement, or with the error that ended the wait, kept the event from the queue or came from decoding the answer, and the time since `EmitStart` | that `EmitStart` returned |
 | `BroadcastStart` | for each `Event.EmitTo` and `BroadcastOperator.SendPacket`, before the adapter gets the event | of the caller |
@@ -240,10 +240,17 @@ session has no hook either.
 caller gets the error. One that `SendPacket` or `RequestAck` refuses as invalid or too large has
 its `Emit`, or its `EmitStart` and `EmitEnd`. A method of a nil or zero `Socket` calls no hook.
 
+**Volatile emits.** What is sent through `Socket.Volatile` or `BroadcastOperator.Volatile` has the
+hooks of any other emit or broadcast. When it is dropped, `MessageQueued` is not called for that
+socket: an `Emit` without a `MessageQueued` and without an error is a drop. `EmitEnd` gets an error
+that matches `ErrVolatileDropped`, and the recipients of `BroadcastEnd` do not include the socket. No
+hook and no record says that a volatile event was dropped, or that an emit was volatile.
+
 **Adapters.** The in-memory adapter has no broker and calls no `Adapter` hook. An adapter of another
 module calls the four through `Namespace.Hooks`, whose fields are all set and which include the
 records of the server. It delivers with `LocalSockets.Deliver`, which calls `MessageQueued` for each
-socket, not `Emit`, and with the context that it gets.
+socket, not `Emit`, and with the context that it gets. For a volatile broadcast it delivers with
+`VolatileDeliverer.DeliverVolatile`, which calls it for the messages that were queued.
 
 **Goroutines.** The hooks run under no lock of the server and not on the goroutine that reads the
 connection, so a slow one delays no heartbeat; the exception is `WriteBufferFull`, whose session
@@ -382,7 +389,7 @@ created; or another one, `ConnectResultError`. An `EmitWithAck` has these result
 | `timeout` | matches `ErrAckTimeout` or `context.DeadlineExceeded` |
 | `closed` | matches `ErrSocketClosed` |
 | `canceled` | matches `context.Canceled` |
-| `error` | any other: the client answered with a failure, or the event was not queued |
+| `error` | any other: the client answered with a failure, or the event was not queued, a volatile one that was dropped (`ErrVolatileDropped`) included |
 
 When the context of the caller is that of the socket, the end of the socket gives `closed` or
 `canceled`.

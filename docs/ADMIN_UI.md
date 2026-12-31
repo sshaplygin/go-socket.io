@@ -925,7 +925,9 @@ namespace it receives is in force for the first CONNECT.
 before it is queued for the handler, handled or not, also when the full handler queue cannot take
 it and the session closes. `ObserveEventSent` fires once per
 recipient when the event enters the queue of the socket; for an event held behind a pending
-CONNECT that is when the CONNECT packet is queued, after `ObserveSocketConnected`.
+CONNECT that is when the CONNECT packet is queued, after `ObserveSocketConnected`. A volatile
+event that was dropped does not enter the queue, so the UI does not list it, where the
+`onAnyOutgoing` listeners of Node get it.
 Acknowledgements and control packets are not events; an event that asks for one has its ID in
 `Packet.ID`. Both kinds are reported under the lock of the socket and not under the boundary, so they
 come after the connection and before the end of the socket. Without an observer the cost is one

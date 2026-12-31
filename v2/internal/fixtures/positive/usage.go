@@ -221,6 +221,22 @@ func Commands(ctx context.Context, n *sio.Namespace, s *sio.Socket) error {
 	return s.Flush(ctx)
 }
 
+// Volatile covers the messages that a client that is not ready for them does not get.
+func Volatile(ctx context.Context, n *sio.Namespace, s *sio.Socket) error {
+	assertType[sio.Endpoint](s.Volatile())
+	if err := MessageEvent.Emit(ctx, s.Volatile(), Message{}); err != nil {
+		return err
+	}
+	receipt, err := Send.EmitWithAck(ctx, s.Volatile(), Message{})
+	if err != nil && !errors.Is(err, sio.ErrVolatileDropped) {
+		return err
+	}
+	assertType[Receipt](receipt)
+	result, err := MessageEvent.EmitTo(ctx, n.To("room").Volatile().Except(s.ID()), Message{})
+	assertType[sio.BroadcastResult](result)
+	return err
+}
+
 // Observation covers an observer of the server and its snapshot.
 func Observation(s *sio.Server) error {
 	kinds := map[sio.ObservationKind]int{

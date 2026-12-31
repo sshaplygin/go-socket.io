@@ -42,8 +42,8 @@ const (
 	// no place for it, which closes the session.
 	ObserveEventReceived
 	// ObserveEventSent: an EVENT was queued for a socket, once for each recipient of a
-	// broadcast. What was sent before the CONNECT ack is reported with the ack, behind
-	// ObserveSocketConnected.
+	// broadcast. A volatile one that was dropped is not reported. What was sent before the CONNECT
+	// ack is reported with the ack, behind ObserveSocketConnected.
 	ObserveEventSent
 )
 

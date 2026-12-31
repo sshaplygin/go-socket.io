@@ -683,7 +683,7 @@ here, `adaptertest` in 4b for every broker adapter) decodes a peer snapshot that
 `auth`, the three headers in mixed case, `x-api-key` and a `query` token, and asserts that
 the first two groups are gone and the other two are unchanged. `Data` is the slot
 of `socket.data`: nil, or valid JSON; binary values are not representable, and a producer
-that cannot encode it returns the entries it can with an error. `BroadcastFlags` is `{Local bool}`; 2.3F adds `Volatile`, and compress and timeout are later
+that cannot encode it returns the entries it can with an error. `BroadcastFlags` is `{Local, Volatile bool}` (`Volatile`: 2.3F); compress and timeout are later
 additive fields. The adapter-facing seam is `LocalSockets`, frozen at G2: `Deliver(ctx, sid,
 pkt)` queues a packet on one local socket (success counts in `LocalRecipients`) and
 `Snapshot(sid)` returns its `RemoteSocket`; a namespace hands it out through
@@ -1733,7 +1733,7 @@ follow each other, because they change the same files, and may run beside 2.3C.
 | Stage | After | Content | Owned files | Budget |
 | --- | --- | --- | --- | --- |
 | F1 | 5L-B | `LastRooms` | `rooms.go`, `socket.go`, `observer.go`, `namespace.go` (godoc), `rooms_test.go` | 36/219 |
-| F2 | F1 | `Volatile` on sockets and broadcasts, `VolatileDeliverer`, the memory adapter | `outbound.go`, `socket.go`, `event.go` (the hooks of an emit on `Volatile()`), `namespace.go`, `local.go`, `adapter.go`, `errors.go`, new `volatile_test.go`, `internal/conformance/` | 180/500 |
+| F2 | F1 | `Volatile` on sockets and broadcasts, `VolatileDeliverer`, the memory adapter | `outbound.go`, `socket.go`, `event.go` (the hooks of an emit on `Volatile()`), `namespace.go`, `local.go`, `adapter.go`, `errors.go`, `observer.go` (godoc), new `volatile_test.go`, `internal/conformance/` | 168/524 |
 | F3 | F2 | `NamespaceFunc`, `DynamicNamespaces`, removal and its observation, `Pattern` in the hooks and in `contrib/otel` | new `dynamic.go` and `dynamic_test.go`, `server.go`, `namespace.go`, `connect.go`, `dispatch.go`, `session.go`, `socket.go`, `local.go`, `observer.go`, `options.go`, `contrib/otel/`, `contrib/admin/` (only a test that a removal leaves the views of the UI intact), `internal/conformance/`, `docs/OBSERVABILITY.md`, `docs/ADMIN_UI.md` | 500/1400 |
 | F4 | F2, 2.3C | `Client.Socket`, `Volatile` on the client | `client/` | 350/1000 |
 

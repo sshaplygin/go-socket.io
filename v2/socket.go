@@ -84,6 +84,46 @@ type Socket struct {
 
 var _ Endpoint = (*Socket)(nil)
 
+// volatileSocket is the Endpoint that Socket.Volatile returns.
+type volatileSocket struct{ s *Socket }
+
+// Volatile returns an Endpoint of the socket for messages that are worth nothing when they are
+// late, such as a position that the next one replaces. It drops a message unless the client
+// connection is ready for it: none of its messages, those of its other namespaces included, waits
+// or is being written. A volatile message therefore never waits behind another one, so it never
+// exceeds the outbound queue (ErrWriteBufferFull) of a client that reads slowly. One that does not
+// fit in the free part of the queue is dropped too, and so is one that is sent before the client has
+// its CONNECT ack, thus in a middleware and in Namespace.OnConnect.
+//
+// A message that is dropped is no error: Event.Emit and SendPacket return nil. AckEvent.EmitWithAck
+// and RequestAck return an error that matches ErrVolatileDropped at once, because no answer can come.
+// The other errors are those of the socket. After a Flush that returned nil the connection is ready,
+// unless something else was sent meanwhile.
+//
+// Over polling the connection counts as ready also while the client does not poll. One message then
+// waits for the next poll, and those after it are dropped.
+func (s *Socket) Volatile() Endpoint { return volatileSocket{s} }
+
+func (v volatileSocket) SendPacket(ctx context.Context, p parser.Packet) error {
+	return v.s.emit(ctx, eventName(p.Data), p, true)
+}
+
+func (v volatileSocket) RequestAck(ctx context.Context, p parser.Packet) (parser.Arguments, error) {
+	return v.s.requestAck(ctx, p, true)
+}
+
+// localEndpoint returns the socket of this server behind to, nil for another Endpoint, and whether
+// to is its Volatile.
+func localEndpoint(to Endpoint) (s *Socket, volatile, ok bool) {
+	switch to := to.(type) {
+	case *Socket:
+		return to, false, true
+	case volatileSocket:
+		return to.s, true, true
+	}
+	return nil, false, false
+}
+
 func newSocket(n *Namespace, ses *session, auth json.RawMessage) *Socket {
 	s := &Socket{id: newSocketID(), nsp: n, ses: ses, auth: auth, calls: n.callbacks(), created: time.Now()}
 	s.ctx, s.cancel = context.WithCancel(ses.ctx)
@@ -280,44 +320,53 @@ func (s *Socket) exit(how leaving) bool {
 // the outbound queue: it closes the session with all its sockets and discards the queue. Of
 // the calls that meet the full queue one gets that error and the others ErrSocketClosed.
 func (s *Socket) SendPacket(ctx context.Context, p parser.Packet) error {
-	return s.emit(ctx, eventName(p.Data), p)
+	return s.emit(ctx, eventName(p.Data), p, false)
 }
 
-// emit is SendPacket for an event of the application called name.
-func (s *Socket) emit(ctx context.Context, name string, p parser.Packet) error {
+// emit is SendPacket, or that of Volatile, for an event of the application called name.
+func (s *Socket) emit(ctx context.Context, name string, p parser.Packet, volatile bool) error {
 	if s != nil && s.ses != nil {
 		s.nsp.srv.hooks.Emit(ctx, EmitInfo{Socket: s.info(), Event: name})
 	}
-	return s.deliver(ctx, name, p)
-}
-
-// deliver is emit without the Emit hook, for an adapter.
-func (s *Socket) deliver(ctx context.Context, name string, p parser.Packet) error {
-	if !s.Connected() {
-		return ErrSocketClosed
-	}
-	if err := ctx.Err(); err != nil {
-		return err
-	}
-	g, err := s.nsp.encodeEvent(p)
-	if err != nil {
-		return err
-	}
-	return s.send(ctx, name, g)
-}
-
-// send queues g, the event called name, and calls the MessageQueued hook.
-func (s *Socket) send(ctx context.Context, name string, g group) error {
-	err := s.submit(g, 0, nil)
-	if err == nil {
-		s.nsp.srv.hooks.MessageQueued(ctx, EmitInfo{Socket: s.info(), Event: name})
-	}
+	_, err := s.deliver(ctx, name, p, volatile)
 	return err
 }
 
+// deliver is emit without the Emit hook, for an adapter. It reports whether p was queued: a
+// volatile one that was dropped is not, without an error.
+func (s *Socket) deliver(ctx context.Context, name string, p parser.Packet, volatile bool) (queued bool, err error) {
+	if !s.Connected() {
+		return false, ErrSocketClosed
+	}
+	if err := ctx.Err(); err != nil {
+		return false, err
+	}
+	g, err := s.nsp.encodeEvent(p)
+	if err != nil {
+		return false, err
+	}
+	g.volatile = volatile
+	return s.send(ctx, name, g)
+}
+
+// send queues g, the event called name, and calls the MessageQueued hook. Its results are those of
+// deliver.
+func (s *Socket) send(ctx context.Context, name string, g group) (queued bool, err error) {
+	switch err := s.submit(g, 0, nil); err {
+	case nil:
+		s.nsp.srv.hooks.MessageQueued(ctx, EmitInfo{Socket: s.info(), Event: name})
+		return true, nil
+	case ErrVolatileDropped:
+		return false, nil
+	default:
+		return false, err
+	}
+}
+
 // submit queues g, behind the CONNECT ack while that is pending. An overflow of the queue ends
-// the session. With a reply it registers the request id in the same step, so the answer finds it,
-// and a request that is not queued is not registered.
+// the session. The error is ErrVolatileDropped for a volatile g that was dropped. With a reply it
+// registers the request id in the same step, so the answer finds it, and a request that is not queued
+// is not registered.
 func (s *Socket) submit(g group, id uint64, reply chan parser.Packet) error {
 	s.mu.Lock()
 	err := ErrSocketClosed
@@ -325,6 +374,8 @@ func (s *Socket) submit(g group, id uint64, reply chan parser.Packet) error {
 	case s.ended:
 	case reply != nil && len(s.acks) >= s.nsp.srv.opts.MaxPendingAcks:
 		err = ErrTooManyPendingAcks
+	case g.volatile && !s.acked:
+		err = ErrVolatileDropped
 	case s.acked:
 		if err = s.ses.out.push(g); err == nil {
 			s.sent(&g)
@@ -367,17 +418,22 @@ func (s *Socket) submit(g group, id uint64, reply chan parser.Packet) error {
 // Before the client has its CONNECT ack it cannot answer, so a wait in Namespace.OnConnect
 // lasts until its ctx ends, and the client is then rejected: the error matches that of ctx or
 // ErrSocketClosed.
-func (s *Socket) RequestAck(ctx context.Context, p parser.Packet) (args parser.Arguments, err error) {
-	err = s.ask(ctx, eventName(p.Data), p, func(answer parser.Arguments) error {
+func (s *Socket) RequestAck(ctx context.Context, p parser.Packet) (parser.Arguments, error) {
+	return s.requestAck(ctx, p, false)
+}
+
+// requestAck is RequestAck, or that of Volatile.
+func (s *Socket) requestAck(ctx context.Context, p parser.Packet, volatile bool) (args parser.Arguments, err error) {
+	err = s.ask(ctx, eventName(p.Data), p, volatile, func(answer parser.Arguments) error {
 		args = answer
 		return nil
 	})
 	return args, err
 }
 
-// ask is RequestAck for the event called name. It gives the answer to decode, whose error
+// ask is requestAck for the event called name. It gives the answer to decode, whose error
 // is that of the request.
-func (s *Socket) ask(ctx context.Context, name string, p parser.Packet, decode func(parser.Arguments) error) (err error) {
+func (s *Socket) ask(ctx context.Context, name string, p parser.Packet, volatile bool, decode func(parser.Arguments) error) (err error) {
 	if s == nil || s.ses == nil {
 		return ErrSocketClosed
 	}
@@ -388,7 +444,7 @@ func (s *Socket) ask(ctx context.Context, name string, p parser.Packet, decode f
 	// Deferred for an UnmarshalJSON that ends the goroutine: the request is pending no longer.
 	err = errCallbackExited
 	defer func() { hooks.EmitEnd(observed, e, err, time.Since(start)) }()
-	answer, err := s.await(ctx, observed, e, noID, p)
+	answer, err := s.await(ctx, observed, e, noID, p, volatile)
 	if err != nil {
 		return err
 	}
@@ -399,7 +455,7 @@ func (s *Socket) ask(ctx context.Context, name string, p parser.Packet, decode f
 
 // await sends p as the request of e and waits for its answer until ctx ends. observed is for the
 // hook. noID is the error of the acknowledgement ID.
-func (s *Socket) await(ctx, observed context.Context, e EmitInfo, noID error, p parser.Packet) (parser.Arguments, error) {
+func (s *Socket) await(ctx, observed context.Context, e EmitInfo, noID error, p parser.Packet, volatile bool) (parser.Arguments, error) {
 	if !s.Connected() {
 		return parser.Arguments{}, ErrSocketClosed
 	}
@@ -416,6 +472,7 @@ func (s *Socket) await(ctx, observed context.Context, e EmitInfo, noID error, p 
 	if err != nil {
 		return parser.Arguments{}, err
 	}
+	g.volatile = volatile
 	reply := make(chan parser.Packet, 1)
 	if err := s.submit(g, id, reply); err != nil {
 		return parser.Arguments{}, err

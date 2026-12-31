@@ -98,18 +98,30 @@ type LocalSockets interface {
 	Snapshot(sid SocketID) (RemoteSocket, bool)
 }
 
+// VolatileDeliverer is implemented by the value of Namespace.LocalSockets. An adapter that
+// broadcasts with BroadcastFlags.Volatile, or receives such a message from a peer, calls
+// DeliverVolatile in place of LocalSockets.Deliver, under the same rules for its locks.
+type VolatileDeliverer interface {
+	// DeliverVolatile queues pkt on the local socket sid, or drops it when the client connection is
+	// not ready for it (Socket.Volatile). queued is false without an error when it was dropped;
+	// BroadcastResult.LocalRecipients counts those that were queued. The errors are those of
+	// Deliver, without ErrWriteBufferFull.
+	DeliverVolatile(ctx context.Context, sid SocketID, pkt parser.Packet) (queued bool, err error)
+}
+
 // BroadcastOptions selects the recipients of Adapter.Broadcast and FetchSockets.
 type BroadcastOptions struct {
 	Rooms, Except []Room
 	Flags         BroadcastFlags
 }
 
-// BroadcastFlags selects how far a broadcast or query reaches. Local restricts the
-// operation to the server's own sockets; a local operation never publishes. The
-// other flags of the Node adapter (volatile, compress, timeout) are not part of this
-// contract: a later stage may add them as further fields, so construct the struct
-// with field names.
-type BroadcastFlags struct{ Local bool }
+// BroadcastFlags selects how far a broadcast or query reaches and how it is delivered. Local
+// restricts the operation to the server's own sockets; a local operation never publishes.
+// Volatile has an effect on a broadcast only: it is delivered through VolatileDeliverer, on each
+// server that gets it. The other flags of the Node adapter (compress, timeout) are not part of
+// this contract: a later stage may add them as further fields, so construct the struct with
+// field names.
+type BroadcastFlags struct{ Local, Volatile bool }
 
 // RemoteSocket is an owned metadata snapshot of a socket, possibly on another node,
 // shaped like an entry of Node's fetchSockets: ID, Rooms, Handshake and Data.
@@ -271,7 +283,8 @@ func (a *memoryAdapter) selectLocked(rooms, except []Room) []SocketID {
 // Broadcast delivers pkt to the selected sockets one after another and never
 // publishes. A failed delivery is reported and not retried, and the remaining
 // recipients are still tried; once ctx is done no further delivery starts.
-// LocalRecipients counts the deliveries that succeeded. The error reports the
+// LocalRecipients counts the deliveries that succeeded, without the volatile messages that
+// were dropped; a LocalSockets without VolatileDeliverer gets them as any other. The error reports the
 // failures grouped by cause (see deliveryFailures), so its size does not grow with
 // the number of recipients. It matches with errors.Is ErrSocketClosed,
 // ErrWriteBufferFull, ctx.Err() when ctx ended the broadcast, the first
@@ -281,17 +294,27 @@ func (a *memoryAdapter) selectLocked(rooms, except []Room) []SocketID {
 // The sockets of a namespace share the bytes of one encoding (groupSender). A packet that
 // cannot be encoded for them is sent to nobody, and its error returned once.
 func (a *memoryAdapter) Broadcast(ctx context.Context, pkt parser.Packet, opts BroadcastOptions) (BroadcastResult, error) {
-	deliver := func(sid SocketID) error { return a.local.Deliver(ctx, sid, pkt) }
+	deliver := func(sid SocketID) (bool, error) { return true, a.local.Deliver(ctx, sid, pkt) }
 	if local, ok := a.local.(groupSender); ok {
 		g, err := local.encodeEvent(pkt)
 		if err != nil {
 			return BroadcastResult{}, err
 		}
+		g.volatile = opts.Flags.Volatile
 		name := eventName(pkt.Data)
-		deliver = func(sid SocketID) error { return local.deliver(ctx, sid, name, g) }
+		deliver = func(sid SocketID) (bool, error) { return local.deliver(ctx, sid, name, g) }
+	} else if local, ok := a.local.(VolatileDeliverer); ok && opts.Flags.Volatile {
+		deliver = func(sid SocketID) (bool, error) { return local.DeliverVolatile(ctx, sid, pkt) }
 	}
-	n, err := a.forEach(ctx, "broadcast", opts, deliver)
-	return BroadcastResult{LocalRecipients: n}, err
+	dropped := 0
+	n, err := a.forEach(ctx, "broadcast", opts, func(sid SocketID) error {
+		queued, err := deliver(sid)
+		if err == nil && !queued {
+			dropped++
+		}
+		return err
+	})
+	return BroadcastResult{LocalRecipients: n - dropped}, err
 }
 
 // forEach calls do for each socket that opts selects now, one after another and without a

@@ -31,6 +31,10 @@ var (
 	// ErrTooManyPendingAcks rejects an emit-with-ack past Options.MaxPendingAcks.
 	ErrTooManyPendingAcks = errors.New("socketio: too many pending acks")
 
+	// ErrVolatileDropped is returned by an emit-with-ack on Socket.Volatile whose event was dropped,
+	// so no answer can come.
+	ErrVolatileDropped = errors.New("socketio: volatile message dropped")
+
 	// ErrMessageTooLarge rejects a message past Options.MaxEventBytes, or one with an
 	// envelope or attachment that Options.Engine.MaxPayload does not admit.
 	ErrMessageTooLarge = errors.New("socketio: message too large")

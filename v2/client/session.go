@@ -208,14 +208,15 @@ func (ses *session) next() (frame.Type, []byte, error) {
 // handle gives p to the socket of its namespace. An error ends the session.
 func (ses *session) handle(p parser.Packet) error {
 	var id socketio.SocketID
+	var offsets bool
 	var refusal *socketio.ConnectError
 	switch p.Type {
 	case parser.Connect:
-		id = socketID(p.Data)
+		id, offsets = acknowledged(p.Data)
 	case parser.ConnectError:
 		refusal = rejection(p.Data)
 	}
-	taken, err := ses.receive(p, id, refusal)
+	taken, err := ses.receive(p, id, offsets, refusal)
 	switch {
 	case errors.Is(err, errDisconnected): // no call of Connect has to be there
 		ses.unhandled(p.Namespace, err)
@@ -231,7 +232,7 @@ func (ses *session) handle(p parser.Packet) error {
 // Packets by state, and 2.3F, End during a CONNECT). It reports whether p had a receiver, and
 // errDisconnected for a DISCONNECT in place of the ack of a reconnection. A session that the client
 // has left drops everything, without a record.
-func (ses *session) receive(p parser.Packet, id socketio.SocketID, refusal *socketio.ConnectError) (taken bool, err error) {
+func (ses *session) receive(p parser.Packet, id socketio.SocketID, offsets bool, refusal *socketio.ConnectError) (taken bool, err error) {
 	c := ses.c
 	c.mu.Lock()
 	defer c.mu.Unlock()
@@ -261,6 +262,9 @@ func (ses *session) receive(p parser.Packet, id socketio.SocketID, refusal *sock
 		if id == "" {
 			return true, errNoSocketID
 		}
+		if offsets {
+			s.conn.ctx = sio.WithOffsets(s.conn.ctx) // no callback has it before accepted
+		}
 		s.accepted(id)
 	case parser.ConnectError:
 		if !pending {
@@ -282,13 +286,15 @@ func (ses *session) receive(p parser.Packet, id socketio.SocketID, refusal *sock
 	return true, nil
 }
 
-// socketID returns the sid in the payload of a CONNECT ack, or "".
-func socketID(data []byte) socketio.SocketID {
+// acknowledged returns the sid in the payload of a CONNECT ack, or "", and whether it has a string pid:
+// the server then has connection state recovery and appends an offset to the events that it stores.
+func acknowledged(data []byte) (id socketio.SocketID, offsets bool) {
 	var ack struct {
 		SID socketio.SocketID `json:"sid"`
+		PID json.RawMessage   `json:"pid"`
 	}
 	_ = json.Unmarshal(data, &ack) // no sid then
-	return ack.SID
+	return ack.SID, len(ack.PID) > 0 && ack.PID[0] == '"'
 }
 
 // rejection returns the error in the payload of a CONNECT_ERROR: an object with a message and

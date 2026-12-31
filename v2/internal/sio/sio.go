@@ -58,6 +58,17 @@ type Queue interface {
 	Done(groups []Group, written bool)
 }
 
+type offsetsKey struct{}
+
+// WithOffsets returns ctx for the handlers of a namespace connection whose server appends an offset
+// to the events that it stores for connection state recovery.
+func WithOffsets(ctx context.Context) context.Context {
+	return context.WithValue(ctx, offsetsKey{}, true)
+}
+
+// HasOffsets reports whether ctx is one of WithOffsets, or derived from one.
+func HasOffsets(ctx context.Context) bool { return ctx.Value(offsetsKey{}) != nil }
+
 // Failure is what is left to report of an event: Err to OnError and, in the form that Logged
 // gives it, to the log.
 type Failure struct {

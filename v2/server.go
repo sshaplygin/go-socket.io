@@ -451,9 +451,9 @@ func (s *Server) begin() (open []*session, dropped <-chan struct{}) {
 // it opens, and Shutdown waits for the RequestChecker and the ConnInitor of a handshake, which run
 // in that request, and for the log handler in the records of these hooks. It does not wait for the
 // RequestChecker of a request of an open session. One of them that panics or ends its goroutine
-// holds no later Shutdown. docs/OBSERVABILITY.md names the hooks that
-// it does not wait for, such as those of a packet. Then it closes the adapters of the registered
-// namespaces and waits for that. A client that waits for its CONNECT ack gets no answer and
+// holds no later Shutdown. docs/OBSERVABILITY.md names the hooks that it does not wait for, such
+// as those of a packet outside of an opening or an upgrade. Then it closes the adapters of the
+// registered namespaces and waits for that. A client that waits for its CONNECT ack gets no answer and
 // connects again as well.
 //
 // When ctx ends first, it ends the remaining sessions, discarding their queues, starts to

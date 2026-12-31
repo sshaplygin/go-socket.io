@@ -307,7 +307,9 @@ for all of them. Both close the connections at the same time, so a slow `Session
 neither the end of the sockets nor the other connections. `Shutdown` does not wait for
 
 - `PacketRead`, `PacketWrite`, `PingSent`, `PongReceived` and the `RequestRejected` of a request that is
-  no handshake;
+  no handshake. The exception is a packet that the goroutine of an opening or of an upgrade
+  reports, such as OPEN or the probe: `Shutdown` waits for that goroutine, so a hook that blocks
+  there holds it until its `ctx` ends;
 - a handshake that comes after `Shutdown` began and is refused with 503, however long its hooks and
   records take. `http.Server.Shutdown`, called after it, waits for the requests;
 - the hooks that the application or an adapter calls on a goroutine of its own: those of an emit or a

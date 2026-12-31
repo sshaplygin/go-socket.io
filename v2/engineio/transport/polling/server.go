@@ -1,11 +1,9 @@
 package polling
 
 import (
-	"context"
 	"errors"
 	"io"
 	"log/slog"
-	"math"
 	"net"
 	"net/http"
 	"net/url"
@@ -43,7 +41,7 @@ type serverConn struct {
 	closed       atomic.Bool               // Close was called: the session or the server ended it
 	peerClosed   atomic.Bool               // NextReader returned the CLOSE of the client
 	reported     atomic.Bool               // a poll answered the failure that ended the payload with a 500
-	body         atomic.Pointer[bodyBound] // for the next POST; nil before the first one and during one
+	body         atomic.Pointer[bodyBound] // for the next POST; nil before the first one and during each
 	remoteHeader http.Header
 	localAddr    Addr
 	remoteAddr   Addr
@@ -228,6 +226,7 @@ func (c *serverConn) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	// The session has ended but is still registered: the answer is that of an unknown sid,
 	// as on the Node server, which deletes a closed client.
 	if (r.Method == http.MethodGet || r.Method == http.MethodPost) && c.Payload.Closed() {
+		c.refuseBody(w, r)
 		c.SetHeaders(w, r)
 		c.onRejected(r, internal.RejectUnknownSID, nil)
 		internal.WriteError(w, http.StatusBadRequest, internal.CodeUnknownSID)
@@ -251,6 +250,7 @@ func (c *serverConn) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 
 		if err := checkPostType(r.Header.Get("Content-Type")); err != nil {
 			c.log.DebugContext(r.Context(), "engineio: unsupported content type", "err", err)
+			c.refuseBody(w, r)
 			c.onRejected(r, internal.RejectContentType, err)
 			http.Error(w, err.Error(), http.StatusBadRequest)
 			return
@@ -259,6 +259,7 @@ func (c *serverConn) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		// An announced length over the limit is refused before a byte is read; an
 		// unannounced or understated one is cut by the reader at the limit.
 		if r.ContentLength > int64(c.maxPayload) {
+			c.refuseBody(w, r)
 			c.onRejected(r, internal.RejectTooLarge, payload.ErrTooLarge)
 			http.Error(w, payload.ErrTooLarge.Error(), http.StatusRequestEntityTooLarge)
 			return
@@ -289,76 +290,136 @@ func (c *serverConn) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		}
 
 	default:
+		c.refuseBody(w, r)
 		c.onRejected(r, internal.RejectBadMethod, nil)
 		internal.WriteError(w, http.StatusBadRequest, internal.CodeBadRequest)
 	}
 }
 
-// feedBody feeds the body of r to the payload. The read deadline of the session bounds the read, also
-// when it moves meanwhile, and replaces that of http.Server.ReadTimeout. A ResponseWriter that does
-// not support SetReadDeadline leaves the read unbounded.
+// feedBody feeds the body of r to the payload, under the bound of bodyBound.
 func (c *serverConn) feedBody(w http.ResponseWriter, r *http.Request) error {
 	b := c.body.Swap(nil) // nil at the first POST, and at one that overlaps another
 	if b == nil {
 		b = &bodyBound{conn: c}
-		b.timer = time.AfterFunc(math.MaxInt64, b.expire)
 	}
-	if !c.Payload.ReadDeadline().IsZero() {
-		b.failed(r.Context(), http.NewResponseController(w).SetReadDeadline(time.Time{}))
-	}
-	b.set(w, r)
-	b.expire()
+	b.w, b.r = w, r
 	defer func() {
-		b.set(nil, nil)
-		b.timer.Stop()
+		b.end()
 		c.body.Store(b)
 	}()
-	return c.Payload.FeedIn(r.Body)
+	return c.Payload.FeedIn(b)
 }
 
-// bodyBound fails the read of a body when the read deadline of the session has passed. Its timer looks
-// at the deadline that the session has when it fires, so one that fires late, for a request that has
-// ended, does no harm to the next one.
+// refuseBody bounds what net/http reads of the body of a request that is answered without it.
+func (c *serverConn) refuseBody(w http.ResponseWriter, r *http.Request) {
+	c.deadlineFailed(r, internal.BoundBody(w, r, time.Time{}, c.Payload.ReadDeadline()))
+}
+
+func (c *serverConn) deadlineFailed(r *http.Request, err error) {
+	if err != nil && !errors.Is(err, http.ErrNotSupported) {
+		c.log.DebugContext(r.Context(), "engineio: set body read deadline failed", "err", err)
+	}
+}
+
+// bodyBound is the body of a POST whose read ends at the read deadline of the session, also when that
+// moves meanwhile. The first Read takes the deadline of http.Server.ReadTimeout from the request, and a
+// timer fails the read when the deadline of the session has passed. A request whose body has not been
+// read to its end gets a deadline again before its handler returns, because net/http reads on
+// (internal.BoundBody). Without a deadline of the session, or with a ResponseWriter that does not
+// support SetReadDeadline, that of ReadTimeout stays in force, and is the only bound.
+//
+// A connection uses one bodyBound, and its timer, for all its POSTs. The timer looks at the deadline
+// that the session has when it fires, so one that fires late, for a request that has ended, does no
+// harm to the next one.
 type bodyBound struct {
-	conn  *serverConn
-	timer *time.Timer // calls expire
+	conn *serverConn
 
-	mu sync.Mutex
-	w  http.ResponseWriter // nil while no body is read, and after its deadline has passed
-	r  *http.Request
+	// Of the handler; expire uses w and r while reading is true.
+	w       http.ResponseWriter
+	r       *http.Request
+	started bool      // Read has been called
+	whole   bool      // Read has returned the end of the body
+	since   time.Time // when the deadline of ReadTimeout was replaced; zero when it is in force
+
+	mu      sync.Mutex
+	reading bool        // the timer bounds the read
+	timer   *time.Timer // calls expire; nil before the first read
 }
 
-// set makes the request the one whose body is read. After set(nil, nil) the handler owns w alone.
-func (b *bodyBound) set(w http.ResponseWriter, r *http.Request) {
+// Read implements io.Reader.
+func (b *bodyBound) Read(p []byte) (int, error) {
+	if !b.started {
+		b.started = true
+		b.start()
+	}
+	n, err := b.r.Body.Read(p)
+	if err == io.EOF {
+		b.whole = true
+		b.stop() // from now on net/http reads the connection, to see that the client leaves
+	}
+	return n, err
+}
+
+func (b *bodyBound) start() {
+	if b.conn.Payload.ReadDeadline().IsZero() {
+		return
+	}
+	err := http.NewResponseController(b.w).SetReadDeadline(time.Time{})
+	b.conn.deadlineFailed(b.r, err)
+	if errors.Is(err, http.ErrNotSupported) {
+		return
+	}
+	b.since = time.Now()
+	b.mu.Lock()
+	b.reading = true
+	b.mu.Unlock()
+	b.expire()
+}
+
+// stop ends the bound of the timer. After it the handler owns w alone.
+func (b *bodyBound) stop() {
 	b.mu.Lock()
 	defer b.mu.Unlock()
-	b.w, b.r = w, r
+	if b.reading {
+		b.reading = false
+		b.timer.Stop()
+	}
+}
+
+// end leaves the request with a deadline, unless its body has been read to the end, and forgets it.
+func (b *bodyBound) end() {
+	b.stop()
+	if !b.whole {
+		b.conn.deadlineFailed(b.r, internal.BoundBody(b.w, b.r, b.since, b.conn.Payload.ReadDeadline()))
+	}
+	b.w, b.r, b.started, b.whole, b.since = nil, nil, false, false, time.Time{}
 }
 
 // expire fails the read if its deadline has passed, and sets the timer to the deadline otherwise.
-func (b *bodyBound) expire() { b.failed(b.check()) }
-
-func (b *bodyBound) failed(ctx context.Context, err error) {
-	if err != nil && !errors.Is(err, http.ErrNotSupported) {
-		b.conn.log.DebugContext(ctx, "engineio: set body read deadline failed", "err", err)
+func (b *bodyBound) expire() {
+	if r, err := b.check(); err != nil {
+		b.conn.deadlineFailed(r, err)
 	}
 }
 
-func (b *bodyBound) check() (context.Context, error) {
+func (b *bodyBound) check() (*http.Request, error) {
 	b.mu.Lock()
 	defer b.mu.Unlock()
-	d := b.conn.Payload.ReadDeadline()
-	if b.w == nil || d.IsZero() {
+	if !b.reading {
 		return nil, nil
 	}
-	if left := time.Until(d); left > 0 {
+	left := time.Until(b.conn.Payload.ReadDeadline())
+	switch {
+	case left <= 0:
+		b.reading = false
+		// A deadline in the past fails the read at once, as progressWriter fails a write.
+		return b.r, http.NewResponseController(b.w).SetReadDeadline(time.Unix(1, 0))
+	case b.timer == nil:
+		b.timer = time.AfterFunc(left, b.expire)
+	default:
 		b.timer.Reset(left)
-		return nil, nil
 	}
-	w, ctx := b.w, b.r.Context()
-	b.w, b.r = nil, nil
-	// A deadline in the past fails the read at once, as progressWriter fails a write.
-	return ctx, http.NewResponseController(w).SetReadDeadline(time.Unix(1, 0))
+	return nil, nil
 }
 
 // servePoll answers a poll with the packets of the session. A poll that waits when the

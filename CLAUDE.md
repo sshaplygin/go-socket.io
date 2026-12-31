@@ -241,6 +241,7 @@ Each fact has one owner; other documents link to it.
 | `SECURITY.md` | Supported versions and vulnerability reporting |
 | `CLAUDE.md` | Development commands and repository conventions |
 | `v2/README.md`, `docs/V2_PROTOCOL.md` | V2 status and protocol behavior |
+| `docs/MIGRATION.md` | Migration from v1 to v2: the v2 form of each v1 declaration with its `socketio-migrate` category, wire and client upgrade, changed behavior, gradual migration. The tool links to its headings |
 | `docs/API.md` | V2 API inventory and compile fixtures |
 | `docs/OBSERVABILITY.md` | V2 hooks: contract, results and reasons, record keys, payload previews, OpenTelemetry spans and instruments |
 | `docs/ADMIN_UI.md` | V2 contract with the Socket.IO Admin UI: events, features, modes, security, buffering, API of stage 5L-B |

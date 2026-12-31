@@ -12,6 +12,9 @@
 // selects. Options.Hooks observes all of that. The operations on a client return
 // ErrNotImplemented. The v1 server, with the reflection based API, is the repository-root module
 // github.com/sshaplygin/go-socket.io.
+//
+// To move an application from v1 to this module, see the migration guide,
+// https://github.com/sshaplygin/go-socket.io/blob/master/docs/MIGRATION.md.
 package socketio
 
 import (

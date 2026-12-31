@@ -29,7 +29,11 @@ This is a maintained fork of the archived `googollee/go-socket.io`. The plan for
 | v1 (repository root) | v4 | v3 | `socket.io-client` 1.x and 2.x |
 | v2 (this module, in development) | v5 | v4 | `socket.io-client` 3.x and 4.x |
 
-Details and deviations: [docs/V2_PROTOCOL.md](../docs/V2_PROTOCOL.md).
+Details and deviations: [docs/V2_PROTOCOL.md](../docs/V2_PROTOCOL.md), with the list of what is
+[not implemented](../docs/V2_PROTOCOL.md#not-implemented).
+
+To move an application from v1, follow the [migration guide](../docs/MIGRATION.md).
+[cmd/socketio-migrate](cmd/socketio-migrate/main.go) rewrites most of the Go code of a server.
 
 Hooks for metrics and traces, log records and payload previews:
 [docs/OBSERVABILITY.md](../docs/OBSERVABILITY.md). [contrib/otel](contrib/otel/README.md)

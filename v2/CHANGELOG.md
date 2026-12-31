@@ -10,6 +10,12 @@ are recorded in Git commits and PRs; see the [contribution policy](../CONTRIBUTI
 
 ### Added
 
+- The migration guide from v1, [docs/MIGRATION.md](../docs/MIGRATION.md) (roadmap 2.5D): the v2 form of
+  each v1 declaration with the category of `socketio-migrate`, the upgrade of the wire protocol and of the
+  JavaScript clients, the behaviour that changes although the code compiles, the features that v2 does not
+  carry, a gradual migration with both servers on one path, and two worked examples. The diagnostics of
+  the tool link to its headings. [docs/V2_PROTOCOL.md](../docs/V2_PROTOCOL.md#not-implemented) lists every
+  part of the protocols and of the Node server that v2 does not implement.
 - Dynamic namespaces (roadmap 2.3F, F3). `Server.NamespaceFunc` registers a rule, `DynamicNamespace`,
   for names that the application has not created, as `io.of(regexp)` and `io.of(function)` of Node and
   `OfFunc` of v1. A CONNECT to a name that `Match` accepts creates the namespace; `Setup` registers its

@@ -9,6 +9,8 @@ import (
 	"net"
 	"net/http"
 	"net/http/httptest"
+	"os"
+	"os/exec"
 	"slices"
 	"strings"
 	"sync"
@@ -525,4 +527,46 @@ func (a *watchedAdapter) Close() error {
 
 func (a *watchedAdapter) factory(_ context.Context, n *Namespace) (Adapter, error) {
 	return &watchedAdapter{newMemoryAdapter(n.LocalSockets()), a.delAll, a.closing}, nil
+}
+
+// panicBound is the time in which the processes of requirePanics have to end. Only a hang reaches it.
+const panicBound = time.Minute
+
+// requirePanics runs the test t again for each case, in a process of its own whose environment has the case
+// in variable. Each process has to end with the panic that cases names for it, and to print none of
+// unwanted. All run at the same time, whatever -parallel is, so that all that hang need one bound together.
+// One whose parent is gone ends by itself soon after the bound.
+func requirePanics(t *testing.T, variable string, cases map[string]string, unwanted ...string) {
+	t.Helper()
+	type result struct {
+		out       string
+		err, late error
+	}
+	ctx, cancel := context.WithTimeout(bg, panicBound)
+	defer cancel()
+	results := make(map[string]chan result, len(cases))
+	for name := range cases {
+		done := make(chan result, 1)
+		results[name] = done
+		cmd := exec.CommandContext(ctx, os.Args[0], "-test.run=^"+t.Name()+"$", "-test.timeout="+(panicBound+10*time.Second).String())
+		// With GOTRACEBACK=crash of the caller the process would not end with status 2.
+		cmd.Env = append(os.Environ(), "GOTRACEBACK=single", variable+"="+name)
+		go func() {
+			out, err := cmd.CombinedOutput()
+			done <- result{string(out), err, ctx.Err()}
+		}()
+	}
+	for name, message := range cases {
+		r := <-results[name]
+		t.Run(name, func(t *testing.T) {
+			require.NoError(t, r.late, "the process went on: %s", r.out)
+			var exit *exec.ExitError
+			require.ErrorAs(t, r.err, &exit, "%s", r.out)
+			require.Equal(t, 2, exit.ExitCode(), "%s", r.out)
+			require.Contains(t, r.out, "panic: "+message)
+			for _, text := range unwanted {
+				require.NotContains(t, r.out, text)
+			}
+		})
+	}
 }

@@ -7,7 +7,6 @@ import (
 	"fmt"
 	"net/http"
 	"os"
-	"os/exec"
 	"runtime"
 	"strings"
 	"sync"
@@ -776,18 +775,11 @@ func TestConnectPanic(t *testing.T) {
 			return false
 		})
 	}
+	messages := map[string]string{}
 	for name, tt := range cases {
-		t.Run(name, func(t *testing.T) {
-			ctx, cancel := context.WithTimeout(bg, time.Minute) // only a hang reaches it
-			defer cancel()
-			cmd := exec.CommandContext(ctx, os.Args[0], "-test.run=^TestConnectPanic$")
-			cmd.Env = append(os.Environ(), panicCase+"="+name)
-			out, err := cmd.CombinedOutput()
-			require.NoError(t, ctx.Err(), "the process went on: %s", out)
-			require.Error(t, err)
-			require.Contains(t, string(out), "panic: "+tt.message)
-		})
+		messages[name] = tt.message
 	}
+	requirePanics(t, panicCase, messages)
 }
 
 func TestConnectQueue(t *testing.T) {

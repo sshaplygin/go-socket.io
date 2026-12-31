@@ -544,7 +544,8 @@ DEBUG when `Namespace.OnError` gets the error, `socketio: packet dropped` and
 `socketio: unhandled error` without a hook is also the record of a CONNECT that a rule refused: `err` is
 `Invalid namespace`, that with the number of children at a reached `Max`, or the error of `Setup` or of
 the `AdapterFactory`, which the client does not get. For a namespace that a rule creates, a failure of
-`Setup` or of the factory has at least one such record, unless the server was shutting down by then. The
+`Setup` or of the factory has at least one such record, unless the server was shutting down by then. A
+panic there has none: it ends the process, and the server calls no log handler and no hook for it. The
 error of a namespace that the application creates goes to the callers of `Server.Namespace`, also when a
 CONNECT waits for it, which has a record only when it is refused for that. The record has no `sid` when no
 CONNECT is refused for the failure, because each one that waited has ended for another reason, and when

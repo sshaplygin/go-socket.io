@@ -8,7 +8,6 @@ import (
 	"log/slog"
 	"net/http"
 	"os"
-	"os/exec"
 	"runtime"
 	"slices"
 	"strings"
@@ -1418,19 +1417,11 @@ func TestHandlerPanic(t *testing.T) {
 		}
 		select {} // the parent stops a process that does not end
 	}
+	cases := map[string]string{}
 	for _, in := range []string{"handler", "OnRaw", "OnError", "OnDisconnect"} {
-		t.Run(in, func(t *testing.T) {
-			ctx, cancel := context.WithTimeout(bg, time.Minute) // only a hang reaches it
-			defer cancel()
-			cmd := exec.CommandContext(ctx, os.Args[0], "-test.run=^TestHandlerPanic$")
-			cmd.Env = append(os.Environ(), handlerPanic+"="+in)
-			out, err := cmd.CombinedOutput()
-			require.NoError(t, ctx.Err(), "the process went on: %s", out)
-			require.Error(t, err)
-			require.Contains(t, string(out), "panic: failed in "+in)
-			require.NotContains(t, string(out), "the client got")
-		})
+		cases[in] = "failed in " + in
 	}
+	requirePanics(t, handlerPanic, cases, "the client got")
 }
 
 // TestFactoryHandlers: what an adapter factory registers on the namespace that it receives

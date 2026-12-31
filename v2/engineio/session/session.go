@@ -754,9 +754,12 @@ func (s *Session) stopPongTimer() {
 }
 
 func (s *Session) ServeHTTP(w http.ResponseWriter, r *http.Request) {
-	s.upgradeLocker.RLock()
-	conn := s.conn
-	s.upgradeLocker.RUnlock()
+	conn, _ := s.current()
+	if _, ok := conn.(Pauser); !ok && r.Method == http.MethodPost {
+		// An upgrade has switched the session since the server chose this transport for r, so
+		// nothing reads the body.
+		_ = internal.BoundBody(w, r, time.Time{}, time.Unix(0, s.deadline.Load()))
+	}
 
 	if h, ok := conn.(http.Handler); ok {
 		h.ServeHTTP(w, r)

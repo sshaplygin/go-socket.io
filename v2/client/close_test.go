@@ -162,7 +162,7 @@ func TestClientExit(t *testing.T) {
 						p.send(`2["e"]`)
 						f.synced(p)
 						if tc.where == "disconnect" {
-							p.send("1")
+							p.ends("1")
 							require.Equal(t, "closed", p.next())
 						}
 					}
@@ -206,8 +206,8 @@ func TestClientExit(t *testing.T) {
 				f.cl.OnError(nil)
 				f.handle("fail", func(context.Context, socketio.Endpoint, socketio.RawEvent) error { return errPrivate })
 				p := f.connect("a")
-				p.send(`2["fail"]`)
-				p.send(`2["e"]`)
+				p.ends(`2["fail"]`)
+				p.ends(`2["e"]`)
 				if !exit {
 					calls.expect(t, "connect")
 					require.Equal(t, "1", p.next())
@@ -225,7 +225,7 @@ func TestClientExit(t *testing.T) {
 				calls := f.watch()
 				p := f.connect("a")
 				calls.expect(t, "connect")
-				p.send("30[]")
+				p.ends("30[]")
 				if exit {
 					calls.expect(t, "disconnect: transport error")
 				} else {
@@ -243,7 +243,7 @@ func TestClientExit(t *testing.T) {
 				f.log.watch("socketio: unhandled error", act(f))
 				calls := f.watch()
 				p := f.connect("a")
-				p.send("nonsense")
+				p.ends("nonsense")
 				calls.expect(t, "connect", "disconnect: "+parseError)
 				require.Equal(t, "closed", p.next())
 				f.ended()

@@ -300,16 +300,16 @@ func TestPausedClientKeepsSession(t *testing.T) {
 	}
 }
 
-// closeNotifier closes closed when the client closes the body of its second response, the one
-// after OPEN.
+// closeNotifier closes closed when the client closes the body of its second GET, the first poll
+// after OPEN. The answers to POSTs do not count: a pause makes the client send one.
 type closeNotifier struct {
-	responses atomic.Int32
-	closed    chan struct{}
+	polls  atomic.Int32
+	closed chan struct{}
 }
 
 func (n *closeNotifier) RoundTrip(r *http.Request) (*http.Response, error) {
 	resp, err := http.DefaultTransport.RoundTrip(r)
-	if err == nil && n.responses.Add(1) == 2 {
+	if err == nil && r.Method == http.MethodGet && n.polls.Add(1) == 2 {
 		resp.Body = &notifiedBody{ReadCloser: resp.Body, closed: n.closed}
 	}
 	return resp, err

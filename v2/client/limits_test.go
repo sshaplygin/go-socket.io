@@ -31,7 +31,7 @@ func TestClientLimits(t *testing.T) {
 				p.send(`2["e"]`)
 			}
 			f.synced(p) // the queue is full, and the session goes on
-			p.send(`2["e"]`)
+			p.ends(`2["e"]`)
 			require.Equal(t, "closed", p.next())
 			f.ended()
 			close(leave)
@@ -54,10 +54,11 @@ func TestClientLimits(t *testing.T) {
 			const file = `["e",{"_placeholder":true,"num":0}]`
 			p.send("51-"+file, strings.Repeat("x", 100-len(file)))
 			f.synced(p)
-			p.send(`2["e"]`)
+			p.ends(`2["e"]`)
 			require.Equal(t, "closed", p.next())
 			close(leave)
 			calls.expect(t, "connect", "disconnect: handler queue full")
+			f.rested(calls)
 			f.empty()
 		})
 
@@ -65,9 +66,10 @@ func TestClientLimits(t *testing.T) {
 			f := start(t, tr, engineio.Options{})
 			calls := f.watch()
 			p, result := f.dialed()
-			for range maxHandlerEvents + 1 {
+			for range maxHandlerEvents {
 				p.send(`2["e"]`)
 			}
+			p.ends(`2["e"]`)
 			err := receive(t, result)
 			require.ErrorIs(t, err, socketio.ErrSocketClosed)
 			require.ErrorContains(t, err, "handler queue full")
@@ -80,14 +82,14 @@ func TestClientLimits(t *testing.T) {
 			send func(p *peer)
 			err  string
 		}{
-			"malformed":              {func(p *peer) { p.send("nonsense") }, parser.ErrInvalid.Error()},
-			"reserved event":         {func(p *peer) { p.send(`2["connect"]`) }, parser.ErrInvalid.Error()},
-			"attachment without one": {func(p *peer) { p.message(1, "file") }, parser.ErrUnexpectedFrame.Error()},
-			"65 attachments":         {func(p *peer) { p.send(`565-["e"]`) }, parser.ErrTooManyAttachments.Error()},
-			"expired attachment":     {func(p *peer) { p.send(`51-["e"]`) }, parser.ErrAttachmentTimeout.Error()},
+			"malformed":              {func(p *peer) { p.ends("nonsense") }, parser.ErrInvalid.Error()},
+			"reserved event":         {func(p *peer) { p.ends(`2["connect"]`) }, parser.ErrInvalid.Error()},
+			"attachment without one": {func(p *peer) { p.last(1, "file") }, parser.ErrUnexpectedFrame.Error()},
+			"65 attachments":         {func(p *peer) { p.ends(`565-["e"]`) }, parser.ErrTooManyAttachments.Error()},
+			"expired attachment":     {func(p *peer) { p.ends(`51-["e"]`) }, parser.ErrAttachmentTimeout.Error()},
 			"large event": {func(p *peer) {
 				p.send(`52-["e"]`, strings.Repeat("x", 600))
-				p.message(1, strings.Repeat("x", 600))
+				p.last(1, strings.Repeat("x", 600))
 			}, parser.ErrTooLarge.Error()},
 		} {
 			t.Run(name, func(t *testing.T) {
@@ -102,7 +104,7 @@ func TestClientLimits(t *testing.T) {
 				calls.expect(t, "disconnect: "+parseError)
 				require.Equal(t, "closed", p.next())
 				f.ended()
-				lines := f.log.all()
+				lines := f.records(1)
 				require.Len(t, lines, 1)
 				require.Contains(t, lines[0], "WARN socketio: unhandled error")
 				require.Contains(t, lines[0], tc.err)
@@ -126,10 +128,10 @@ func TestClientLimits(t *testing.T) {
 			calls.expect(t, "disconnect: write buffer full")
 			f.ended()
 			f.logged("WARN socketio: unhandled error nsp=/ err=socketio: write buffer full")
-			reopen()
 			if tr.Name() == "websocket" { // over polling the gate hides that the client can send CLOSE
 				require.Equal(t, "closed", p.next(), "the queue is discarded")
 			}
+			reopen() // after the close: the message that the writer holds could be before it
 		})
 
 		t.Run("requests", func(t *testing.T) {
@@ -158,7 +160,7 @@ func TestClientLimits(t *testing.T) {
 			f.pendingAcks(maxPendingAcks)
 			_, err = f.cl.RequestAck(bg, event(`["wait"]`))
 			require.ErrorIs(t, err, socketio.ErrTooManyPendingAcks)
-			p.send("1")
+			p.ends("1")
 			for range maxPendingAcks {
 				require.ErrorIs(t, receive(t, results), socketio.ErrSocketClosed)
 			}
@@ -229,7 +231,7 @@ func TestClientLimits(t *testing.T) {
 			calls := f.watch()
 			p := f.connect("a")
 			calls.expect(t, "connect")
-			p.send(`2["e","` + strings.Repeat("x", 2000) + `"]`)
+			p.ends(`2["e","` + strings.Repeat("x", 2000) + `"]`)
 			calls.expect(t, "disconnect: transport error")
 			f.ended()
 		})
@@ -329,7 +331,7 @@ func TestClientBlocked(t *testing.T) {
 		p.send(`2["e"]`)
 		alive(p, "handler")
 		alive(p, "OnError")
-		p.send("1")
+		p.ends("1")
 		require.Equal(t, "closed", p.next())
 		p = f.connect("b") // while OnDisconnect of the last connection runs
 		alive(p, "OnDisconnect")
@@ -349,14 +351,14 @@ func TestClientBlocked(t *testing.T) {
 			p := f.connect(fmt.Sprint("id", i))
 			p.send(`2["e",` + fmt.Sprint(i) + `]`)
 			f.synced(p)
-			p.send("1")
+			p.ends("1")
 			require.Equal(t, "closed", p.next())
 			f.cl.mu.Lock()
 			require.LessOrEqual(t, len(f.cl.base.lives), 2)
 			f.cl.mu.Unlock()
 		}
 		p, result := f.dialed() // the CONNECT_ERROR of one that never starts goes too
-		p.send(`4{"message":"no"}`)
+		p.ends(`4{"message":"no"}`)
 		require.EqualError(t, receive(t, result), "no")
 		f.connect("last")
 		close(leave)

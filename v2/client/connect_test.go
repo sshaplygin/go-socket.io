@@ -104,7 +104,7 @@ func TestConnect(t *testing.T) {
 			f := start(t, tr, engineio.Options{})
 			calls := f.watch()
 			p, result := f.dialed()
-			p.send("1")
+			p.ends("1")
 			require.ErrorIs(t, receive(t, result), socketio.ErrSocketClosed, "DISCONNECT")
 			f.ended()
 			require.Equal(t, "closed", p.next())
@@ -116,9 +116,9 @@ func TestConnect(t *testing.T) {
 			require.ErrorIs(t, err, socketio.ErrSocketClosed, "the loss of the session")
 			lost := "transport close"
 			if tr.Name() == "polling" {
-				lost = "transport error" // the server refuses the next poll
+				lost = "transport (close|error)" // the server refuses a poll that comes after the end
 			}
-			require.ErrorContains(t, err, lost)
+			require.Regexp(t, lost, err.Error())
 			f.ended()
 
 			p, result = f.dialed()
@@ -150,7 +150,7 @@ func TestConnect(t *testing.T) {
 			`{"message":5,"data":{"a":1}}`: {Data: json.RawMessage(`{"a":1}`)},
 		} {
 			p, result := f.dialed()
-			p.send("4" + payload)
+			p.ends("4" + payload)
 			require.Equal(t, want, receive(t, result))
 		}
 	})
@@ -219,7 +219,7 @@ func TestConnectShared(t *testing.T) {
 		second := make(chan error, 1)
 		go func() { second <- f.cl.Connect(bg) }()
 		f.waiting(2)
-		p.send(`4{"message":"no"}`)
+		p.ends(`4{"message":"no"}`)
 		require.EqualError(t, receive(t, first), "no")
 		require.EqualError(t, receive(t, second), "no")
 	})
@@ -417,10 +417,11 @@ func TestEmitBeforeConnect(t *testing.T) {
 		require.NoError(t, f.cl.Close(), "without effect on a new client")
 		f.held(1)
 		p, result := f.dialed()
-		p.send("1")
+		p.ends("1")
 		require.ErrorIs(t, receive(t, result), socketio.ErrSocketClosed)
 		require.ErrorIs(t, receive(t, request), socketio.ErrSocketClosed)
 		p, result = f.dialed()
+		f.queued(0) // the CONNECT counts until its write has returned
 		require.NoError(t, f.cl.SendPacket(bg, event(`["one"]`)), "the budget is free again")
 		require.NoError(t, f.cl.SendPacket(bg, event(`["two"]`)))
 		p.send(`0{"sid":"a"}`)

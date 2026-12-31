@@ -60,7 +60,7 @@ func (f *fixture) redialed() *peer {
 func (f *fixture) reconnected(id string) *peer {
 	f.t.Helper()
 	p := f.redialed()
-	p.send(`0{"sid":"` + id + `"}`)
+	p.ends(`0{"sid":"` + id + `"}`)
 	f.isConnected(id)
 	return p
 }
@@ -341,12 +341,15 @@ func TestReconnectBudget(t *testing.T) {
 		g.shut()()
 		f := start(t, g, engineio.Options{}, at(time.Millisecond), WithWriteBufferSize(1))
 		calls := f.watch()
+		next := make(chan struct{})
+		f.cl.OnReconnectAttempt(func(int) { <-next })
 		p := f.connect("a")
 		f.queued(0)
 		reopen := g.shut()
 		require.NoError(t, f.cl.SendPacket(bg, event(`["lost"]`)))
 		require.ErrorIs(t, f.cl.SendPacket(bg, event(`["lost"]`)), socketio.ErrWriteBufferFull)
-		require.NoError(t, f.cl.SendPacket(bg, event(`["held"]`)))
+		require.NoError(t, f.cl.SendPacket(bg, event(`["held"]`)), "before the CONNECT of the next session needs the budget")
+		close(next)
 		require.Equal(t, "closed", p.next())
 		reopen()
 		p = f.reconnected("b")
@@ -371,7 +374,7 @@ func TestReconnectRejected(t *testing.T) {
 		p := lose()
 		request := f.ask(bg, `["held"]`)
 		f.held(1)
-		p.send(`4{"message":"no"}`)
+		p.ends(`4{"message":"no"}`)
 		calls.expect(t, "error: no")
 		require.Equal(t, socketio.ErrSocketClosed.Error(), receive(t, request))
 		f.ended()
@@ -380,7 +383,7 @@ func TestReconnectRejected(t *testing.T) {
 
 		f.cl.OnError(nil)
 		p = lose()
-		p.send(`4{"message":"nobody hears it"}`)
+		p.ends(`4{"message":"nobody hears it"}`)
 		require.Equal(t, "closed", p.next())
 		f.rested(calls)
 
@@ -388,12 +391,13 @@ func TestReconnectRejected(t *testing.T) {
 		result := make(chan error, 1)
 		go func() { result <- f.cl.Connect(bg) }()
 		f.waiting(1)
-		p.send(`4{"message":"no"}`)
+		p.ends(`4{"message":"no"}`)
 		require.Equal(t, &socketio.ConnectError{Message: "no"}, receive(t, result))
 		f.ended()
+		f.rested(calls) // the ack of the next attempt would discard the rejection before its record
 
 		p = lose()
-		p.send("1") // DISCONNECT in place of the ack
+		p.ends("1") // DISCONNECT in place of the ack
 		require.Equal(t, "closed", p.next())
 		f.ended()
 		f.rested(calls)
@@ -401,7 +405,7 @@ func TestReconnectRejected(t *testing.T) {
 		p = lose()
 		go func() { result <- f.cl.Connect(bg) }()
 		f.waiting(1)
-		p.send("1")
+		p.ends("1")
 		require.ErrorIs(t, receive(t, result), socketio.ErrSocketClosed)
 		f.ended()
 		f.rested(calls)
@@ -497,13 +501,13 @@ func TestClientEnded(t *testing.T) {
 				case "DISCONNECT":
 					p := f.connect("a")
 					ctx := f.ctx()
-					p.send("1")
+					p.ends("1")
 					receive(t, ctx.Done())
 				case "WithReconnection(false)":
 					f.drop(f.connect("a"))
 				case "rejection":
 					p, result := f.dialed()
-					p.send(`4{"message":"no"}`)
+					p.ends(`4{"message":"no"}`)
 					require.Error(t, receive(t, result))
 				case "error of OnConnect":
 					f.cl.OnConnect(func(context.Context, *Client) error { return errPrivate })
@@ -691,17 +695,19 @@ func TestReconnectLost(t *testing.T) {
 			f := start(t, tr, engineio.Options{}, at(time.Millisecond))
 			calls := f.watch()
 			p := f.connect("a")
-			p.send("nonsense")
+			p.ends("nonsense")
 			require.Equal(t, "closed", p.next())
+			f.records(1) // before that of the next session
 			p = f.reconnected("b")
 			calls.expect(t, "connect", "disconnect: "+parseError, "connect")
 			started, leave := make(chan struct{}), make(chan struct{})
 			f.handle("block", func(context.Context, socketio.Endpoint, socketio.RawEvent) error { close(started); <-leave; return nil })
 			p.send(`2["block"]`)
 			receive(t, started)
-			for range maxHandlerEvents + 1 {
+			for range maxHandlerEvents {
 				p.send(`2["e"]`)
 			}
+			p.ends(`2["e"]`)
 			p = f.reconnected("c")
 			f.synced(p)
 			close(leave)
@@ -983,7 +989,7 @@ func TestReconnectExit(t *testing.T) {
 		f.log.watch("socketio: packet dropped", runtime.Goexit)
 		calls := f.watch()
 		p := f.connect("a")
-		p.send("30[]")
+		p.ends("30[]")
 		require.Equal(t, "closed", p.next())
 		p = f.reconnected("b")
 		calls.expect(t, "connect", "disconnect: transport error", "connect")

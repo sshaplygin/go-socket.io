@@ -989,6 +989,35 @@ func TestDynamicNamespaces(t *testing.T) {
 		require.Equal(t, 1, n)
 	})
 
+	// A removal is in progress until it was reported and its adapter closed, also when there is nothing
+	// to close.
+	t.Run("an ended ctx during a removal", func(t *testing.T) {
+		f := start(t, Options{})
+		f.rule(DynamicNamespace{Pattern: "p", Match: under("/x"), Idle: time.Nanosecond})
+		entered, release := make(chan struct{}), make(chan struct{})
+		goOn := sync.OnceFunc(func() { close(release) })
+		defer goOn()
+		_, err := f.srv.Observe(Observer{Notify: func(o Observation) {
+			if o.Kind == ObserveNamespaceRemoved {
+				close(entered)
+				<-release
+			}
+		}})
+		require.NoError(t, err)
+		p := f.dial(nil)
+		f.connect(p, "/x")
+		p.send("1/x,")
+		receive(t, entered)
+		f.idle()
+		ctx, cancel := context.WithCancel(bg)
+		cancel()
+		require.ErrorIs(t, f.srv.Shutdown(ctx), context.Canceled)
+		goOn()
+		receive(t, f.srv.removals.returned())
+		require.NoError(t, f.srv.Shutdown(bg))
+		require.NoError(t, f.srv.Shutdown(ctx))
+	})
+
 	// The next namespace of a name is reported behind the removal of the last one, however the observer
 	// is scheduled.
 	t.Run("removal is reported first", func(t *testing.T) {

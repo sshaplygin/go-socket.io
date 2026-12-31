@@ -26,7 +26,7 @@ var direct = func() *socketio.Server {
 	return server
 }() // want `NewServer takes .*; v1 could not fail here: return the error instead of the panic .B, .*#options` `C, .*#options` `#cors`
 
-func quiet() socketio.Option { return nil } // want `C, .*#mapping`
+func quiet() socketio.Option { return nil } // want `C, .*#options`
 
 func newQuietServer() *socketio.Server {
 	server, err := socketio.NewServer(socketio.Options{})

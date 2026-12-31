@@ -1,0 +1,66 @@
+// Package clientsockets has the Go client with several namespaces.
+package clientsockets
+
+import (
+	"context"
+	"log"
+
+	socketio "github.com/sshaplygin/go-socket.io/v2"
+	"github.com/sshaplygin/go-socket.io/v2/client" // want `#imports`
+)
+
+func run() error {
+	c, err := client.New("http://127.0.0.1:8000")
+	if err != nil {
+		return err
+	}
+	news := c.Socket("/news")                                             // want `a socket needs its own Connect: Client.Connect of v2 connects the namespace of the address only .B, .*#client`
+	news.OnConnect(func(ctx context.Context, conn *client.Socket) error { // want `the callback of OnConnect gets a context .A, .*#client` `client.Conn becomes \*client.Socket .A, .*#client`
+		_ = socketio.NewEvent[socketio.Args2[string, string]]("hello").Emit(ctx, conn, socketio.Args2[string, string]{First: conn.Name(), Second: string(news.ID())}) // want `#events` `Namespace of a socket becomes Name .A, .*#client` `#client`
+		log.Print(news.Name(), news.Connected())                                                                                                                      // want `#client`
+		return nil
+	})
+	news.OnDisconnect(func(context.Context, *client.Socket, string) {})                                                                                                       // want `#client` `#client`
+	news.OnError(func(ctx context.Context, conn *client.Socket, err error) {})                                                                                                // want `#client` `#client`
+	if err := socketio.NewAckEvent[string, string]("headline").PlainAck().HandleClient(news, func(ctx context.Context, conn socketio.Endpoint, text string) (string, error) { // want `#events` `#client`
+		_ = conn.(*client.Socket).Disconnect() // want `Disconnect returns an error, .* .A, .*#client` `the \*client.Socket .A, `
+		return text, nil
+	}); err != nil {
+		return err
+	}
+	if err := socketio.NewEvent[string]("text").PlainAck().HandleClient(c, func(ctx context.Context, conn socketio.Endpoint, text string) error {
+		_ = socketio.NewEvent[string]("reply").Emit(ctx, conn, text)
+		return nil
+	}); err != nil {
+		return err
+	} // want `#events` `#client` `#events`
+	_ = socketio.NewEvent[string]("message").Emit(context.Background(), news, "a") // want `#events`
+	go func() {
+		result, err := socketio.NewAckEvent[socketio.Args2[int, int], int]("sum").PlainAck().EmitWithAck(context.Background(), news, socketio.Args2[int, int]{First: 1, Second: 2})
+		if err != nil {
+			return
+		}
+		func(sum int) { log.Print(sum) }(result)
+	}() // want `#acks`
+	if err := news.Connect(context.Background()); err != nil { // want `Connect takes a context .* .B, .*#client`
+		return err
+	}
+	defer c.Close()
+	return news.Disconnect() // want `Close of a socket becomes Disconnect .A, .*#client`
+}
+
+// kept has what the tool does not rewrite.
+func kept(c *client.Client) {
+	c.TODO_socketio_migrate_socket("/news?token=a")                                                                    // want `client.Client.Socket, and v2 uses the name in another way: a namespace has no query: .* .C, .*#client`
+	c.OnConnect(func(ctx context.Context, conn *client.Client) error { conn.Disconnect(); return conn.Close() })       // want `#client` `#client` `client.Conn.Disconnect: use Client.Close, .*C, `
+	news := c.Socket("/news")                                                                                          // want `#client`
+	news.OnConnect(func(ctx context.Context, conn *client.Socket) error { return conn.TODO_socketio_migrate_close() }) // want `#client` `#client` `client.Conn.Close, and v2 uses .*: a socket has Disconnect .*C, `
+	off := news.On("text", func(conn client.Conn, text string) {})                                                     // want `client.Socket.On: v2 has one handler for each event: .*C, ` `client.Conn can be the client or a socket .* .C, .*#client`
+	off()
+}
+
+type session struct {
+	client.Conn // want `client.Conn has no counterpart in v2 that can be embedded .C, .*#client`
+}
+
+func (s session) send() { _ = socketio.NewEvent[int]("a").Emit(context.Background(), s.Conn, 1) } // want `#events`

@@ -14,8 +14,8 @@ const (
 	eventsAnchor    = "events"
 )
 
-// A registration is a call that gives a server or a namespace a callback or an event handler and
-// that the tool rewrites.
+// A registration is a call that gives a server, a namespace or a client a callback or an event
+// handler and that the tool rewrites.
 type registration struct {
 	call   *ast.CallExpr
 	id     *ast.Ident // the method
@@ -25,6 +25,7 @@ type registration struct {
 	event  ast.Expr // of OnEvent
 	fn     ast.Expr
 	sig    *types.Signature
+	client string // for one on the Go client the v2 type of its receiver, Client or Socket
 }
 
 // A handler is a function literal that a registration has. The tool rewrites its signature,
@@ -33,7 +34,7 @@ type handler struct {
 	of      *registration
 	ctx     string     // the name of the added parameter
 	conn    *types.Var // the parameter of type Conn
-	connect bool       // it is the one of OnConnect, whose context ends with it
+	connect bool       // it is OnConnect or a middleware of the server, whose context ends with it
 	adds    bool       // it gets an error result
 	stays   bool
 }
@@ -45,12 +46,19 @@ func (s *source) findHandlers() {
 		call, id, name := s.call(n)
 		r := &registration{call: call, id: id}
 		switch name {
-		case "socketio.Server.OnConnect", "socketio.Server.OnDisconnect", "socketio.Server.OnError", "socketio.Server.OnEvent":
+		case "socketio.Server.OnConnect", "socketio.Server.OnDisconnect", "socketio.Server.OnError", "socketio.Server.OnEvent", "socketio.Server.Use":
 			r.server, r.name = call.Fun.(*ast.SelectorExpr).X, call.Args[0]
-		case "socketio.ServerNamespace.OnConnect", "socketio.ServerNamespace.OnDisconnect", "socketio.ServerNamespace.OnError", "socketio.ServerNamespace.OnEvent":
+		case "socketio.ServerNamespace.OnConnect", "socketio.ServerNamespace.OnDisconnect", "socketio.ServerNamespace.OnError",
+			"socketio.ServerNamespace.OnEvent", "socketio.ServerNamespace.Use":
 			if of, _, name := s.call(ast.Unparen(call.Fun.(*ast.SelectorExpr).X)); name == "socketio.Server.Of" {
 				r.server, r.name = of.Fun.(*ast.SelectorExpr).X, of.Args[0]
 			}
+		case "client.Client.OnConnect", "client.Client.OnDisconnect", "client.Client.OnError", "client.Client.OnEvent",
+			"client.Socket.OnConnect", "client.Socket.OnDisconnect", "client.Socket.OnError", "client.Socket.OnEvent":
+			if _, ok := call.Fun.(*ast.SelectorExpr); !ok {
+				return
+			}
+			s.clientCallback(r)
 		default:
 			return
 		}
@@ -68,22 +76,28 @@ func (s *source) findHandlers() {
 		}
 		s.calls = append(s.calls, r)
 		if lit, ok := ast.Unparen(r.fn).(*ast.FuncLit); ok {
-			s.handlers[lit] = s.newHandler(r, lit)
+			h := s.newHandler(r, lit)
+			s.handlers[lit] = h
+			if h.conn != nil && r.client != "" {
+				s.peers[h.conn] = h
+			}
 		}
 	})
 }
 
 func (s *source) newHandler(r *registration, lit *ast.FuncLit) *handler {
-	h := &handler{of: r, connect: r.id.Name == "OnConnect", stays: r.event != nil && resultsOf(r.sig) == twoResults}
+	h := &handler{of: r, connect: r.client == "" && (r.id.Name == "OnConnect" || r.id.Name == "Use"), stays: r.event != nil && resultsOf(r.sig) == twoResults}
+	names := lit.Type.Params.List[0].Names
+	if len(names) > 0 {
+		h.conn, _ = s.pass.TypesInfo.Defs[names[0]].(*types.Var)
+	}
 	if h.stays {
 		return h
 	}
 	h.adds = r.event != nil && resultsOf(r.sig) <= oneResult
-	names := lit.Type.Params.List[0].Names
 	if len(names) == 0 {
 		return h
 	}
-	h.conn, _ = s.pass.TypesInfo.Defs[names[0]].(*types.Var)
 	taken := func(name string) bool {
 		if s.pass.TypesInfo.Scopes[lit.Type].Lookup(name) != nil {
 			return true
@@ -106,10 +120,14 @@ func (s *source) newHandler(r *registration, lit *ast.FuncLit) *handler {
 	return h
 }
 
-// handlerAround returns the innermost registered function literal around n, or nil.
-func (s *source) handlerAround(n ast.Node) *handler {
+// handlerAround returns the innermost function literal around n that is registered on a server, or
+// nil.
+func (s *source) handlerAround(n ast.Node) *handler { return s.handlerIn(n, false) }
+
+// handlerIn is handlerAround for a server or for the Go client.
+func (s *source) handlerIn(n ast.Node, client bool) *handler {
 	for fn := s.function(n); fn != nil; fn = s.function(fn) {
-		if h := s.handlers[fn]; h != nil {
+		if h := s.handlers[fn]; h != nil && (h.of.client != "") == client {
 			return h
 		}
 	}
@@ -172,17 +190,26 @@ func (s *source) reserved(event ast.Expr) bool {
 	return v != nil && v.Kind() == constant.String && reservedEvents[constant.StringVal(v)]
 }
 
+// local reports whether a v1 client keeps an event of that name to itself.
+func (s *source) local(event ast.Expr) bool {
+	v := s.value(event)
+	return v != nil && v.Kind() == constant.String && localEvents[constant.StringVal(v)]
+}
+
 // rewritable reports whether the tool can rewrite an event handler: it takes a Conn and at most
 // two values, whose types the file can name, and acknowledges by its results.
 func (s *source) rewritable(r *registration) bool {
 	params := r.sig.Params()
-	if s.reserved(r.event) || r.sig.Variadic() || params.Len() == 0 || params.Len() > 3 || resultsOf(r.sig) == manyResults || !isConn(params.At(0).Type()) {
+	if s.reserved(r.event) || r.sig.Variadic() || params.Len() == 0 || params.Len() > 3 || resultsOf(r.sig) == manyResults {
+		return false
+	}
+	if t := params.At(0).Type(); !isConn(t) && (r.client == "" || !isClientConn(t)) {
 		return false
 	}
 	lit, isLit := ast.Unparen(r.fn).(*ast.FuncLit)
 	for i := 1; i < params.Len(); i++ {
 		t := params.At(i).Type()
-		if v1Type(t) == "socketio.AckFunc" || isConn(t) {
+		if name := v1Type(t); name == "socketio.AckFunc" || name == "client.AckFunc" || isConn(t) || isClientConn(t) {
 			return false
 		}
 		if isLit && isEmptyInterface(t) && !s.opaque(lit, params.At(i)) {
@@ -237,8 +264,26 @@ func rewriteHandlers(s *source) {
 			s.namespaceFor(r.server, r.name, r.on, func(text string) { *name = text })
 			on = name
 		}
+		if r.client != "" {
+			on = s.socket(r.call.Fun.(*ast.SelectorExpr))
+		}
 		if r.event != nil {
 			s.rewriteEvent(r, on)
+			continue
+		}
+		if r.client != "" {
+			f := s.find(mechanical, clientAnchor, r.call, "the callback of %s gets a context", r.id.Name)
+			if r.id.Name == "OnDisconnect" {
+				f.category = review
+				f.message += `; the reasons "io server disconnect" and "io client disconnect" are now "server namespace disconnect" and "client namespace disconnect"`
+			}
+			s.compose(f, r.call, on, "."+r.id.Name+"(", s.implementation(f, r), ")")
+			continue
+		}
+		if r.id.Name == "Use" {
+			f := s.find(review, callbacksAnchor, r.call, "the middleware gets a context and the credentials of the client, which are not in the query any more; OnError does not get its error")
+			s.compose(f, r.call, on, ".Use(", s.implementation(f, r), ")")
+			s.checked(f, r.call)
 			continue
 		}
 		f := s.find(mechanical, callbacksAnchor, r.call, "the callback of %s gets a context, and the registration returns an error", r.id.Name)
@@ -270,7 +315,11 @@ func (s *source) rewriteEvent(r *registration, on any) {
 		parts = append(parts, ", ", s.tuple(r.call, results))
 	}
 	parts = append([]any{s.root(r.call) + descriptor}, parts...)
-	parts = append(parts, end, r.event, plain+".Handle(", on, ", ", s.implementation(f, r), ")")
+	handle := ".Handle("
+	if r.client != "" {
+		handle = ".HandleClient("
+	}
+	parts = append(parts, end, r.event, plain+handle, on, ", ", s.implementation(f, r), ")")
 	s.compose(f, r.call, parts...)
 	s.checked(f, r.call)
 }
@@ -356,9 +405,18 @@ func (s *source) implementation(f *finding, r *registration) []any {
 	}
 	name := func(base string) string { return unused(base, r.fn) }
 	root, ctx, conn := s.root(r.call), name("ctx"), name("s")
-	head := "func(" + ctx + " " + s.packageName(r.call.Pos(), "context", "context") + ".Context, " + conn + " *" + root + "Socket"
-	call := func(args string) []any { return []any{fn, "(" + conn + args + ")"} }
+	kind, peer := "*"+root+"Socket", conn
+	switch {
+	case r.client != "" && r.event != nil:
+		kind, peer = root+"Endpoint", conn+".("+s.clientType(r.call, r.client)+")"
+	case r.client != "":
+		kind = s.clientType(r.call, r.client)
+	}
+	head := "func(" + ctx + " " + s.packageName(r.call.Pos(), "context", "context") + ".Context, " + conn + " " + kind
+	call := func(args string) []any { return []any{fn, "(" + peer + args + ")"} }
 	switch r.id.Name {
+	case "Use":
+		return []any{head + ", _ " + s.packageName(r.call.Pos(), "encoding/json", "json") + ".RawMessage) error { return ", call(""), " }"}
 	case "OnConnect":
 		return []any{head + ") error { return ", call(""), " }"}
 	case "OnDisconnect":
@@ -401,6 +459,13 @@ func (s *source) rewriteSignature(f *finding, r *registration, lit *ast.FuncLit,
 		context = h.ctx + " " + context
 	}
 	s.insert(f, params.Opening+1, before, context)
+	if r.id.Name == "Use" {
+		auth := ", "
+		if len(params.List[0].Names) > 0 {
+			auth = ", _ "
+		}
+		s.insert(f, params.List[0].End(), suffix, auth+s.packageName(lit.Pos(), "encoding/json", "json")+".RawMessage")
+	}
 	if r.event == nil {
 		return
 	}

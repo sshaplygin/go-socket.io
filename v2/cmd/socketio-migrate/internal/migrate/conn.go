@@ -31,33 +31,17 @@ func rewriteConn(s *source) {
 
 func (s *source) rewriteConnType(id *ast.Ident) {
 	node := s.qualified(id)
-	const problem = "socketio.Conn is a pointer type in v2, *socketio.Socket, and cannot be "
-	switch parent := s.parents[node].(type) {
-	case *ast.TypeSpec:
-		if !parent.Assign.IsValid() && parent.Type == node {
-			s.find(unsupported, connAnchor, node, problem+"the underlying type of a type with methods")
-			return
-		}
-	case *ast.Field:
-		list, _ := s.parents[parent].(*ast.FieldList)
-		switch holder := s.parents[list].(type) {
-		case *ast.InterfaceType:
-			s.find(unsupported, connAnchor, node, problem+"embedded in an interface")
-			return
-		case *ast.FuncType:
-			if holder.TypeParams == list {
-				s.find(unsupported, connAnchor, node, problem+"a constraint")
-				return
-			}
-		case *ast.TypeSpec:
-			s.find(unsupported, connAnchor, node, problem+"a constraint")
-			return
-		}
-	case *ast.BinaryExpr, *ast.UnaryExpr:
-		s.find(unsupported, connAnchor, node, problem+"a term of a constraint")
+	if use := s.interfaceOnly(node); use != "" {
+		s.find(unsupported, connAnchor, node, "socketio.Conn is a pointer type in v2, *socketio.Socket, and cannot be %s", use)
 		return
 	}
 	f := s.find(mechanical, connAnchor, node, "socketio.Conn becomes *socketio.Socket")
+	s.pointTo(f, node)
+	s.replace(f, id.Pos(), id.End(), renamed["socketio.Conn"])
+}
+
+// pointTo puts the star of a pointer type in front of the name of a type.
+func (s *source) pointTo(f *finding, node ast.Expr) {
 	left, right := "*", ""
 	switch parent := s.parents[node].(type) {
 	case *ast.CallExpr:
@@ -68,7 +52,32 @@ func (s *source) rewriteConnType(id *ast.Ident) {
 		left, right = "(*", ")"
 	}
 	s.wrap(f, node, left, right)
-	s.replace(f, id.Pos(), id.End(), renamed["socketio.Conn"])
+}
+
+// interfaceOnly returns the use of the name of an interface type that a pointer type does not
+// have, or "".
+func (s *source) interfaceOnly(node ast.Expr) string {
+	switch parent := s.parents[node].(type) {
+	case *ast.TypeSpec:
+		if !parent.Assign.IsValid() && parent.Type == node {
+			return "the underlying type of a type with methods"
+		}
+	case *ast.Field:
+		list, _ := s.parents[parent].(*ast.FieldList)
+		switch holder := s.parents[list].(type) {
+		case *ast.InterfaceType:
+			return "embedded in an interface"
+		case *ast.FuncType:
+			if holder.TypeParams == list {
+				return "a constraint"
+			}
+		case *ast.TypeSpec:
+			return "a constraint"
+		}
+	case *ast.BinaryExpr, *ast.UnaryExpr:
+		return "a term of a constraint"
+	}
+	return ""
 }
 
 // renameEmbedded renames a reference to the field Conn of a struct that embeds socketio.Conn,

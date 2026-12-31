@@ -29,14 +29,18 @@ const repository = "../../../../.."
 
 const appModule = "example.com/app"
 
-// suite reports the diagnostics of all analyzers, whose edits belong together.
-func suite() *analysis.Analyzer {
+// suite reports the diagnostics of all analyzers, whose edits belong together. Without wire it leaves
+// out the notices of reportWire, one of which every package has.
+func suite(wire bool) *analysis.Analyzer {
 	return &analysis.Analyzer{
 		Name:     "socketiomigrate",
 		Doc:      "run all analyzers of socketio-migrate",
 		Requires: []*analysis.Analyzer{planner},
 		Run: func(pass *analysis.Pass) (any, error) {
 			for _, r := range rules {
+				if r.name == wireRule && !wire {
+					continue
+				}
 				for _, d := range pass.ResultOf[planner].(diagnostics)[r.name] {
 					pass.Report(d)
 				}
@@ -69,7 +73,7 @@ func TestGolden(t *testing.T) {
 			continue
 		}
 		t.Run(entry.Name(), func(t *testing.T) {
-			analysistest.RunWithSuggestedFixes(t, dir, suite(), "./"+entry.Name()+"/...")
+			analysistest.RunWithSuggestedFixes(t, dir, suite(entry.Name() == "wire"), "./"+entry.Name()+"/...")
 		})
 	}
 }
@@ -209,7 +213,7 @@ func TestDeclarations(t *testing.T) {
 	counterpart := func(name string) string {
 		for from, to := range renamed {
 			if rest, ok := strings.CutPrefix(name, from+"."); ok {
-				return "socketio." + to + "." + rest
+				return from[:strings.Index(from, ".")] + "." + to + "." + rest
 			}
 		}
 		return name
@@ -245,6 +249,22 @@ func TestDeclarations(t *testing.T) {
 			t.Errorf("v1 has no %s", name)
 		}
 	}
+	for name, h := range hints {
+		if _, ok := old[strings.TrimSuffix(name, ".*")]; !ok {
+			t.Errorf("v1 has no %s", name)
+		}
+		if isKept(name) || h.text == "" {
+			t.Errorf("%s has no use for a hint", name)
+		}
+	}
+	for of, names := range alikeClient {
+		for name := range names {
+			to := counterpart(of + "." + name)
+			if old[of+"."+name] == "" || old[of+"."+name] != current[to] {
+				t.Errorf("%s of %s differs: %s, %s", name, of, old[of+"."+name], current[to])
+			}
+		}
+	}
 	for name := range alike {
 		if signature(old["socketio.Conn."+name]) != current["socketio.Socket."+name] {
 			t.Errorf("%s differs: %s, %s", name, old["socketio.Conn."+name], current["socketio.Socket."+name])
@@ -273,7 +293,7 @@ func declarationsOf(t *testing.T, dir, module string) (map[string]string, []stri
 		}
 		base := "socketio"
 		if rel != "" {
-			base = rel[strings.LastIndex(rel, "/")+1:]
+			base = qualifier(rel)
 		}
 		qualifier := func(p *types.Package) string { return p.Name() }
 		scope := pkg.Types.Scope()
@@ -438,7 +458,7 @@ func subjects(t *testing.T) []string {
 // writeGolden runs the planner on the subjects and writes the golden files.
 func writeGolden(t *testing.T, dir string) {
 	t.Helper()
-	for _, r := range analysistest.Run(quiet{t}, dir, suite(), "./...") {
+	for _, r := range analysistest.Run(quiet{t}, dir, suite(true), "./...") {
 		if r.Err != nil {
 			t.Fatal(r.Err)
 		}

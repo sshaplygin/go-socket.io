@@ -27,7 +27,7 @@ func (s *source) reportCORS(server *ast.CallExpr) {
 	if !permissive || transports != nil && len(transports.Args) > 0 && !s.anyOpen(transports) {
 		return
 	}
-	s.find(review, "cors", server, "a browser of another origin loses access with v2: set CheckOrigin of the polling and websocket transports to allow it")
+	s.find(review, corsAnchor, server, "a browser of another origin loses access with v2: set CheckOrigin of the polling and websocket transports to allow it")
 }
 
 // anyOpen reports whether a polling or websocket transport has no CheckOrigin in a literal.

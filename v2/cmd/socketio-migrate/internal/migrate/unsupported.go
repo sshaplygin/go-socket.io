@@ -17,7 +17,7 @@ func reportUnsupported(s *source) {
 		}
 		if field, ok := s.pass.TypesInfo.Uses[id].(*types.Var); ok && field.IsField() && field.Embedded() {
 			if t := v1Type(field.Type()); reused[t] && strings.HasSuffix(t, "."+id.Name) && !s.aliased(field) {
-				f := s.find(unsupported, "mapping", id, "the field has the name of the embedded type %s, which the tool does not rewrite", t)
+				f := s.find(unsupported, mappingAnchor, id, "the field has the name of the embedded type %s, which the tool does not rewrite", t)
 				s.replace(f, id.Pos(), id.End(), todo+snake(id.Name))
 				return
 			}
@@ -30,10 +30,14 @@ func reportUnsupported(s *source) {
 		if method, ok := strings.CutPrefix(name, embedded); ok {
 			shown = "socketio.Conn." + method + " of an interface"
 		}
-		f := s.find(unsupported, "mapping", s.qualified(id), "the tool does not rewrite %s", shown)
+		h := hintFor(name)
+		f := s.find(unsupported, h.anchor, s.qualified(id), "the tool does not rewrite %s", shown)
 		if reused[name] {
 			s.replace(f, id.Pos(), id.End(), todo+snake(id.Name))
 			f.message += ", and v2 uses the name in another way"
+		}
+		if h.text != "" {
+			f.message += ": " + h.text
 		}
 	})
 }

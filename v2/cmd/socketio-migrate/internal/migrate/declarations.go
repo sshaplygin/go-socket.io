@@ -1,6 +1,9 @@
 package migrate
 
-import "strings"
+import (
+	"path"
+	"strings"
+)
 
 const (
 	v1Module = "github.com/sshaplygin/go-socket.io"
@@ -15,7 +18,7 @@ var v1Packages = map[string]bool{
 	"":                             true,
 	"adapter":                      false,
 	"adapter/redis":                false,
-	"client":                       false,
+	"client":                       true,
 	"engineio":                     true,
 	"engineio/client":              false,
 	"engineio/parser":              false,
@@ -44,13 +47,21 @@ func v1Package(path string) (string, bool) {
 	return rel, true
 }
 
+// qualifier returns the name that the tables use for a v1 package. Two of them are called client.
+func qualifier(rel string) string {
+	if rel == "engineio/client" {
+		return "engineclient"
+	}
+	return path.Base(rel)
+}
+
 // embedded starts the name of a v1 method that an interface of the application embeds.
 const embedded = "socketio.embedded."
 
 // left reports whether a declaration belongs to a v1 package whose import stays as it is.
 func left(name string) bool {
 	switch name[:strings.Index(name, ".")] {
-	case "adapter", "browser", "client", "parser", "redis":
+	case "adapter", "browser", "engineclient", "parser", "redis":
 		return true
 	}
 	return false
@@ -89,6 +100,15 @@ var kept = set(
 
 	"logger.EnvLevel", "logger.Level", "logger.LevelTrace", "logger.LevelUnset", "logger.Log",
 	"logger.ReplaceAttr", "logger.Wrap",
+
+	"client.Client", "client.Client.Close", "client.Client.OnReconnect", "client.Client.OnReconnectAttempt",
+	"client.Client.OnReconnectError", "client.Client.OnReconnectFailed",
+	"client.ErrConnectTimeout", "client.ErrEmptyAddr", "client.New", "client.Option",
+	"client.Socket", "client.Socket.Connected",
+	"client.WithCloseTimeout", "client.WithHeader", "client.WithLogger", "client.WithMaxMessageSize",
+	"client.WithPath", "client.WithQuery", "client.WithRandomizationFactor", "client.WithReconnection",
+	"client.WithReconnectionAttempts", "client.WithReconnectionDelay", "client.WithReconnectionDelayMax",
+	"client.WithTimeout", "client.WithTransports", "client.WithWriteBufferSize",
 )
 
 func isKept(name string) bool {
@@ -130,6 +150,12 @@ var reused = set(
 	"transport.FrameReader", "transport.FrameReader.NextReader",
 	"transport.FrameWriter", "transport.FrameWriter.NextWriter",
 	"transport.Manager", "transport.Manager.Get", "transport.Manager.UpgradeFrom", "transport.NewManager",
+
+	"client.Client.Connect", "client.Client.OnConnect", "client.Client.OnDisconnect", "client.Client.OnError",
+	"client.Client.RegisterEvent", "client.Client.RequestAck", "client.Client.Socket",
+	"client.Conn.Close", "client.Conn.Connected", "client.Conn.ID", "client.Conn.Volatile",
+	"client.Socket.Connect", "client.Socket.ID", "client.Socket.OnConnect", "client.Socket.OnDisconnect",
+	"client.Socket.OnError", "client.Socket.RegisterEvent", "client.Socket.RequestAck",
 )
 
 // renamed are the v1 types that v2 has under another name.
@@ -137,6 +163,7 @@ var renamed = map[string]string{
 	"socketio.Conn":            "Socket",
 	"socketio.Emitter":         "BroadcastOperator",
 	"socketio.ServerNamespace": "Namespace",
+	"client.Conn":              "Client",
 }
 
 func set(names ...string) map[string]bool {

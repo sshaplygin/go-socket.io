@@ -31,7 +31,7 @@ type app struct {
 }
 
 func (a *app) connect(s socketio.Conn) error { // want `#conn`
-	s.Emit("name", s.Namespace()) // want `B, .*#events` `the tool does not rewrite socketio.Conn.Namespace .C, .*#mapping`
+	s.Emit("name", s.Namespace()) // want `B, .*#events` `the tool does not rewrite socketio.Conn.Namespace.*C, .*#conn`
 	return nil
 }
 

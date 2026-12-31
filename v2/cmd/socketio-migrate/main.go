@@ -23,16 +23,21 @@
 //
 //   - A: a mechanical edit.
 //   - B: an edit to review, or a behaviour that changes with it.
-//   - C: a use of v1 that the tool does not rewrite. The build with v2 fails there. Where v2 has
-//     a declaration of the same name, the tool replaces the name by an undefined identifier that
-//     starts with TODO_socketio_migrate_, so that code of another meaning does not build.
+//   - C: a use of v1 that the tool does not rewrite. The build with v2 fails there, apart from the
+//     two notices below. Where v2 has a declaration of the same name, the tool replaces the name
+//     by an undefined identifier that starts with TODO_socketio_migrate_, so that code of another
+//     meaning does not build.
 //
-// The tool rewrites a server: the imports, the options, Conn and the IDs of the sockets, the
-// callbacks, untyped events and emits with their acknowledgements, rooms, namespaces, Serve and
-// Close. Where a Conn becomes a value of an interface of the project, it writes an adapter. The Go
-// client, the typed events of v1, middleware and the Redis adapter are category C.
+// The tool rewrites a server and a Go client: the imports, the options, Conn and the IDs of the
+// sockets, the callbacks and the middleware, untyped events and emits with their acknowledgements,
+// rooms, namespaces, Serve, Connect and Close. Where a Conn of the server becomes a value of an
+// interface of the project, it writes an adapter. The typed events of v1, the Redis adapter and
+// what v2 does not have are category C. Two diagnostics of category C name what no build shows:
+// the upgrade of the JavaScript clients, once for each package that uses v1, and a string with
+// EIO=3, the protocol version that v2 does not serve.
 //
 // The exit status is 0 without a diagnostic, 3 with one, also after -fix, and 1 after an error.
+// The go run command turns every status other than 0 into 1 and prints the original one.
 package main
 
 import (

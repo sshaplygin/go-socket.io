@@ -147,12 +147,16 @@ func (s *source) rewriteLimit(f *finding, arg ast.Expr) {
 
 // keepOption leaves an option without a v2 form in the literal, where the build fails.
 func (s *source) keepOption(arg ast.Expr, id *ast.Ident, name string) {
-	message := "v2 has no form of an option that is built at run time"
+	message, anchor := "v2 has no form of an option that is built at run time", optionsAnchor
 	if id != nil && strings.Contains(name, ".With") {
 		s.claim(id)
 		message = "the tool does not rewrite this use of " + name
+		if h := hintFor(name); h.text != "" {
+			message += ": " + h.text
+			anchor = h.anchor
+		}
 	}
-	s.insert(s.find(unsupported, optionsAnchor, arg, "%s", message), arg.Pos(), opening, todo+"option: ")
+	s.insert(s.find(unsupported, anchor, arg, "%s", message), arg.Pos(), opening, todo+"option: ")
 }
 
 // repeated reports whether a later option of the list has the name.

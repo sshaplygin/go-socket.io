@@ -118,14 +118,16 @@ func handleClient(c ClientRegistration, name string, handle func(ctx context.Con
 	})
 }
 
-// withoutOffset returns args without the last argument when that can be an offset: it is a string, and
-// the event has no attachments (docs/ROADMAP.md, 2.3, Offset argument).
+// withoutOffset returns args without the last argument when that can be an offset: it is a string
+// (docs/ROADMAP.md, 2.3, Offset argument). A string names no attachment, so the attachments and the
+// placeholders of the other arguments stay as they are.
 func withoutOffset(args parser.Arguments) (parser.Arguments, bool) {
 	last := len(args.Values) - 1
-	if last < 0 || len(args.Attachments) > 0 || !bytes.HasPrefix(args.Values[last], []byte{'"'}) {
+	if last < 0 || !bytes.HasPrefix(args.Values[last], []byte{'"'}) {
 		return args, false
 	}
-	return parser.Arguments{Values: args.Values[:last]}, true
+	args.Values = args.Values[:last]
+	return args, true
 }
 
 // eventError is the error that the function of handleClient returns for an event that it has

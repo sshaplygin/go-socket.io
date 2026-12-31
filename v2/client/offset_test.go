@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"strings"
 	"testing"
 
 	"github.com/stretchr/testify/require"
@@ -49,6 +50,19 @@ func describe(t *testing.T, to socketio.ClientRegistration, c calls) {
 	}))
 	require.NoError(t, socketio.NewEvent[socketio.Binary]("file").HandleClient(to, func(_ context.Context, _ socketio.Endpoint, v socketio.Binary) error {
 		c <- "file " + string(v)
+		return nil
+	}))
+	require.NoError(t, socketio.NewEvent[socketio.Args2[string, socketio.Binary]]("note").HandleClient(to,
+		func(_ context.Context, _ socketio.Endpoint, v socketio.Args2[string, socketio.Binary]) error {
+			c <- "note " + v.First + " " + string(v.Second)
+			return nil
+		}))
+	type nested struct {
+		File  socketio.Binary
+		Files []socketio.Binary
+	}
+	require.NoError(t, socketio.NewEvent[nested]("nested").HandleClient(to, func(_ context.Context, _ socketio.Endpoint, v nested) error {
+		c <- fmt.Sprintf("nested %s %s", v.File, v.Files)
 		return nil
 	}))
 	require.NoError(t, socketio.NewAckEvent[string, string]("ask").HandleClient(to, func(_ context.Context, _ socketio.Endpoint, v string) (string, error) {
@@ -182,7 +196,47 @@ func TestClientOffsetArity(t *testing.T) {
 		}
 	})
 
-	t.Run("acknowledgements and attachments", func(t *testing.T) {
+	// The attachments of the arguments in front of the offset stay, each in its place.
+	t.Run("attachments", func(t *testing.T) {
+		overTransports(t, func(t *testing.T, tr transport.Transport) {
+			f := start(t, tr, engineio.Options{})
+			c := described(t, f.cl.base)
+			p := f.joins(recovers)
+			c.expect(t, "connect")
+			for _, tc := range []struct{ event, want string }{ // {n} is the placeholder of the attachment n
+				{`["file",{0}]`, "file x"},
+				{`["file",{0},"o"]`, "file x"},
+				{`["note","a",{0}]`, "note a x"},
+				{`["note","a",{0},"o"]`, "note a x"},
+				{`["nested",{"File":{1},"Files":[{2},{0}]}]`, "nested y [z x]"},
+				{`["nested",{"File":{1},"Files":[{2},{0}]},"o"]`, "nested y [z x]"},
+				{`["none",{0},"o"]`, "none"},
+				{`["e",{0},"o"]`, `event {"_placeholder":true,"num":0} "o"`},
+				// One argument too many beside the offset.
+				{`["file",{0},"b","o"]`, arity},
+				{`["file",{0},{1},"o"]`, arity},
+				{`["note","a",{0},{1},"o"]`, arity},
+				// The last argument is an attachment and no offset.
+				{`["text","a",{0}]`, arity},
+				{`["file",{1},{0}]`, arity},
+			} {
+				var files []string
+				event := tc.event
+				for n, file := range []string{"x", "y", "z"} {
+					if mark := fmt.Sprintf("{%d}", n); strings.Contains(event, mark) {
+						event = strings.Replace(event, mark, fmt.Sprintf(`{"_placeholder":true,"num":%d}`, n), 1)
+						files = append(files, file)
+					}
+				}
+				p.send(fmt.Sprintf("5%d-%s", len(files), event), files...)
+				require.Equal(t, tc.want, receive(t, c), tc.event)
+			}
+			p.works(f.cl.base) // and nothing was answered
+			f.rested(c)
+		})
+	})
+
+	t.Run("acknowledgements", func(t *testing.T) {
 		f := start(t, nil, engineio.Options{})
 		c := described(t, f.cl.base)
 		p := f.joins(recovers)
@@ -194,12 +248,11 @@ func TestClientOffsetArity(t *testing.T) {
 		p.send(`22["text","a","o"]`)
 		c.expect(t, arity)
 		require.Equal(t, "32"+refused, p.next())
-		p.send(`51-["file",{"_placeholder":true,"num":0},"o"]`, "b")
+		p.send(`51-3["file",{"_placeholder":true,"num":0},"o"]`, "x")
 		c.expect(t, arity)
-		p.send(`51-["file",{"_placeholder":true,"num":0}]`, "b")
-		c.expect(t, "file b")
+		require.Equal(t, "33"+refused, p.next())
 
-		// The answer to a request of the client.
+		// The answers to requests of the client.
 		done := make(chan error, 1)
 		go func() {
 			_, err := socketio.NewAckEvent[struct{}, string]("get").EmitWithAck(bg, f.cl, struct{}{})
@@ -207,6 +260,13 @@ func TestClientOffsetArity(t *testing.T) {
 		}()
 		require.Equal(t, `20["get"]`, p.next())
 		p.send(`30[null,"a","o"]`)
+		require.ErrorIs(t, receive(t, done), parser.ErrArity)
+		go func() {
+			_, err := socketio.NewAckEvent[struct{}, socketio.Binary]("get").EmitWithAck(bg, f.cl, struct{}{})
+			done <- err
+		}()
+		require.Equal(t, `21["get"]`, p.next())
+		p.send(`61-1[null,{"_placeholder":true,"num":0},"o"]`, "x")
 		require.ErrorIs(t, receive(t, done), parser.ErrArity)
 	})
 

@@ -134,8 +134,8 @@ func replied(results parser.Arguments, acked, plain bool) outcome {
 // A server with connection state recovery appends an offset, a string, to the arguments of the
 // events that it stores. On a namespace connection of package client whose server has told that it
 // does (a pid in its CONNECT ack), an event with another number of arguments than T takes is
-// therefore decoded once more without its last argument, if that is a string and the event has
-// neither an acknowledgement ID nor attachments. So h gets the arguments that the server emitted.
+// therefore decoded once more without its last argument, if that is a string and the event has no
+// acknowledgement ID. So h gets the arguments that the server emitted.
 // An event that the server emitted with one argument fewer than T takes can reach h with the offset
 // in its place.
 //

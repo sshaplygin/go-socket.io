@@ -534,11 +534,13 @@ are recorded in Git commits and PRs; see the [contribution policy](../CONTRIBUTI
   polling transport. An OPTIONS request without `sid` is answered as a CORS
   preflight and opens no session; before, it created a session and called `ConnInitor`.
 - `engineio` runs the Engine.IO v4 heartbeat and upgrade (stage 2.1), as the Node server and
-  client do. The server sends `PING` `pingInterval` after the handshake and after each `PONG`
-  and closes a session with reason `ping timeout` when no `PONG` follows within `pingTimeout`;
-  it no longer answers a client `PING`, which now closes the session with reason
-  `transport error` (`invalid heartbeat direction`). The transport read deadline is
-  `pingInterval + pingTimeout` from the last `PING` or `PONG` (the read and write deadlines
+  client do. The server sends `PING` `pingInterval` after the handshake and after each `PONG` that
+  answers one, and closes a session with reason `ping timeout` when no `PONG` follows within
+  `pingTimeout`; the first other packet that it takes in that time starts `pingTimeout` again, once for
+  each `PING`, and so does the switch of an upgrade. It no longer answers a client `PING`, which now
+  closes the session with reason `transport error` (`invalid heartbeat direction`). The transport read deadline is
+  `pingInterval + pingTimeout` from the opening, the last `PING`, the last `PONG` or the last new start
+  of `pingTimeout`, also for a POST body that is being received (the read and write deadlines
   were `pingTimeout` from the last client `PING`); writes are bounded by `WriteTimeout`,
   below. The `engineio/client` dialer answers each server `PING` with `PONG` from
   `NextReader`, sends none, and closes when no `PING` arrives within
@@ -643,12 +645,6 @@ are recorded in Git commits and PRs; see the [contribution policy](../CONTRIBUTI
 
 ### Fixed
 
-- The server gives a client whose `PONG` is late more time when another packet has arrived meanwhile, as
-  the Node server does: the first packet other than a `PONG` that arrives in full while the `PONG` is due
-  starts `PingTimeout` again, once for each `PING`, and so does the switch of an upgrade. Before, only a
-  `PONG` within `PingTimeout` of the `PING` kept the session, so a slow uplink could end that of a
-  correct client. A client that never answers loses its session within twice `PingTimeout` of a `PING`,
-  three times when it upgrades in that time.
 - A websocket connection over TLS whose peer does not read is closed at most two seconds after
   `Close`, as over TCP. Before, it could stay open for six, because `crypto/tls` gives its
   `close_notify` five seconds.

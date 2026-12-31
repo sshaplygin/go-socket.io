@@ -27,7 +27,8 @@ func serve(ctx context.Context, srv *socketio.Server, endpoints ...*http.Server)
 		} else {
 			err = errors.Join(err, drainErr)
 		}
-		end, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+		// http.Server waits 5 s for a connection that has sent no request yet.
+		end, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 		defer cancel()
 		for _, endpoint := range endpoints {
 			err = errors.Join(err, endpoint.Shutdown(end))

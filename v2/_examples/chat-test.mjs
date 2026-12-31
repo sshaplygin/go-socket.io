@@ -186,10 +186,14 @@ async function discards(directory, binary) {
   }
 }
 
+// The examples that were started. A test that fails while others run ends these too.
+const started = [];
+
 // start runs the binary of an example in its directory on a free port. until waits until the output
 // matches the pattern, and log returns the output.
 function start(directory, binary, args) {
   const server = spawn(binary, ["-addr", "127.0.0.1:0", ...args], { cwd: directory });
+  started.push(server);
   const exited = once(server, "close"); // after its last output
   let log = "";
   const more = new Set();
@@ -275,6 +279,7 @@ try {
   console.error(err);
   process.exitCode = 1;
 } finally {
+  for (const server of started) server.kill("SIGKILL");
   rmSync(scratch, { recursive: true, force: true });
 }
 process.exit();

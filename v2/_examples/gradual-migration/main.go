@@ -76,7 +76,8 @@ func serve(ctx context.Context, l net.Listener) error {
 		drainErr = nil
 	}
 	err = errors.Join(err, drainErr, v1.Close())
-	end, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	// http.Server waits 5 s for a connection that has sent no request yet.
+	end, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	defer cancel()
 	return errors.Join(err, h.Shutdown(end))
 }

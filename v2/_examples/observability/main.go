@@ -162,7 +162,8 @@ func serve(ctx context.Context, logs io.Writer, listeners []net.Listener) (err e
 		}
 		err = errors.Join(err, drainErr)
 	}
-	end, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	// http.Server waits 5 s for a connection that has sent no request yet.
+	end, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	defer cancel()
 	for i := range servers {
 		err = errors.Join(err, servers[i].Shutdown(end))

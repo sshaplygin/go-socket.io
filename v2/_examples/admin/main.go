@@ -113,7 +113,8 @@ func serve(ctx context.Context, logs io.Writer, l net.Listener, c config) error 
 		log.Warn("shutdown: messages were discarded", "err", drainErr)
 		drainErr = nil
 	}
-	end, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	// http.Server waits 5 s for a connection that has sent no request yet.
+	end, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	defer cancel()
 	return errors.Join(err, drainErr, instrumentation.Close(), h.Shutdown(end))
 }

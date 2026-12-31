@@ -178,8 +178,9 @@ func (c *client) CloseReason() string {
 
 // SendFailed returns a channel that is closed when the connection learns, before a read or a write
 // has failed, that it sends nothing any more, although NextReader still returns messages: over
-// polling, when a POST has failed. It is nil for a connection that never does. The writers return
-// nil for what they take from then on, so a caller that must not lose messages stops writing.
+// polling, when a POST has failed. It is nil for a connection that never does. Until the connection
+// ends, the writers still return nil for what they take, so a caller that must not lose messages
+// stops writing.
 func (c *client) SendFailed() <-chan struct{} {
 	if f, ok := c.conn.(sendFailer); ok {
 		return f.SendFailed()

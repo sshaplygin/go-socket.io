@@ -201,8 +201,9 @@ with the first 2.2 PR, which created `adapter/codec`, `sio5-codec` was absorbed 
 
 The v2 API contract is independent of v1. Carry applicable regression scenarios
 into v2 fixtures. Engine.IO/parser packages remain buildable during runtime work.
-The v2 application examples are built once migrated in 2.5D; Redis examples are
-covered by 4b.
+The v2 application examples are built and tested by `make examples` (2.5D); the Redis examples,
+which are written against the v1 API and do not build, are covered by 4b, and `_examples/client`
+by 2.3C.
 
 Implement the v2 generic API skeleton on Go 1.26, the v2 minimum, before runtime dispatch.
 Positive compile fixtures cover server and client registration,
@@ -1543,7 +1544,7 @@ nsp.OnRaw(func(ctx context.Context, s *socketio.Socket, e socketio.RawEvent) err
   exactly the maximum at `n = 64` and `n = 1000` for each factor; `Close` during a backoff
   returns at once and leaves no goroutine, and `Close` on a new client, on an ended one and
   called twice returns nil.
-- Example migration is owned by 2.5D after runtime and observability gates pass.
+- The examples are owned by 2.5D.
 
 ### 2.3F V1 features required by M3
 
@@ -2261,9 +2262,10 @@ after the owner's declaration and after `v1.5.0`, as specified in the
 (`_examples/gradual-migration` requires v1 as well), and that
 the `v2/README.md` badge and links target v2 (the grep below and the Acceptance).
 Update the links in `engineio/README.md` and the import paths of `contrib/otel` and
-`adapters/*`. Task 2.5D migrates all non-Redis examples to
-`socket.io-client@4` and the generic API, pinning maintained framework versions
-compatible with Go 1.26, the v2 minimum; Redis examples remain deferred to 4b.
+`adapters/*`. The examples use `socket.io-client@4` and the
+generic API, with pinned maintained framework versions compatible with Go 1.26, the v2 minimum.
+`make examples` starts each chat example, uses it with that client under Node and ends it with SIGTERM.
+`_examples/client` waits for 2.3C, and the Redis examples for 4b.
 
 `docs/MIGRATION.md` owns the v1-to-v2 facts; 2.5M diagnostics and the v2 godoc link to
 its anchors. Besides the two items above it covers:
@@ -3030,9 +3032,7 @@ session-store interface; item 3 in full; item 4 for local sockets, with commands
 acting through the memory adapter's implementation of the optional command
 capability; item 5 in full. For item 6, 5L writes `docs/ADMIN_UI.md` (single-server
 behaviour), `contrib/admin/README.md`, the `CLAUDE.md` rows and the README link, and
-adds `_examples/admin` (own module, built and vetted by the v2 `examples` CI job, whose
-target names the examples that build: 2.4O-B adds `_examples/observability`, 5L this one,
-2.5D the others): one server with the memory
+adds `_examples/admin` (own module, built and tested by the v2 `examples` CI job): one server with the memory
 adapter, a minimal page on `socket.io-client@4` with emit, join-room and leave-room
 controls, and a compose service with the pinned static UI.
 

@@ -10,6 +10,12 @@ are recorded in Git commits and PRs; see the [contribution policy](../CONTRIBUTI
 
 ### Added
 
+- The examples of v2 (roadmap 2.5D): `_examples/default-http`, `dockerize-default-http`, `gf`, `gin-cors`,
+  `gin-gonic`, `go-echo`, `graceful-shutdown`, `iris` and `pprof` use the v2 API, and their page
+  `socket.io-client` 4.8.4. `_examples/gradual-migration` serves the clients of v1 and v2 on one URL.
+  `make examples` tests them with `socket.io-client` 4, the last one also with 2.5.0; it needs Node and
+  `make examples-deps`. `_examples/client` and the two Redis examples do not build: they wait for the Go
+  client and the Redis adapter.
 - Dynamic namespaces (roadmap 2.3F, F3). `Server.NamespaceFunc` registers a rule, `DynamicNamespace`,
   for names that the application has not created, as `io.of(regexp)` and `io.of(function)` of Node and
   `OfFunc` of v1. A CONNECT to a name that `Match` accepts creates the namespace; `Setup` registers its
@@ -526,10 +532,7 @@ are recorded in Git commits and PRs; see the [contribution policy](../CONTRIBUTI
   The standalone `_experiments/eio4-websocket` (the framing prototype, its Go tests and its Node
   `ws@8.18.3` peer, now `engineio/transport/websocket/testdata/reference` with `TestNodeOracle`)
   and `_experiments/ws-bench` are deleted, with their Unreleased entries.
-- CI: `make examples` only checks that every `_examples/*/chat.go` is identical, and
-  `make vuln` no longer scans the `_examples` modules: the legacy examples build against
-  the removed v1 runtime until stage 2.5D migrates them. The `lint` job runs
-  `make graph`.
+- CI: the `lint` job runs `make graph`.
 - CI: `make experiments` vets, format-checks, lints and race-tests every standalone
   `_experiments/*/go.mod` module in a new `experiments` job; `make vuln` and Dependabot
   (`gomod`, weekly) cover those modules too.

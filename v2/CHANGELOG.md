@@ -666,6 +666,12 @@ are recorded in Git commits and PRs; see the [contribution policy](../CONTRIBUTI
 
 ### Fixed
 
+- Two faults of dynamic namespaces (roadmap 2.3F). The records `socketio: packet dropped` and
+  `socketio: unhandled error` of an event, an acknowledgement, a DISCONNECT or a CONNECT_ERROR have the
+  name of a namespace that is not registered only up to the first brace, as those of a CONNECT: a client
+  that leaves out the comma has its credentials in the name. A panic of `DynamicNamespace.Setup` or of the
+  `AdapterFactory` ends the process at once. Before, the server first settled the creation, and a log
+  handler that blocked, or that needed a lock which the panicking code held, kept the process alive.
 - A websocket connection over TLS whose peer does not read is closed at most two seconds after
   `Close`, as over TCP. Before, it could stay open for six, because `crypto/tls` gives its
   `close_notify` five seconds.

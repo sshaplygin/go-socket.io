@@ -323,7 +323,7 @@ frozen declaration. API.md (*Frozen contract*) lists the result; this table owns
 | --- | --- | --- | --- |
 | `Adapter`, `AdapterFactory`, `BroadcastOptions`, both hook structs | settled as declared (2.2, 2.4) | 2B consumers build on them; they match the roadmap text line for line | none |
 | `RemoteSocket` | settled: four fields as Node's `fetchSockets`; `Handshake` omits exactly `auth` and the `authorization`, `cookie` and `proxy-authorization` headers and keeps every other key, header, `url` and `query` as Node does (they may carry credentials); `Data` nil or valid JSON, no binary | a snapshot crosses node boundaries and reaches application code; Node's own snapshot carries the three headers and `auth`, so a decoding adapter drops them too. The rest is not redacted because it is Node's own data that applications read back, a value filter would guess, and dropping more keys later changes observable snapshots; the limit is documented in the godoc and API.md | producer API for `Data` (2.3S); shared helper `socketio.RedactHandshake` (declared by 2A, written by 2.2) and conformance case (2.2, 4b) |
-| `BroadcastFlags` | settled: `Local` only | volatile and compress need the queue and codec design, timeout belongs to broadcast acks, which the contract does not have; a new field is additive for keyed literals | volatile: 2.3F; the others later, additive |
+| `BroadcastFlags` | settled: `Local` and `Volatile` | compress needs the codec design, timeout belongs to broadcast acks, which the contract does not have; a new field is additive for keyed literals | `Volatile` is defined by 2.3F; the others later, additive |
 | `Options` | settled: field names, budget names and the defaults of 2.3 *Resource limits* | the names were fixed by 2.3 and the tests pin the defaults; `OutboundQueueGroups` is 1024 because what one handler emits within a poll round trip has to fit, and `HandlerQueueEvents` is 1024 because a burst of a few hundred events has to (2.3 *Resource limits*) | none |
 | Payload preview redaction | moved out: the redactor type and `engineio.Options.PayloadRedactor` removed from the skeleton | the boundary hands unredacted packet bytes to a trusted component; its method set follows from the fire points and the Socket.IO classifier, which 2.4E and 2.4S own; `PayloadPreviewBytes` and `PacketInfo.Preview` stay because 2.4 names them | 2.4E, 2.4S |
 | Codec contract | settled minimum: `parser.Packet`, `Arguments`, `BinaryValue` and `ArgumentCodec[T]` as value forms; values passed to a callee are borrowed, returned values owned | 2.1 relies on no `parser` type (`engineio` never imports it); 2.3P and `adapter/codec` need the value forms and nothing else | stream encoder and decoder, placeholder validation (2.3P); descriptor binding (2.3S) |
@@ -1662,14 +1662,17 @@ func (s *Socket) Volatile() socketio.Endpoint
     and `Max` does not apply.
   - *Refusals.* No match and a reached `Max` answer `Invalid namespace`, as an unknown
     namespace; an error of `Setup` or of the factory answers `internal error` and registers
-    nothing, so the next CONNECT tries again. The last three write the record
-    `socketio: unhandled error`; `OnError` has no socket to be called with.
+    nothing, so the next CONNECT tries again. Each refusal writes the record
+    `socketio: unhandled error`; `OnError` has no socket to be called with. An error of `Setup` or
+    of the factory that comes before the shutdown has at least one record, also when every CONNECT
+    that waited has ended for another reason.
   - *Bound and removal.* `Max` counts children and creations in progress of its rule. A child
     in use has a socket, a CONNECT task, a CONNECT that waits for a slot, or a socket whose
     `OnDisconnect` has not returned. One that was not in use for `Idle` is unregistered, and
-    its adapter closed after its last `DelAll`. The decision and the arrival of a CONNECT for
-    that name exclude each other, so no CONNECT meets a child that is being removed: it
-    creates a new one. A `*Namespace` kept from a removed child returns errors matching
+    its adapter closed after its last `DelAll`. `Max` does not count it from then on, and the
+    factory can run for its name again while `Adapter.Close` has not returned. The decision and the
+    arrival of a CONNECT for that name exclude each other, so no CONNECT meets a child that is being
+    removed: it creates a new one. A `*Namespace` kept from a removed child returns errors matching
     `ErrNamespaceClosed`. V1 never removes a child, and Node only with
     `cleanupEmptyChildNamespaces`.
   - *Observation and close.* The removal is a change of observed state: it happens under the

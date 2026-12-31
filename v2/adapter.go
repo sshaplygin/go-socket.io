@@ -26,8 +26,11 @@ import (
 // Close must not panic, and must not call Shutdown or Close of its server, which wait for it.
 // It is called on a goroutine of its own, at the same time as that of other namespaces, after
 // the last socket has left the adapter: at the end of the server, or while it runs, when a
-// DynamicNamespace is removed, whose failure the server logs. Server.Close waits for it without a
-// bound, Shutdown until its ctx ends. No method ends its goroutine with runtime.Goexit, as FailNow of
+// DynamicNamespace is removed, whose failure the server logs. The next namespace of the same name can
+// have its adapter, built by the factory, before that Close has returned: an adapter that keeps
+// something outside of itself by the name of its namespace, such as a subscription at a broker, must not
+// take that of its successor away. Server.Close waits for it without a bound, Shutdown until its ctx
+// ends. No method ends its goroutine with runtime.Goexit, as FailNow of
 // package testing does. In a call that the server makes under the lock of the socket (below), that
 // lock can stay held for ever, and Shutdown and Close of the server then do not return. A Close that
 // does it counts as failed.
@@ -58,8 +61,10 @@ type Adapter interface {
 // from it and lives until Adapter.Close.
 //
 // Calls for different namespaces run at the same time, so a factory is safe for concurrent
-// use. The server owns an adapter returned with a nil error and closes it once. A nil
-// adapter with a nil error is a failure. An adapter returned together with an error is
+// use. For the name of a DynamicNamespace that was removed the factory is called again, also while the
+// Close of its last adapter runs: two adapters of one name can be open then, and more when Close takes
+// long (DynamicNamespace.Max). The server owns an adapter returned with a nil error and closes it
+// once. A nil adapter with a nil error is a failure. An adapter returned together with an error is
 // ignored and not closed: it stays with the factory.
 //
 // The server calls the factory on a goroutine of its own and does not recover a panic,

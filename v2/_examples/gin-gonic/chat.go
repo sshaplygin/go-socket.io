@@ -115,8 +115,9 @@ func username(s *socketio.Socket) *string {
 	return nil
 }
 
-// toOthers sends an event to every client but s. The error names the recipients that have left or read
-// too slowly; the server ends those by itself.
+// toOthers sends an event to every client but s. The context of a handler ends when its client leaves, and
+// the others get the event all the same. The error names the recipients that have left or read too slowly;
+// the server ends those by itself.
 func toOthers[T any](ctx context.Context, s *socketio.Socket, event socketio.Event[T], v T) {
-	_, _ = event.EmitTo(ctx, s.To(), v)
+	_, _ = event.EmitTo(context.WithoutCancel(ctx), s.To(), v)
 }

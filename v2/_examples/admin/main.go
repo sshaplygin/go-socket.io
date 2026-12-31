@@ -173,7 +173,8 @@ func handle(ctx context.Context, srv *socketio.Server) error {
 			if m.Room != "" {
 				to = n.To(m.Room)
 			}
-			_, err := chat.EmitTo(ctx, to, m)
+			// ctx ends when s leaves, and the others get the message all the same.
+			_, err := chat.EmitTo(context.WithoutCancel(ctx), to, m)
 			return err
 		}),
 		join.Handle(n, func(_ context.Context, s *socketio.Socket, room string) error { return s.Join(socketio.Room(room)) }),

@@ -194,7 +194,8 @@ func newChat(ctx context.Context, log *slog.Logger, tracers trace.TracerProvider
 			_, save := tracer.Start(ctx, "chat.save") // a database would be here
 			save.End()
 			log.InfoContext(ctx, "chat: message", "from", m.From)
-			result, err := posted.EmitTo(ctx, n.To().Except(s.ID()), m)
+			// ctx ends when s leaves, and the others get the message all the same.
+			result, err := posted.EmitTo(context.WithoutCancel(ctx), n.To().Except(s.ID()), m)
 			return receipt{Recipients: result.LocalRecipients}, err
 		}),
 	)

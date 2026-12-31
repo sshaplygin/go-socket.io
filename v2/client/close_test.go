@@ -63,6 +63,26 @@ func TestClientClose(t *testing.T) {
 		return f, p
 	}
 
+	// The Close of a connection waits for the network, and no method of the client waits for it.
+	t.Run("connection whose Close blocks", func(t *testing.T) {
+		stuck := &stuckClose{Transport: websocket.Default, entered: make(chan struct{}, 8), leave: make(chan struct{})}
+		f := start(t, stuck, engineio.Options{})
+		f.connect("a")
+		done := make(chan struct{})
+		go func() {
+			defer close(done)
+			_ = f.cl.Close()
+			<-stuck.entered
+			f.cl.Connected()
+		}()
+		select {
+		case <-done:
+		case <-time.After(waitFor):
+			t.Error("the client waits for the connection")
+		}
+		close(stuck.leave)
+	})
+
 	t.Run("Connect while it drains", func(t *testing.T) {
 		g := &gated{Transport: websocket.Default}
 		g.shut()()
@@ -313,4 +333,29 @@ func (exiting) Name() string { return "exiting" }
 func (exiting) Dial(*url.URL, http.Header) (transport.Conn, error) {
 	runtime.Goexit()
 	return nil, nil
+}
+
+// stuckClose is a transport whose connections close when leave is closed.
+type stuckClose struct {
+	transport.Transport
+	entered, leave chan struct{}
+}
+
+func (s *stuckClose) Dial(u *url.URL, header http.Header) (transport.Conn, error) {
+	conn, err := s.Transport.Dial(u, header)
+	if err != nil {
+		return nil, err
+	}
+	return &stuckConn{conn, s}, nil
+}
+
+type stuckConn struct {
+	transport.Conn
+	s *stuckClose
+}
+
+func (c *stuckConn) Close() error {
+	c.s.entered <- struct{}{}
+	<-c.s.leave
+	return c.Conn.Close()
 }

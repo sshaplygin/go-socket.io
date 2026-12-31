@@ -420,6 +420,19 @@ func TestEmitBeforeConnect(t *testing.T) {
 		require.Empty(t, f.log.all())
 	})
 
+	// A request that ends while it is held frees its part of the bound.
+	t.Run("withdrawn", func(t *testing.T) {
+		f := start(t, nil, engineio.Options{}, WithWriteBufferSize(2))
+		for range 5 {
+			ctx, cancel := context.WithCancel(bg)
+			answer := f.ask(ctx, `["gone"]`)
+			f.held(1)
+			cancel()
+			require.Equal(t, context.Canceled.Error(), receive(t, answer))
+			f.queued(0)
+		}
+	})
+
 	// The context of a connection ends while its OnConnect emits: the next connection does not get
 	// what its own OnConnect sends again.
 	t.Run("ctx that ends in the emit", func(t *testing.T) {

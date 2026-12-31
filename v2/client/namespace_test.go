@@ -156,7 +156,8 @@ func TestSockets(t *testing.T) {
 		for name, test := range map[string]func(*testing.T, transport.Transport){
 			"server": socketServer, "server that blocks": blockedServer, "restart": socketRestart,
 			"one ends": oneEnds, "last one": lastEnds, "given up": givenUp, "given up and lost": givenUpAndLost,
-			"timeout": socketTimeout, "reconnection": socketReconnection, "all end": allEnd,
+			"DISCONNECT for an answer": disconnectAnswers,
+			"timeout":                  socketTimeout, "reconnection": socketReconnection, "all end": allEnd,
 		} {
 			t.Run(name, func(t *testing.T) { test(t, tr) })
 		}
@@ -351,6 +352,29 @@ func lastEnds(t *testing.T, tr transport.Transport) {
 			require.NoError(t, receive(t, result))
 			p.works(c)
 			require.False(t, f.cl.Connected())
+		})
+	}
+}
+
+// A DISCONNECT in place of the ack answers the CONNECT, also one that the socket has given up, so the
+// next CONNECT does not wait. The session goes on for the other namespace.
+func disconnectAnswers(t *testing.T, tr transport.Transport) {
+	for _, gaveUp := range []bool{false, true} {
+		t.Run(fmt.Sprint("given up ", gaveUp), func(t *testing.T) {
+			f := start(t, tr, engineio.Options{})
+			a, b := f.cl.Socket("/"), f.cl.Socket("/b")
+			p := f.connect("a")
+			result := connects(bg, b)
+			require.Equal(t, "0/b,", p.next())
+			if gaveUp {
+				require.NoError(t, b.Disconnect())
+			}
+			p.send("1/b,")
+			require.ErrorIs(t, receive(t, result), socketio.ErrSocketClosed)
+			p.works(a)
+			p.open(b, "b")
+			p.works(a, b)
+			require.Empty(t, f.peers)
 		})
 	}
 }

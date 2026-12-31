@@ -111,6 +111,23 @@ func TestClientLimits(t *testing.T) {
 			})
 		}
 
+		// The time of a binary message ends with it, and the next one has its own.
+		t.Run("time of the attachments", func(t *testing.T) {
+			const timeout = 500 * time.Millisecond
+			f := start(t, tr, engineio.Options{}, WithReconnection(false))
+			f.cl.options.limits.AttachmentTimeout = timeout
+			calls := f.watch()
+			p := f.connect("a")
+			calls.expect(t, "connect")
+			p.send(`51-["e",{"_placeholder":true,"num":0}]`, "x")
+			calls.expect(t, `event {"_placeholder":true,"num":0}`)
+			time.Sleep(timeout + timeout/4)
+			f.synced(p)
+			p.ends(`51-["e",{"_placeholder":true,"num":0}]`)
+			calls.expect(t, "disconnect: "+parseError)
+			f.logged("WARN socketio: unhandled error err=" + parser.ErrAttachmentTimeout.Error())
+		})
+
 		t.Run("outbound queue", func(t *testing.T) {
 			g := &gated{Transport: tr}
 			g.shut()()

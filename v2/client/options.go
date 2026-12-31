@@ -7,6 +7,7 @@ import (
 	"log/slog"
 	"maps"
 	"math"
+	"math/rand/v2"
 	"net/http"
 	"net/url"
 	"slices"
@@ -63,7 +64,8 @@ type options struct {
 	limits      parser.Limits
 	queueBytes  int
 	ackTimeout  time.Duration
-	lossTimeout time.Duration // of the reader after a write that failed; it needs far less
+	lossTimeout time.Duration  // of the reader after a write that failed; it needs far less
+	sample      func() float64 // in [0, 1), of the delay of a reconnection
 }
 
 // Option configures a Client. New applies the options in order, so the last setting of a value
@@ -205,6 +207,7 @@ func resolve(opts []Option) (*options, error) {
 		transports:  []transport.Transport{polling.Default, websocket.Default},
 		ackTimeout:  ackTimeout,
 		lossTimeout: lossTimeout,
+		sample:      rand.Float64,
 
 		reconnection: true,
 	}

@@ -21,9 +21,10 @@ type Conn interface {
 	// application. The application must therefore have one reader that keeps calling
 	// NextReader, closes each returned reader promptly and does not run user code
 	// between the calls; the Socket.IO server and client are such readers. A reader that
-	// stalls lets the heartbeat expire: on the server longer than pingTimeout after a
-	// PING, on the client longer than pingInterval + pingTimeout, and the connection
-	// then ends with reason "ping timeout".
+	// stalls lets the heartbeat expire, and the connection then ends with reason "ping
+	// timeout": on the client after pingInterval + pingTimeout, on the server when NextReader
+	// has taken no PONG within pingTimeout of a PING. The first other packet that it takes in
+	// that time starts pingTimeout again, once for each PING, and so does an upgrade.
 	NextReader() (frame.Type, io.ReadCloser, error)
 	NextWriter(fType frame.Type) (io.WriteCloser, error)
 	Close() error

@@ -55,7 +55,8 @@ type SessionState interface {
 	// A failed write sets it too, before NextReader fails. That of a message that the transport
 	// refuses, such as one over its limit, does not: the session goes on. A POST that fails ends a
 	// session over polling after the poll in flight, for which the transport waits 1 s at most:
-	// NextReader returns the messages of that poll first.
+	// NextReader returns the messages of that poll first, and what is written meanwhile is not
+	// sent.
 	CloseReason() string
 
 	// PingTimeout returns the pingTimeout of the OPEN packet, the time after which a side gives
@@ -70,6 +71,9 @@ type peerCloser interface{ PeerClosed() bool }
 
 // closedConn is a connection, polling, that knows whether it is closed.
 type closedConn interface{ Closed() bool }
+
+// sendFailer is a connection, polling, that can lose its way to the server while it still reads.
+type sendFailer interface{ SendFailed() <-chan struct{} }
 
 type client struct {
 	conn      transport.Conn
@@ -170,6 +174,17 @@ func (c *client) CloseReason() string {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	return string(c.reason)
+}
+
+// SendFailed returns a channel that is closed when the connection learns, before a read or a write
+// has failed, that it sends nothing any more, although NextReader still returns messages: over
+// polling, when a POST has failed. It is nil for a connection that never does. The writers return
+// nil for what they take from then on, so a caller that must not lose messages stops writing.
+func (c *client) SendFailed() <-chan struct{} {
+	if f, ok := c.conn.(sendFailer); ok {
+		return f.SendFailed()
+	}
+	return nil
 }
 
 // PingTimeout implements SessionState.

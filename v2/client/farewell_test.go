@@ -6,6 +6,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"net/url"
+	"strconv"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -22,6 +23,7 @@ import (
 	"github.com/sshaplygin/go-socket.io/v2/engineio/transport"
 	"github.com/sshaplygin/go-socket.io/v2/engineio/transport/polling"
 	"github.com/sshaplygin/go-socket.io/v2/engineio/transport/websocket"
+	"github.com/sshaplygin/go-socket.io/v2/parser"
 )
 
 // farewell is a server over polling that ends the session while a POST of the client is open: it
@@ -138,7 +140,8 @@ func TestFarewell(t *testing.T) {
 }
 
 // A write that fails does not end the session before the reader has its end: what the server sent
-// before is handled. When the reader has no end, the session ends with the reason of the write.
+// before is handled, and a DISCONNECT ends the client with what it holds. When the reader has no end,
+// the session ends with the reason of the write.
 func TestFarewellWriter(t *testing.T) {
 	for name, farewell := range map[string]bool{"DISCONNECT": true, "silence": false} {
 		t.Run(name, func(t *testing.T) {
@@ -158,15 +161,17 @@ func TestFarewellWriter(t *testing.T) {
 				require.True(t, f.looping())
 				return
 			}
-			for range 20 { // far more than the queue has room for
-				require.NoError(t, f.cl.SendPacket(bg, event(`["lost"]`)))
-				f.queued(0)
+			f.silenced()
+			for range 4 { // what is emitted now waits for another connection, in the bound of the queue
+				require.NoError(t, f.cl.SendPacket(bg, event(`["held"]`)))
 			}
+			require.ErrorIs(t, f.cl.SendPacket(bg, event(`["held"]`)), socketio.ErrWriteBufferFull)
+			require.True(t, f.cl.Connected(), "an emit that does not fit ends no session that cannot send")
 			p.send(`2["e"]`)
 			p.ends("1")
-			require.Contains(t, []string{"event", "event done"}, receive(t, c))
-			c.expect(t, "disconnect: "+serverDisconnect)
+			c.expect(t, "event done", "disconnect: "+serverDisconnect)
 			f.ended()
+			f.queued(0)
 		})
 	}
 }
@@ -198,4 +203,217 @@ func (c *brokenConn) NextWriter(ft frame.Type, pt packet.Type) (io.WriteCloser, 
 		return nil, errPrivate
 	}
 	return c.Conn.NextWriter(ft, pt)
+}
+
+// silenced waits until the client knows that its session sends nothing any more.
+func (f *fixture) silenced() {
+	f.t.Helper()
+	require.Eventually(f.t, func() bool {
+		f.cl.mu.Lock()
+		defer f.cl.mu.Unlock()
+		return f.cl.ses != nil && f.cl.ses.silent
+	}, waitFor, time.Millisecond)
+}
+
+// From the moment in which a session can send nothing any more until the reader has its end, the
+// client is connected and holds what is emitted for the next connection, as during a reconnection.
+func TestSilentSession(t *testing.T) {
+	b := &broken{Transport: websocket.Default, failed: make(chan struct{})}
+	f := start(t, b, engineio.Options{}, at(time.Millisecond))
+	c := f.watch()
+	answered := make(chan error, 1)
+	f.handle("q", func(_ context.Context, _ socketio.Endpoint, e socketio.RawEvent) error {
+		answered <- e.Ack.Respond(bg, parser.Arguments{})
+		return nil
+	})
+	news := f.cl.Socket("/b")
+	greeted := make(chan error, 2)
+	news.OnConnect(func(ctx context.Context, s *Socket) error {
+		err := s.SendPacket(ctx, event(`["hello"]`))
+		greeted <- err
+		return err
+	})
+	news.OnError(func(_ context.Context, _ *Socket, err error) { t.Error(err) })
+	p := f.connect("a")
+	c.expect(t, "connect")
+	require.NoError(t, news.SendPacket(bg, event(`["early"]`)))
+	joined := connects(bg, news)
+	require.Equal(t, "0/b,", p.next())
+
+	// The write fails right after an emit has found the ctx of the connection alive: the next
+	// connection does not get what a callback of this one sends.
+	old, looked := f.ctx(), false
+	err := f.cl.SendPacket(hooked{old, func() error {
+		if looked {
+			return old.Err()
+		}
+		looked = true
+		b.down.Store(true)
+		require.NoError(t, f.cl.SendPacket(bg, event(`["lost"]`)))
+		f.silenced()
+		return nil
+	}}, event(`["old"]`))
+	require.ErrorIs(t, err, context.Canceled)
+	require.ErrorIs(t, f.cl.SendPacket(old, event(`["old"]`)), context.Canceled)
+	f.isConnected("a")
+
+	require.NoError(t, f.cl.SendPacket(bg, event(`["one"]`)))
+	require.NoError(t, f.cl.Volatile().SendPacket(bg, event(`["volatile"]`)))
+	_, err = f.cl.Volatile().RequestAck(bg, event(`["volatile"]`))
+	require.ErrorIs(t, err, socketio.ErrVolatileDropped)
+	asked := f.ask(bg, `["ask"]`)
+	f.held(2)
+	require.NoError(t, f.cl.SendPacket(bg, event(`["two"]`)))
+	f.held(3)
+
+	// The reader goes on. An answer cannot wait for another connection.
+	p.send(`27["q"]`)
+	require.ErrorIs(t, receive(t, answered), socketio.ErrSocketClosed)
+	p.send(`2["e"]`)
+	c.expect(t, "event done")
+	// A CONNECT ack that still comes sends nothing of what waits for it, and an OnConnect that cannot
+	// emit does not end its namespace.
+	p.ack(news, "b")
+	require.NoError(t, receive(t, joined))
+	require.ErrorIs(t, receive(t, greeted), context.Canceled)
+	require.True(t, news.Connected())
+
+	b.down.Store(false)
+	require.NoError(t, p.conn.Close())
+	c.expect(t, "disconnect: "+socketio.DisconnectReasonTransportError) // the first cause
+	next := f.redialed()
+	require.Equal(t, "0/b,", next.next())
+	next.ack(f.cl.base, "a2")
+	c.expect(t, "connect")
+	for _, want := range []string{`2["one"]`, `21["ask"]`, `2["two"]`} {
+		require.Equal(t, want, next.next())
+	}
+	next.send(`31["yes"]`) // the volatile request had the ID 0
+	require.Equal(t, `"yes"`, receive(t, asked))
+	next.ack(news, "b2")
+	require.NoError(t, receive(t, greeted))
+	require.Equal(t, `2/b,["early"]`, next.next())
+	require.Equal(t, `2/b,["hello"]`, next.next())
+	next.works(f.cl.base, news)
+
+	// A session that the client has left changes nothing when it cannot send any more.
+	f.cl.mu.Lock()
+	left := f.cl.ses
+	f.cl.mu.Unlock()
+	require.NoError(t, f.cl.Close())
+	c.expect(t, "disconnect: "+socketio.DisconnectReasonClientDisconnect)
+	last := f.connect("a3")
+	c.expect(t, "connect")
+	left.silence()
+	require.NoError(t, f.ctx().Err())
+	last.works(f.cl.base)
+	f.rested(c)
+}
+
+// proxied is a server over polling whose POST with the event "fail" gets 502, as from a proxy, while
+// the server is well and the poll waits.
+type proxied struct {
+	mu       sync.Mutex
+	sessions int
+	answers  map[string]chan string // to the polls, by session
+	got      chan string            // the messages of the client after its CONNECT, with their session
+}
+
+// session returns the answers to the polls of the session sid, or a new session for "".
+func (s *proxied) session(sid string) (string, chan string) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if sid == "" {
+		s.sessions++
+		sid = "s" + strconv.Itoa(s.sessions)
+		s.answers[sid] = make(chan string, 16)
+		s.got <- sid
+	}
+	return sid, s.answers[sid]
+}
+
+// answer answers the poll of the session sid.
+func (s *proxied) answer(sid, body string) {
+	_, answers := s.session(sid)
+	answers <- body
+}
+
+func (s *proxied) ServeHTTP(w http.ResponseWriter, r *http.Request) {
+	w.Header().Set("Content-Type", "text/plain; charset=UTF-8")
+	opens := r.URL.Query().Get("sid") == ""
+	sid, answers := s.session(r.URL.Query().Get("sid"))
+	switch {
+	case opens:
+		_, _ = io.WriteString(w, `0{"sid":"`+sid+`","upgrades":[],"pingInterval":25000,"pingTimeout":20000,"maxPayload":1000000}`)
+	case r.Method == http.MethodPost:
+		body, _ := io.ReadAll(r.Body)
+		for _, m := range strings.Split(string(body), "\x1e") {
+			switch m {
+			case "40":
+				answers <- `40{"sid":"` + sid + `"}`
+			case `42["fail"]`:
+				w.WriteHeader(http.StatusBadGateway)
+				return
+			default:
+				s.got <- sid + " " + m
+			}
+		}
+		_, _ = io.WriteString(w, "ok")
+	default:
+		select {
+		case body := <-answers:
+			_, _ = io.WriteString(w, body)
+		case <-r.Context().Done():
+		}
+	}
+}
+
+// One POST fails over polling while the poll waits. The client knows at once that it cannot send: what
+// is emitted from then on waits for the next session and arrives there in order, and nothing of
+// before is sent again. The poll in flight is handled first, and a DISCONNECT in it is the end.
+func TestFailedPost(t *testing.T) {
+	run := func(t *testing.T) (*proxied, *fixture, calls, chan string) {
+		noLeak(t)
+		s := &proxied{answers: make(map[string]chan string), got: make(chan string, 64)}
+		ts := httptest.NewServer(s)
+		t.Cleanup(ts.Close)
+		f := &fixture{t: t, cl: dialer(t, ts.URL, &polling.Transport{Client: &http.Client{}}, at(time.Millisecond))}
+		c := f.watch()
+		require.NoError(t, f.cl.Connect(bg))
+		require.Equal(t, "s1", receive(t, s.got))
+		c.expect(t, "connect")
+		require.NoError(t, f.cl.SendPacket(bg, event(`["before"]`)))
+		require.Equal(t, `s1 42["before"]`, receive(t, s.got))
+		require.NoError(t, f.cl.SendPacket(bg, event(`["fail"]`)))
+		f.silenced()
+		require.True(t, f.cl.Connected())
+		for _, data := range []string{`["one"]`, `["two"]`} {
+			require.NoError(t, f.cl.SendPacket(bg, event(data)))
+		}
+		asked := f.ask(bg, `["ask"]`)
+		f.held(3)
+		require.NoError(t, f.cl.SendPacket(bg, event(`["three"]`)))
+		return s, f, c, asked
+	}
+	t.Run("loss", func(t *testing.T) {
+		s, f, c, asked := run(t)
+		s.answer("s1", `42["e","last"]`)
+		c.expect(t, `event "last" done`, "disconnect: "+socketio.DisconnectReasonTransportError, "connect")
+		for _, want := range []string{"s2", `s2 42["one"]`, `s2 42["two"]`, `s2 420["ask"]`, `s2 42["three"]`} {
+			require.Equal(t, want, receive(t, s.got))
+		}
+		s.answer("s2", `430["yes"]`)
+		require.Equal(t, `"yes"`, receive(t, asked))
+		f.rested(c)
+		require.Empty(t, s.got)
+	})
+	t.Run("DISCONNECT", func(t *testing.T) {
+		s, f, c, asked := run(t)
+		s.answer("s1", "42[\"e\",\"last\"]\x1e41")
+		c.expect(t, `event "last" done`, "disconnect: "+serverDisconnect)
+		require.Contains(t, receive(t, asked), socketio.ErrSocketClosed.Error())
+		f.ended()
+		f.rested(c)
+		require.Empty(t, s.got)
+	})
 }

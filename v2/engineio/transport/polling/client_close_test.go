@@ -100,6 +100,11 @@ func TestClientCloseSessionWithoutClosePacket(t *testing.T) {
 		require.NoError(t, c.Close())
 		require.NoError(t, c.CloseSession())
 		assert.Empty(t, posts())
+		select {
+		case <-c.SendFailed():
+			t.Error("a Close is no POST that failed")
+		default:
+		}
 	})
 	t.Run("poll failed", func(t *testing.T) {
 		c, posts := dialClosing(t, func(w http.ResponseWriter, _ *http.Request) { http.Error(w, "gone", http.StatusBadRequest) }, nil)
@@ -349,8 +354,18 @@ func TestClientFailedPost(t *testing.T) {
 			}
 		}, func(w http.ResponseWriter, _ *http.Request) { http.Error(w, "gone", http.StatusBadRequest) })
 		require.Eventually(t, func() bool { return polls.Load() == 1 }, 5*time.Second, time.Millisecond)
+		select {
+		case <-c.SendFailed():
+			t.Fatal("no POST has failed")
+		default:
+		}
 		message(t, c, "a")
-		require.Eventually(t, c.lastPoll.Load, 5*time.Second, time.Millisecond)
+		select {
+		case <-c.SendFailed(): // long before the poll ends
+		case <-time.After(5 * time.Second):
+			t.Fatal("the connection does not tell that it sends nothing any more")
+		}
+		require.True(t, c.lastPoll.Load())
 		message(t, c, "b") // a writer is not held
 		require.False(t, c.Closed())
 		return c, posts, answer, polls

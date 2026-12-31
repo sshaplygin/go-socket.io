@@ -38,7 +38,7 @@
 // reconnection, at the same time as the callbacks below.
 //
 // What is emitted before the CONNECT ack waits for it, on a new client and during a reconnection
-// too, within WithWriteBufferSize. When the client ends, everything that waits is discarded, and
+// too, and from the moment in which a session can send nothing any more, within WithWriteBufferSize. When the client ends, everything that waits is discarded, and
 // until the next Connect an emit returns an error that matches socketio.ErrSocketClosed.
 //
 // # Several namespaces
@@ -76,9 +76,12 @@
 // An event that arrived before the server disconnected the client, or before the session was
 // lost, is handled all the same, with a ctx that is done. Over polling that includes the answer to
 // the poll in flight when a request to send fails: a server that ends the session refuses that request
-// beside its last answer. After Close, and after an error of OnConnect, no further event is handled.
+// beside its last answer. The client waits for that answer for 1 s at most. It is still connected then,
+// and can send nothing: an emit waits for the next connection, and an answer to an event returns an
+// error that matches socketio.ErrSocketClosed. After Close, and after an error of OnConnect, no further
+// event is handled.
 //
-// The ctx of a callback or handler is done when its connection ends. Pass it to what the callback
+// The ctx of a callback or handler is done when its connection ends, or can send nothing any more. Pass it to what the callback
 // emits: an emit whose ctx is done sends nothing, so nothing of an old connection reaches the
 // next one. A panic in a callback is not recovered, and runtime.Goexit counts as an error.
 package client

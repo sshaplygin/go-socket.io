@@ -27,6 +27,7 @@ var (
 	errDisconnected      = fmt.Errorf("client: the server sent DISCONNECT in place of the CONNECT ack: %w", socketio.ErrSocketClosed)
 	errReconnectFailed   = fmt.Errorf("client: the last attempt to reconnect has failed: %w", socketio.ErrSocketClosed)
 	errOutdated          = errors.New("client: a connection has ended") // for post only
+	errSilent            = fmt.Errorf("client: the session sends nothing any more: %w", socketio.ErrSocketClosed)
 
 	// Failures without a caller, for OnError or a record.
 	errCallbackExited   = errors.New("client: a callback ended its goroutine")

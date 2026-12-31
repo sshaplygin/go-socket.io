@@ -132,10 +132,16 @@ func (s *Socket) answered(accepted bool) {
 	}
 }
 
-// accepted takes the CONNECT ack: what was held goes out behind it. mu is held.
+// accepted takes the CONNECT ack: what was held goes out behind it, unless the session is silent:
+// then it waits for the ack of the next one. mu is held.
 func (s *Socket) accepted(id socketio.SocketID) {
 	s.conn.id, s.state, s.unanswered = id, connected, false
 	s.conn.ses.recovers = true
+	if s.conn.ses.silent {
+		s.settle(nil)
+		s.enlist(s.conn)
+		return
+	}
 	size, groups := 0, make([]sio.Group, 0, len(s.held))
 	for _, e := range s.held {
 		size += e.group.Size()
@@ -299,8 +305,8 @@ func (s *Socket) send(ctx context.Context, p parser.Packet, volatile bool) error
 // post encodes p, with the ID of e when e is a request, and submits it.
 //
 // ctx can be that of a connection, of any socket of the client, and the next connection must not get
-// what its own OnConnect sends again. So no connection has ended between the look at ctx and the
-// step that queues e.
+// what its own OnConnect sends again. So the ctx of no connection has ended between the look at ctx
+// and the step that queues e.
 func (s *Socket) post(ctx context.Context, p parser.Packet, e *emission, volatile bool) error {
 	ends, err := s.admit(ctx)
 	if err != nil {
@@ -326,8 +332,7 @@ func (s *Socket) post(ctx context.Context, p parser.Packet, e *emission, volatil
 	}
 }
 
-// admit returns the error of an emit with ctx, or the number of connections that had ended before
-// ctx was found alive.
+// admit returns the error of an emit with ctx, or Client.ends of before ctx was found alive.
 func (s *Socket) admit(ctx context.Context) (ends int, err error) {
 	s.c.mu.Lock()
 	state, ends := s.state, s.c.ends
@@ -338,16 +343,17 @@ func (s *Socket) admit(ctx context.Context) (ends int, err error) {
 	return ends, ctx.Err()
 }
 
-// submit queues e, or holds it until the CONNECT ack, unless more connections than ends have ended.
-// An overflow of the queue of a connected socket ends the session. A volatile one is dropped with
-// ErrVolatileDropped in place of both. A request that is not queued is not registered.
+// submit queues e, or holds it until the CONNECT ack, that of the next session when this one is
+// silent, unless Client.ends is no longer ends. An overflow of the queue of a connected
+// socket ends the session. A volatile one is dropped with ErrVolatileDropped in place of both. A
+// request that is not queued is not registered.
 func (s *Socket) submit(e *emission, ends int, volatile bool) error {
 	s.c.mu.Lock()
 	if s.c.ends != ends {
 		s.c.mu.Unlock()
 		return errOutdated
 	}
-	if s.state == connected {
+	if s.state == connected && !s.conn.ses.silent {
 		conn := s.conn
 		err := s.push(conn, e.group, e.reply != nil, volatile)
 		if err == nil && e.reply != nil {
@@ -378,13 +384,15 @@ func (s *Socket) submit(e *emission, ends int, volatile bool) error {
 	return nil
 }
 
-// push queues g on conn, unless it is a request past the bound. A g that does not fit ends the
-// session, and the caller calls overflowed once it has released mu, which is held. A volatile g
-// never does.
+// push queues g on conn, unless it is a request past the bound or the session is silent. A g that
+// does not fit ends the session, and the caller calls overflowed once it has released mu, which is
+// held. A volatile g never does.
 func (s *Socket) push(conn *connection, g sio.Group, request, volatile bool) error {
 	switch {
 	case conn.ended:
 		return socketio.ErrSocketClosed
+	case conn.ses.silent:
+		return errSilent
 	case request && s.requests >= maxPendingAcks:
 		return socketio.ErrTooManyPendingAcks
 	case volatile:

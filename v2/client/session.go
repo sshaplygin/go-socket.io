@@ -24,6 +24,10 @@ type engineConn interface {
 	engineclient.SessionState
 }
 
+// sendFailer is a connection that tells when it sends nothing any more while it still reads: that
+// of the dialer over polling, after a POST that failed.
+type sendFailer interface{ SendFailed() <-chan struct{} }
+
 type sessionState int
 
 const (
@@ -43,6 +47,39 @@ type session struct {
 	// recovers tells that a loss starts a reconnection: the server has acknowledged a CONNECT, or a
 	// reconnection has opened the session.
 	recovers bool
+	// silent tells that the connection sends nothing any more, while the reader can still have
+	// messages of the server. The sockets then hold what is emitted, as they do without a
+	// connection, and refuse an answer to an event. It never becomes false.
+	silent bool
+	over   chan struct{} // closed with the session, for watch; nil when nobody watches
+}
+
+// watch makes the session silent when failed is closed, and ends with the session.
+func (ses *session) watch(failed <-chan struct{}) {
+	select {
+	case <-failed:
+		ses.silence()
+	case <-ses.over:
+	}
+}
+
+// silence makes the session silent. The ctx of its connections is done from then on, as after their
+// end, which follows when the reader has it: what a callback emits with that ctx is not held for the
+// next connection.
+func (ses *session) silence() {
+	c := ses.c
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if ses.silent || c.ses != ses {
+		return
+	}
+	ses.silent = true
+	for s := c.base; s != nil; s = s.after {
+		if s.conn != nil {
+			c.ends++
+			s.conn.cancel()
+		}
+	}
 }
 
 // drain lets the writer close an open session once farewells and what is queued before them are
@@ -82,6 +119,9 @@ func (ses *session) close() {
 	ses.out.Close()
 	if ses.limit != nil {
 		ses.limit.Stop()
+	}
+	if ses.over != nil {
+		close(ses.over)
 	}
 	go hangUp(ses.conn)
 }
@@ -313,6 +353,7 @@ func rejection(data []byte) *socketio.ConnectError {
 // write is the only writer of the connection. It closes a draining session once the queue is
 // written. A write that fails leaves the end of the session to the reader, which can still have
 // messages of the server, a DISCONNECT among them, but not for longer than options.lossTimeout.
+// The session is silent meanwhile, so only what was queued before is dropped here.
 func (ses *session) write() {
 	for ses.out.Wait() {
 		groups := ses.out.Take()
@@ -322,6 +363,7 @@ func (ses *session) write() {
 			continue
 		}
 		if reason := ses.conn.CloseReason(); reason != "" {
+			ses.silence()
 			bound := time.AfterFunc(ses.c.options.lossTimeout, func() { ses.lost(reason) })
 			for ses.out.Wait() { // until the end, so that the queue does not fill
 				ses.out.Done(ses.out.Take(), false)

@@ -45,9 +45,10 @@ type clientConn struct {
 
 	opened     atomic.Bool // the request URL carries the sid
 	endSession sync.Once
-	dropping   sync.Mutex  // guards dropped and the close of the payload that goes with it
-	dropped    bool        // Close has run, or a POST has failed: no CLOSE is sent from now on
-	lastPoll   atomic.Bool // a POST has failed: no poll follows the one in flight
+	dropping   sync.Mutex    // guards dropped and the close of the payload that goes with it
+	dropped    bool          // Close has run, or a POST has failed: no CLOSE is sent from now on
+	lastPoll   atomic.Bool   // a POST has failed: no poll follows the one in flight
+	sendFailed chan struct{} // closed with lastPoll
 	// posting is held from the wait for packets to the answer of their POST: the server
 	// rejects overlapping POSTs, and CLOSE must follow the packets already accepted. No
 	// record is written under it: CloseSession, which a log handler can call, takes it.
@@ -75,7 +76,8 @@ func (c *clientConn) fail(op string, err error) error {
 // flight with its last packets and the POST with an error, in any order. So the connection ends
 // only when the reader has all packets of that poll, or closeTimeout has passed without the end of
 // its body. The packets that writers hand over meanwhile go nowhere, like those of the POST: the
-// reader does not have to wait for its PONG.
+// reader does not have to wait for its PONG. SendFailed tells the writers of messages, before that
+// wait begins.
 //
 // It also ends a CloseSession that waits for that POST, which then sends no CLOSE. The caller holds
 // posting.
@@ -86,6 +88,7 @@ func (c *clientConn) failPost(err error) error {
 	}
 	err = c.Payload.Store("post", err)
 	c.lastPoll.Store(true)
+	close(c.sendFailed) // once: the payload is closed when failPost returns
 	defer time.AfterFunc(closeTimeout, c.endPolls).Stop()
 	var lost bytes.Buffer
 	for c.Payload.FlushOut(&lost) == nil && lost.String() != noopBody { // that of a pause: no poll goes on
@@ -103,6 +106,11 @@ func (c *clientConn) endPolls() {
 	c.dropping.Unlock()
 	c.cancel()
 }
+
+// SendFailed returns a channel that is closed when a POST of packets has failed while the connection
+// was open: nothing that a writer hands over from then on is sent, and the reader still returns the
+// packets of the poll in flight. An end of the connection by another cause does not close it.
+func (c *clientConn) SendFailed() <-chan struct{} { return c.sendFailed }
 
 // logFailed logs err as msg unless it is nil.
 func (c *clientConn) logFailed(msg string, err error) {

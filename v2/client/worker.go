@@ -229,11 +229,11 @@ func (s *Socket) settled(j *job, err error) *sio.Failure {
 // settledConnect takes err, the result of OnConnect: nil opens conn for its events, and an error ends
 // the socket as Disconnect does, without OnDisconnect. It reports whether err is left to report.
 //
-// When conn had ended meanwhile, the socket goes on as it was. An emit that failed because of that
-// end is then no error of the application.
+// When conn had ended meanwhile, or its session sends nothing any more, the socket goes on as it was.
+// An emit that failed because of that is then no error of the application.
 func (s *Socket) settledConnect(conn *connection, err error) (failed bool) {
 	s.c.mu.Lock()
-	gone := conn.ended
+	gone := conn.ended || conn.ses.silent
 	if err == nil {
 		conn.phase = opened
 	} else {

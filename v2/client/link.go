@@ -193,6 +193,12 @@ func (c *Client) adopt(l *link, conn engineio.Conn) bool {
 		return false
 	}
 	c.ses = &session{c: c, conn: conn.(engineConn), out: c.out}
+	if f, ok := conn.(sendFailer); ok {
+		if failed := f.SendFailed(); failed != nil {
+			c.ses.over = make(chan struct{})
+			go c.ses.watch(failed)
+		}
+	}
 	go c.ses.run(c.ses.read)
 	go c.ses.run(c.ses.write)
 	return true

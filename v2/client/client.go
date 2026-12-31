@@ -33,7 +33,7 @@ type Client struct {
 	out     sio.Queue          // of the open session, or of the next one
 	ses     *session           // the open one, nil without
 	link    *link              // the dial or the reconnection that runs, nil without
-	ends    int                // connections of all sockets that have ended (Socket.post)
+	ends    int                // times that the ctx of a connection of any socket has ended (Socket.post)
 
 	observers observers
 	// turn has room for one: a reconnection that has begun has its element until its last callback
@@ -204,7 +204,9 @@ func (c *Client) OnError(f func(ctx context.Context, cl *Client, err error)) {
 // connection state recovery appends, and answers itself with RawEvent.Ack.
 //
 // The Endpoint that h gets is c, also when the connection of the event has ended, so what it emits
-// goes to the connection of that time. RawEvent.Ack belongs to the connection of the event.
+// goes to the connection of that time. RawEvent.Ack belongs to the connection of the event: once that
+// has ended, or its session can send nothing any more, Respond returns an error that matches
+// socketio.ErrSocketClosed.
 func (c *Client) RegisterEvent(name string, h socketio.ClientRawHandler) error {
 	if h == nil {
 		return errNilHandler
@@ -217,6 +219,12 @@ func (c *Client) RegisterEvent(name string, h socketio.ClientRawHandler) error {
 // parser.ErrInvalid. A nil error means that the packet is queued, not that the server has
 // received it. Before the CONNECT ack, that of a reconnection too, the packet waits behind it. What is
 // queued when a session is lost is lost with it.
+//
+// A session can learn that it sends nothing any more before it ends: over polling, a request to send
+// that fails leaves 1 s at most for the answer to the poll in flight. Until that end the client is
+// connected, and a packet waits for the next CONNECT ack, as during a reconnection. The ctx of the
+// connection is done by then, so a packet with that ctx is refused. When the server has disconnected
+// the client in that answer, or the client does not reconnect, the packets that wait are discarded.
 //
 // The error matches socketio.ErrSocketClosed once the client has ended, and the error of ctx when
 // ctx has ended. socketio.ErrMessageTooLarge and socketio.ErrTooManyAttachments report a packet

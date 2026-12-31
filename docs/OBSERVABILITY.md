@@ -282,16 +282,22 @@ server open, from that moment until the request has returned, and each session, 
 until its `SessionClose` hook and the record of its close have returned. `Shutdown` closes the
 Engine.IO server and waits until that count is zero. A handshake is therefore either refused with
 503 or one that `Shutdown` waits for, with the session that it opens and that the server closes at
-once: there is no moment between the two. A `RequestChecker` and a `ConnInitor` run in the request
-of their handshake, so `Shutdown` waits for them too. The count is left in deferred calls: a hook, a
+once: there is no moment between the two. The `RequestChecker` and the `ConnInitor` of a handshake
+run in its request, so `Shutdown` waits for them too, and not for the `RequestChecker` of a request
+of an open session, which is not in the count. The count is left in deferred calls: a hook, a
 log handler, a `RequestChecker` or a `ConnInitor` that panics or ends its goroutine with
 `runtime.Goexit` holds no later `Shutdown`. Engine.IO reports the close of a session whose upgrade
 is in progress after `UpgradeEnd`. A client cannot hold that for long: the upgrade ends when its
 session is closed, or, when the client does not read the answer to its probe, when the upgrade
-window (`Engine.UpgradeTimeout`) or `Engine.WriteTimeout` ends and the connection is closed.
+window (`Engine.UpgradeTimeout`) or `Engine.WriteTimeout` ends and the connection is closed. A
+client that does not read the answer to its handshake holds its request, and so `Shutdown`, until
+`Engine.WriteTimeout` ends that write, after 10 s by default. A polling response whose
+`ResponseWriter` cannot set a write deadline, such as a wrapper without an `Unwrap` method, has no
+bound but `ctx` (`polling.Transport.WriteTimeout`). These bounds are the same without
+`Options.Engine.Hooks`.
 
 `Shutdown` waits for these hooks as for handlers, until its `ctx` ends, and called from one of them,
-from a `RequestChecker`, from a `ConnInitor` or from the log handler in one of these records it
+from the `RequestChecker` of a handshake, from a `ConnInitor` or from the log handler in one of these records it
 returns only then. The exception is a call with a `ctx` that has already ended: it only starts to
 close the connections, and a nil error does not say that their hooks have returned.
 
@@ -306,7 +312,9 @@ for all of them. Both close the connections at the same time, so a slow `Session
 neither the end of the sockets nor the other connections. `Shutdown` does not wait for
 
 - `PacketRead`, `PacketWrite`, `PingSent`, `PongReceived` and the `RequestRejected` of a request that is
-  no handshake;
+  no handshake. The exception is a packet that the goroutine of an opening or of an upgrade
+  reports, such as OPEN or the probe: `Shutdown` waits for that goroutine, so a hook that blocks
+  there holds it until its `ctx` ends;
 - a handshake that comes after `Shutdown` began and is refused with 503, however long its hooks and
   records take. `http.Server.Shutdown`, called after it, waits for the requests;
 - the hooks that the application or an adapter calls on a goroutine of its own: those of an emit or a

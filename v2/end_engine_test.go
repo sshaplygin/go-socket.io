@@ -65,12 +65,16 @@ func exitOnce(panics bool) (code func(), reached <-chan struct{}) {
 }
 
 // handshake sends a request that opens a session on polling, and reads the answer if there is one.
+// A request that fails is no failure, because code of the application that ends the goroutine of
+// the request cuts the connection: its error is in the output of the test.
 func (f *fixture) handshake(query string) {
 	resp, err := http.Get(f.url + query)
-	if err == nil {
-		_, _ = io.Copy(io.Discard, resp.Body)
-		_ = resp.Body.Close()
+	if err != nil {
+		f.t.Logf("handshake %s: %v", query, err)
+		return
 	}
+	_, _ = io.Copy(io.Discard, resp.Body)
+	_ = resp.Body.Close()
 }
 
 // shutdown calls Shutdown without a time bound and returns its result, or fails the test when it
@@ -185,7 +189,8 @@ func TestShutdownAfterExit(t *testing.T) {
 				require.NoError(t, f.shutdown())
 				receive(t, reached)
 				require.NoError(t, f.shutdown(), "again")
-				require.Zero(t, f.srv.Count())
+				// The goroutine that the code ended removes its session after it has left the count.
+				require.Eventually(t, func() bool { return f.srv.Count() == 0 }, waitFor, time.Millisecond)
 			})
 		}
 	}
@@ -237,6 +242,7 @@ func TestShutdownCountsHandshakes(t *testing.T) {
 				defer close(answered)
 				f.handshake("?EIO=4&transport=polling")
 			}()
+			t.Cleanup(func() { <-answered }) // the helper writes to the output of the test
 			receive(t, h.entered)
 			count := func(message string) int { return len(log.find(message)) }
 
@@ -296,6 +302,7 @@ func TestShutdownCountsHandshakes(t *testing.T) {
 					defer close(answered)
 					f.handshake("?EIO=4&transport=polling") // its session ends with the server at the latest
 				}()
+				t.Cleanup(func() { <-answered }) // the helper writes to the output of the test
 				receive(t, answered)
 				if where == "SessionClose" || where == "record of the close" {
 					require.NoError(t, shutdownWithin(f.srv, waitFor))
@@ -360,6 +367,81 @@ func TestShutdownCountsHandshakes(t *testing.T) {
 	})
 }
 
+// TestShutdownClosesAdaptersLast: Shutdown closes the adapters after the wait for the handshakes
+// and sessions of Engine.IO, so the code of the application that runs in a handshake finds its
+// adapter open.
+func TestShutdownClosesAdaptersLast(t *testing.T) {
+	h := newHold(t)
+	defer h.open()
+	var returned atomic.Bool
+	closed := make(chan bool, 1) // whether the RequestChecker had returned
+	a := &watchedAdapter{closing: func() error { closed <- returned.Load(); return nil }}
+	opts := Options{Adapter: a.factory}
+	opts.Engine.RequestChecker = func(*http.Request) (http.Header, error) {
+		_ = h.run(bg, nil)
+		returned.Store(true)
+		return nil, nil
+	}
+	f := start(t, opts)
+	f.namespace("/")
+	answered := make(chan struct{})
+	go func() {
+		defer close(answered)
+		f.handshake("?EIO=4&transport=polling")
+	}()
+	t.Cleanup(func() { <-answered }) // the helper writes to the output of the test
+	receive(t, h.entered)
+
+	result := make(chan error, 1)
+	go func() { result <- f.srv.Shutdown(bg) }()
+	// Every earlier wait of this Shutdown ends at once: it has come to the handshake.
+	f.waitStack("[select", "v2.(*Server).Shutdown(", "v2.wait(")
+	require.Empty(t, closed, "the adapter is closed while a handshake runs")
+	h.open()
+	require.NoError(t, receive(t, result))
+	require.True(t, receive(t, closed), "the adapter was closed before the RequestChecker returned")
+}
+
+// TestShutdownWaitsAfterPanic: a RequestChecker that panics ends its handshake, whose HandshakeEnd
+// hook and record run while the panic unwinds the request. Shutdown waits for them like for those
+// of every handshake that the server did not refuse.
+func TestShutdownWaitsAfterPanic(t *testing.T) {
+	for _, where := range []string{"HandshakeEnd", "record of the end"} {
+		t.Run(where, func(t *testing.T) {
+			h := newHold(t)
+			defer h.open()
+			code := func() { _ = h.run(bg, nil) }
+			log := onRecord{sink: newSink(logger.LevelTrace), code: code}
+			opts := Options{}
+			opts.Engine.RequestChecker = func(*http.Request) (http.Header, error) { panic(http.ErrAbortHandler) }
+			if where == "HandshakeEnd" {
+				opts.Engine.Hooks = &engineio.Hooks{
+					HandshakeEnd: func(context.Context, engineio.SessionInfo, engineio.HandshakeResult) { code() },
+				}
+			} else {
+				log.message = "engineio: handshake end"
+			}
+			opts.Logger = slog.New(log)
+			f := start(t, opts)
+			answered := make(chan struct{})
+			go func() {
+				defer close(answered)
+				f.handshake("?EIO=4&transport=polling")
+			}()
+			t.Cleanup(func() { <-answered }) // the helper writes to the output of the test
+			receive(t, h.entered)
+
+			require.ErrorIs(t, shutdownWithin(f.srv, hookWait), context.DeadlineExceeded, "the end of the handshake goes on")
+			result := make(chan error, 1)
+			go func() { result <- f.srv.Shutdown(bg) }()
+			h.open()
+			require.NoError(t, receive(t, result))
+			require.Len(t, log.find("engineio: handshake end"), 1)
+			require.Zero(t, f.srv.Count())
+		})
+	}
+}
+
 // TestShutdownLateSession: two sessions that Engine.IO has opened and the server has not accepted
 // before its end. accept gets the first one and closes it, the close of the Engine.IO server finds
 // the other one in its buffer. Shutdown waits for the hook and the record of the close of both, with
@@ -392,6 +474,8 @@ func TestShutdownLateSession(t *testing.T) {
 			}
 			return srv
 		}
+		// The goroutine that the code ended removes its session after the report of the close.
+		noSession := func(srv *Server) func() bool { return func() bool { return srv.Count() == 0 } }
 		bubble := func(name string, test func(t *testing.T)) {
 			t.Run(where+" "+name, func(t *testing.T) { synctest.Test(t, test) })
 		}
@@ -428,12 +512,12 @@ func TestShutdownLateSession(t *testing.T) {
 			srv := late(t, runtime.Goexit)
 			require.NoError(t, srv.Shutdown(bg))
 			require.NoError(t, srv.Close())
-			require.Zero(t, srv.Count())
+			require.Eventually(t, noSession(srv), waitFor, time.Millisecond)
 		})
 		bubble("exits in Close", func(t *testing.T) {
 			srv := late(t, runtime.Goexit)
 			require.NoError(t, srv.Close())
-			require.Zero(t, srv.Count())
+			require.Eventually(t, noSession(srv), waitFor, time.Millisecond)
 			require.NoError(t, srv.Shutdown(bg))
 		})
 	}

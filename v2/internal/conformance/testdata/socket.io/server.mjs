@@ -1,6 +1,7 @@
 // The reference server of one case: node server.mjs <script>. It prints its port, {port},
 // and one JSON line for each event, {nsp, socket, event}, in the words of the Go server
 // of node_test.go. It ends with its stdin.
+import assert from "node:assert/strict";
 import { createServer } from "node:http";
 import { Server } from "socket.io";
 
@@ -29,6 +30,7 @@ function track(...names) {
   }
 }
 
-new Function("io", "use", "track", process.argv[2])(io, use, track);
+new Function("io", "use", "track", "assert", process.argv[2])(io, use, track, assert);
 http.listen(0, "127.0.0.1", () => print({ port: http.address().port }));
-process.stdin.on("end", () => io.close()).resume();
+// A client that leaves while the server closes its polling session leaves a timer of 30 s behind.
+process.stdin.on("end", () => io.close(() => process.exit())).resume();

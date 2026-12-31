@@ -55,7 +55,7 @@ func TestNodeHandshake(t *testing.T) {
 			});`,
 	}
 	const target = "/socket.io/?EIO=4&transport=polling&k=1&k=2&k=3&sp=a+b%26&u=%D0%B6&empty"
-	got, want := remoteHandshake(t, startGo(t, c), target), remoteHandshake(t, startReference(t, c), target)
+	got, want := remoteHandshake(t, startGo(t, c), target), remoteHandshake(t, startReference(t, c.reference, newJournal()), target)
 
 	// Go leaves these out. The comparison means something only when the client has sent them.
 	if string(want["auth"]) != `{"token":"secret"}` {

@@ -1,0 +1,41 @@
+# The server and the official Admin UI on an origin of its own. SERVER_PORT and UI_PORT move the two
+# ports of the host, ADMIN_COMMANDS=true accepts the commands of the UI, ADMIN_PASSWORD changes the
+# password.
+name: go-socket-io-admin
+services:
+  server:
+    build:
+      context: ../.. # v2/, whose modules the example replaces
+      dockerfile_inline: |
+        FROM golang:1.27.1-alpine AS build
+        ENV CGO_ENABLED=0
+        WORKDIR /src
+        COPY . .
+        RUN go build -C _examples/admin -o /app/admin .
+        FROM scratch
+        COPY --from=build /app/admin /admin
+        ENTRYPOINT ["/admin"]
+    # The UI knows a server by its host name, which is otherwise another one for each new container.
+    hostname: admin-example
+    command:
+      - -addr=0.0.0.0:8080
+      - -commands=${ADMIN_COMMANDS:-false}
+      - -ui-origins=http://localhost:${UI_PORT:-8081},http://127.0.0.1:${UI_PORT:-8081},https://admin.socket.io
+    environment:
+      ADMIN_PASSWORD: ${ADMIN_PASSWORD:-changeit}
+    ports:
+      - "127.0.0.1:${SERVER_PORT:-8080}:8080"
+  ui:
+    build:
+      # package-lock.json there pins the version and the checksum of @socket.io/admin-ui.
+      context: ../../contrib/admin/testdata
+      dockerfile_inline: |
+        FROM node:24-alpine AS package
+        WORKDIR /src
+        COPY package.json package-lock.json ./
+        RUN npm ci --ignore-scripts --no-audit --no-fund
+        FROM nginx:1.30-alpine
+        COPY --from=package /src/node_modules/@socket.io/admin-ui/ui/dist /usr/share/nginx/html
+        COPY --from=package /src/node_modules/@socket.io/admin-ui/LICENSE /usr/share/nginx/html/LICENSE
+    ports:
+      - "127.0.0.1:${UI_PORT:-8081}:80"

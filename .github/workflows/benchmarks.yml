@@ -77,7 +77,8 @@ jobs:
     needs: changes
     if: needs.changes.outputs.changed == 'true' && (needs.changes.outputs.bench_v1 != '' || needs.changes.outputs.bench_v2 != '')
     runs-on: ubuntu-24.04
-    timeout-minutes: 45
+    # Every benchmark of both modules takes about 45 minutes for the two sides together.
+    timeout-minutes: 75
     outputs:
       gate: ${{ steps.generate.outputs.gate }}
     env:

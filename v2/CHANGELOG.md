@@ -10,6 +10,16 @@ are recorded in Git commits and PRs; see the [contribution policy](../CONTRIBUTI
 
 ### Added
 
+- `_examples/admin`, the tests of `contrib/admin` with the official Admin UI 0.5.1 in a headless Chrome
+  (`make admin-browser`) and `BenchmarkAdmin` (roadmap stage 5, B5). The example has a server, a page with
+  rooms and the unchanged UI in Docker Compose.
+- `BenchmarkAdmin`: an event over a websocket connection in memory, its broadcast to the four clients of a
+  room and its acknowledgement, the clients included. Medians of 10: 31.3 us, 30.0 KiB and 280 allocations
+  without the module; 32.5 us with it and no admin client, 33.2 us with an admin client in production mode,
+  both with the same allocations and at most 10 bytes more; 69.2 us, 98.6 KiB and 965 allocations with an
+  admin client in development mode, which gets five events for each operation, their way to it and its work
+  included. Apple M1 Max (10 cores), macOS 26.7.3 (Darwin 25.6.0), Go 1.26.0 darwin/arm64, GOMAXPROCS 10. The
+  four cases did not run in turns, and the load average was 5 to 7.
 - The observation of a server (roadmap stage 5, B1). `Server.Observe` reports each namespace that is
   created, each socket that connects or ends, each room joined or left and each `SetData`, with a
   watermark, and on request each event received or sent. `Server.Snapshot` returns the namespaces
@@ -62,6 +72,20 @@ are recorded in Git commits and PRs; see the [contribution policy](../CONTRIBUTI
 - The constants `DisconnectReason...` for the reasons of `Namespace.OnDisconnect`,
   `AdapterResultOK` and `AdapterResultError`, and `ErrUnknownNamespace`, the error of a CONNECT to a
   namespace that the application has not created.
+- The module `contrib/admin` (roadmap 5L-B, stages B3 and B4) for the official Socket.IO
+  Admin UI. `admin.Instrument` and `Admin.Start` create the admin namespace, which admits a client
+  only after the check of `Options.Authenticate`: `admin.BasicAuth` with a bcrypt hash, or a
+  function of the application. A login creates a session, kept by a `SessionStore`. A client gets
+  the statistics of the server every two seconds: the namespaces, the open connections, and the
+  connections, packets and bytes of each second. With `ModeDevelopment` it also gets the sockets of
+  the server, with their handshakes, data and rooms, and every event as it happens, up to
+  `Options.MaxSockets`, through a bounded queue for each client that delays no socket of the
+  application. When a queue overflows, the UI shows its view as stale and gets the state of the
+  server again on the same connection after 1 s, or after up to 60 s when that repeats.
+  `Options.RedactNames`, `RedactData` and `RedactArguments` hide values. With
+  `Options.AllowCommands` it can join, leave and disconnect sockets and send events to them, each
+  command within `Options.CommandTimeout`; by default the module is read-only and ignores every
+  command. The packets of the admin namespace have no payload previews.
 - `MemoryAdapter`, the `AdapterFactory` that a nil `Options.Adapter` selects, for a factory that
   wraps it.
 - `Namespace.Logger` (roadmap 2D-R) returns the logger of the server, for the records of an

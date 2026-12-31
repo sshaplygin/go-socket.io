@@ -24,6 +24,8 @@ internal tests live beside the implementation they verify.
 | `.github/stress/` | Summary of the `go test -json` stream of the stress runs under load |
 | `v2/` | Independent API and runtime work; contracts in `docs/API.md` |
 | `v2/contrib/otel/` | OpenTelemetry traces and metrics of a v2 server; its own module |
+| `v2/contrib/admin/` | The Socket.IO Admin UI on a v2 server; its own module. `testdata/` has the recorded packets and pins the npm packages, `browsertest/` the tests with the UI in headless Chrome (tag `browsertest`) |
+| `v2/_examples/admin/` | A server and the pinned Admin UI in Docker Compose; its own module |
 | `v2/_examples/observability/` | Chat on the v2 API with a collector, Jaeger and `/metrics`; its own module |
 
 ## Commands
@@ -80,8 +82,12 @@ contract, and `experiments` and `contrib` lint and test its standalone modules. 
 official Engine.IO v4 and Socket.IO v5 test suites and cases of `socket.io-client` 4 against the
 v2 server under Node, and compares the handshake of a socket with that of `socket.io` 4, after
 `conformance-deps` has installed the pinned npm packages. `examples`
-lints and tests `v2/_examples/observability` and compares the shared files of the other v2 examples,
-which do not build.
+lints and tests `v2/_examples/admin` and `v2/_examples/observability` and compares the shared files of the other v2 examples,
+which do not build. `admin-browser` runs `v2/contrib/admin/browsertest`: the official Admin UI in a
+headless Chrome against a server of the test, after `admin-browser-deps` has installed the npm packages
+that `v2/contrib/admin/testdata/package-lock.json` pins. It needs no network then. `CHROME` is the path of
+the browser when it is not on `PATH`; `ADMIN_BROWSER_COUNT` (1) sets `-count`, and
+`ADMIN_BROWSER_SHOTS=<directory>`, an absolute path, keeps pictures of the pages, whose icons need a network.
 
 ### Interoperability
 
@@ -112,7 +118,9 @@ never add a package to the native test jobs. `contrib_v2` selects the `contrib-v
 (`make -C v2 contrib` on Linux, part of `ci-ok`) on a full run, for every change under
 `v2/contrib/` except Markdown and for a change of the code of a v2 package, against which these modules
 build. The same changes, and those of `v2/_examples/`, set `examples_v2` for the `examples-v2` job
-(`make -C v2 examples`). `conformance_v2` selects the `conformance-v2`
+(`make -C v2 examples`). `browser_v2` selects the `test-v2-browser` job (`make -C v2 admin-browser` on
+Linux, part of `ci-ok`) on a full run, for every change under `v2/contrib/admin/` except Markdown and for a
+change of the code of a v2 package. `conformance_v2` selects the `conformance-v2`
 job (`make -C v2 conformance` on Linux, part of `ci-ok`) on a full run and when a change
 reaches `v2/internal/conformance`, which imports the v2 root package and `v2/engineio`. `browser_v1` selects the `test-v1-browser`
 job (`make test-browser BROWSER_COUNT=3` on Linux, Go stable, part of `ci-ok`, then

@@ -46,9 +46,29 @@ updates:
       go-minor-patch:
         update-types: ["minor", "patch"]
   - package-ecosystem: gomod
+    # The Admin UI instrumentation of v2, a module of its own that requires Go 1.26. Its v2
+    # requirement is replaced by the tree. The npm packages of its testdata are pinned by hand:
+    # the fixtures record what these versions send.
+    directory: "/v2/contrib/admin"
+    schedule:
+      interval: weekly
+    groups:
+      go-minor-patch:
+        update-types: ["minor", "patch"]
+  - package-ecosystem: gomod
     # The example of v2 with OpenTelemetry, a module of its own that requires Go 1.26. Its
     # requirements of v2 and /v2/contrib/otel are replaced by the tree.
     directory: "/v2/_examples/observability"
+    schedule:
+      interval: weekly
+    groups:
+      go-minor-patch:
+        update-types: ["minor", "patch"]
+  - package-ecosystem: gomod
+    # The example of v2 with the Admin UI, a module of its own that requires Go 1.26. Its
+    # requirements of v2 and /v2/contrib/admin are replaced by the tree. The images of its
+    # docker-compose.yml are pinned by hand.
+    directory: "/v2/_examples/admin"
     schedule:
       interval: weekly
     groups:

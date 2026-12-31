@@ -78,7 +78,7 @@ func TestSession(t *testing.T) {
 		require.Contains(t, p.next(), "Invalid namespace")
 		require.Equal(t, []string{
 			"WARN socketio: unhandled error nsp=/" + strings.Repeat("é", 127) + " err=Invalid namespace",
-		}, f.log.all())
+		}, f.logged(1))
 
 		name := "/" + strings.Repeat("é", 4096)
 		p.send("2" + name + `,["dropped"]`)

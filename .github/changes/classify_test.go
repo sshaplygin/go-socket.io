@@ -400,6 +400,9 @@ func TestClassify(t *testing.T) {
 			want: with(map[string]string{"v2": "true", "examples_v2": "true"})},
 		{name: "v2 example comment", edit: map[string]string{"v2/_examples/x/main.go": "package main\n\n// main runs.\nfunc main() {}\n"},
 			want: with(map[string]string{"examples_v2": "true"})},
+		// make examples also runs the tests of the examples, which use others as programs.
+		{name: "v2 example test", edit: map[string]string{"v2/_examples/y/y_test.go": "package y\n\nimport \"testing\"\n\nfunc TestY(t *testing.T) {}\n"},
+			want: with(map[string]string{"v2": "true", "examples_v2": "true"})},
 		{name: "pinned clients of the v2 examples", edit: map[string]string{"v2/_examples/package.json": "{\"private\": true}\n"},
 			want: with(map[string]string{"examples_v2": "true"})},
 		{name: "v2 example page", edit: map[string]string{"v2/_examples/x/index.html": "<title>x</title>\n"},

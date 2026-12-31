@@ -91,10 +91,12 @@ updates:
       go-minor-patch:
         update-types: ["minor", "patch"]
   - package-ecosystem: gomod
-    # The other examples of v2, each a module of its own that requires Go 1.26. Their requirements of
-    # v2, and of v1 in gradual-migration, are replaced by the tree. The npm packages of
-    # /v2/_examples are pinned by hand: they are the clients that the examples are tested with.
+    # The other examples of v2 and their smoke test, each a module of its own that requires Go 1.26.
+    # Their requirements of v2, and of v1 in gradual-migration, are replaced by the tree. The npm
+    # packages of /v2/_examples are pinned by hand: they are the clients that the examples are tested
+    # with.
     directories:
+      - "/v2/_examples/client"
       - "/v2/_examples/default-http"
       - "/v2/_examples/dockerize-default-http"
       - "/v2/_examples/gf"
@@ -105,6 +107,7 @@ updates:
       - "/v2/_examples/gradual-migration"
       - "/v2/_examples/iris"
       - "/v2/_examples/pprof"
+      - "/v2/_examples/smoke"
     schedule:
       interval: weekly
     groups:

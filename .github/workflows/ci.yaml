@@ -84,7 +84,7 @@ jobs:
             echo '```'
           } >> "$GITHUB_STEP_SUMMARY"
       # Not every path starts a job that runs gofmt on it (the v2 examples that wait for the Redis
-      # adapter or the Go client are in none), so the format of every changed Go file is checked here.
+      # adapter are in none), so the format of every changed Go file is checked here.
       - name: Format of the changed Go files
         if: github.event_name == 'pull_request'
         env:
@@ -609,7 +609,8 @@ jobs:
             echo '```'
           } >> "$GITHUB_STEP_SUMMARY"
 
-  # The examples of v2 with socket.io-client 4, and _examples/gradual-migration also with 2.5.0. That one
+  # The examples of v2 with socket.io-client 4, those of the HTTP frameworks also with the Go client
+  # (TestFrameworkSmoke), and _examples/gradual-migration also with socket.io-client 2.5.0. That one
   # requires both library modules, so a code change of either selects this job.
   examples-v2:
     name: Examples v2

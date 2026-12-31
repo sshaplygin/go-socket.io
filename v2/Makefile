@@ -1,5 +1,8 @@
-EXAMPLES := $(patsubst %/go.mod,%,$(wildcard _examples/*/go.mod))
+# The example applications of the v2 API. All others are written against the v1 API.
+EXAMPLES := _examples/observability
+LEGACY_EXAMPLES := $(filter-out $(EXAMPLES),$(patsubst %/go.mod,%,$(wildcard _examples/*/go.mod)))
 EXPERIMENTS := $(patsubst %/go.mod,%,$(wildcard _experiments/*/go.mod))
+CONTRIB := $(patsubst %/go.mod,%,$(wildcard contrib/*/go.mod))
 
 # Packages of test, test-race and bench; CI passes the affected packages chosen by
 # .github/changes.
@@ -46,14 +49,13 @@ vet:
 	@set -e; for os in linux darwin windows; do echo "==> GOOS=$$os"; GOOS=$$os go vet ./...; done
 	go vet -tags conformance ./internal/conformance
 
-# The legacy _examples modules are not scanned: they are written against the v1 API, which
-# the v2 root package does not have, and do not build until stage 2.5D migrates them
-# (docs/ROADMAP.md, 2.0).
+# LEGACY_EXAMPLES are not scanned: they are written against the v1 API, which the v2 root
+# package does not have, and do not build until stage 2.5D migrates them (docs/ROADMAP.md, 2.0).
 .PHONY: vuln
 vuln:
 	set -e; \
 	govulncheck ./...; \
-	for d in $(EXPERIMENTS); do \
+	for d in $(EXPERIMENTS) $(CONTRIB) $(EXAMPLES); do \
 		(cd "$$d" && govulncheck ./...); \
 	done
 
@@ -61,14 +63,22 @@ vuln:
 cover:
 	go test -count=1 -coverprofile=c.out ./... && go tool cover -html=c.out
 
-# The legacy application examples are written against the v1 API, which stage 2.0 removed
-# from the v2 root package (v1 is the module at the repository root), so they are not built
-# or tested until stage 2.5D migrates them. The check that
-# every chat.go is identical to _examples/default-http/chat.go still runs, on the files
-# only.
+# Vet, format, lint and race tests of every example of the v2 API, each a module of its own that
+# replaces the v2 module, and contrib/otel, with this tree.
+#
+# LEGACY_EXAMPLES are written against the v1 API, which stage 2.0 removed from the v2 root
+# package (v1 is the module at the repository root), so they are not built or tested until stage
+# 2.5D migrates them. The check that every chat.go is identical to
+# _examples/default-http/chat.go still runs, on the files only.
 .PHONY: examples
 examples:
-	@set -e; for d in $(EXAMPLES); do cmp $$d/chat.go _examples/default-http/chat.go; done
+	@set -e; for d in $(LEGACY_EXAMPLES); do cmp $$d/chat.go _examples/default-http/chat.go; done
+	@set -e; for d in $(EXAMPLES); do \
+		echo "==> $$d"; \
+		(cd $$d && go vet ./... && test -z "$$(gofmt -s -l . | tee /dev/stderr)" \
+			&& golangci-lint run --config "$(CURDIR)/.golangci.yml" ./... \
+			&& go test -race -count=1 ./...); \
+	done
 
 # The package graph check of docs/API.md: no import cycle and the layering of the
 # roadmap (the root never imports adapter/, adaptertest/, client/, contrib/ or
@@ -105,6 +115,17 @@ experiments:
 	bad="$$(echo "$$deps" | grep '/_experiments/')$$(git ls-files go.work)$$(git ls-files '_experiments/*.go' | while read f; do d=$$(dirname $$f); until [ -e $$d/go.mod ] || [ $$d = _experiments ]; do d=$$(dirname $$d); done; [ -e $$d/go.mod ] || echo $$f; done)"; \
 	test -z "$$bad" || { echo "_experiments must stay standalone: root import, go.work or Go file outside a module:" >&2; echo "$$bad" >&2; exit 1; }
 	@set -e; for d in $(EXPERIMENTS); do \
+		echo "==> $$d"; \
+		(cd $$d && go vet ./... && test -z "$$(gofmt -s -l . | tee /dev/stderr)" \
+			&& golangci-lint run --config "$(CURDIR)/.golangci.yml" ./... \
+			&& go test -race -count=1 ./...); \
+	done
+
+# Vet, format, lint and race tests of every contrib module: each has its own go.mod, which
+# replaces the v2 module with this tree, so `./...` of the v2 module does not reach it.
+.PHONY: contrib
+contrib:
+	@set -e; for d in $(CONTRIB); do \
 		echo "==> $$d"; \
 		(cd $$d && go vet ./... && test -z "$$(gofmt -s -l . | tee /dev/stderr)" \
 			&& golangci-lint run --config "$(CURDIR)/.golangci.yml" ./... \

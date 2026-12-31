@@ -32,7 +32,10 @@ This is a maintained fork of the archived `googollee/go-socket.io`. The plan for
 Details and deviations: [docs/V2_PROTOCOL.md](../docs/V2_PROTOCOL.md).
 
 Hooks for metrics and traces, log records and payload previews:
-[docs/OBSERVABILITY.md](../docs/OBSERVABILITY.md).
+[docs/OBSERVABILITY.md](../docs/OBSERVABILITY.md). [contrib/otel](contrib/otel/README.md)
+connects the hooks to OpenTelemetry, and the example
+[_examples/observability](_examples/observability/README.md) shows it with Jaeger and Prometheus
+metrics.
 
 ## Install
 
@@ -42,7 +45,7 @@ No v2 release is tagged yet; follow `master`:
 go get github.com/sshaplygin/go-socket.io/v2@master
 ```
 
-The application examples in [_examples/](_examples/README.md) are written against the v1
+The other application examples in [_examples/](_examples/README.md) are written against the v1
 API and do not build against this module until they are migrated. API reference:
 [pkg.go.dev](https://pkg.go.dev/github.com/sshaplygin/go-socket.io/v2).
 

@@ -67,6 +67,7 @@ func outputs(dir string, d *decision) ([]output, error) {
 			add("browser_v1", r.browser)
 		} else {
 			add("experiments_v2", r.experiments)
+			add("contrib_v2", r.contrib)
 			add("conformance_v2", r.conformance)
 		}
 		add("bench_"+mod, benchList)

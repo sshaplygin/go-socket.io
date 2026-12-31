@@ -22,6 +22,7 @@ make conformance-deps conformance
 | `../../handshake_test.go` | the handshake of a socket on both servers; no case and no client of Node |
 | `../../goclient_test.go` | the Go client: its harness and its cases |
 | `../../goclient_sockets_test.go` | the Go client: cases with several namespaces on one connection and with volatile messages |
+| `../../goclient_offset_test.go` | the Go client: the events of a server with and without connection state recovery |
 
 A case is a `nodeCase`: `setup` for the Go server, `script` for the client, the expected
 events of both sides by namespace and, where Node does the same, `reference` for its server.
@@ -58,7 +59,7 @@ argument of the event and is recorded as `null`.
 ## The Go client
 
 `TestGoClientNodeServer` runs each `goClientCase` over polling and over websocket: `server` is a script
-for `server.mjs`, `namespaces` are those to which the clients connect, one client for each, and `script`
+for `server.mjs`, `serverOptions` has the options of its `Server` in JSON, `namespaces` are those to which the clients connect, one client for each, and `script`
 is a Go function. `socket(name)` in it gives another namespace on the connection of the client of `/`. The expected events have the form of those above, and `LOST` too. The events of a Go client
 are `connect`, `disconnect <reason>`, `error <text>` (`OnError`) and what the handlers of the script
 record.

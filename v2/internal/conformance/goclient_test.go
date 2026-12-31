@@ -37,6 +37,8 @@ type goClientCase struct {
 	server     string // testdata/socket.io/server.mjs; a failed assertion there ends the process
 	script     func(ctx context.Context, g *goClient) error
 
+	serverOptions string // of new Server, in JSON; "" for none
+
 	clientEvents map[string]string
 	serverEvents map[string][]string
 }
@@ -96,7 +98,7 @@ func (c goClientCase) run(t *testing.T, tr transport.Transport) {
 	events := newJournal() // of both servers
 	var srv *server
 	start := func() error {
-		srv = startReference(t, c.server, events)
+		srv = startReference(t, c.server, events, c.serverOptions)
 		u, err := url.Parse(srv.url)
 		target.Store(u)
 		return err
@@ -177,7 +179,7 @@ func TestGoClientNodeServer(t *testing.T) {
 		auth   = `{"token":"t","n":1}`
 		closed = "disconnect client namespace disconnect"
 	)
-	cases := append(goClientSocketCases(), []goClientCase{
+	cases := append(append(goClientSocketCases(), goClientOffsetCases()...), []goClientCase{
 		{
 			// The handshake of the server has the credentials, the query and the header, and both
 			// sides have the same socket ID.

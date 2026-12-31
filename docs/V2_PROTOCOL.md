@@ -204,8 +204,9 @@ described in [PROTOCOL.md](PROTOCOL.md#engineio-protocol-v3).
   dropped, the POST gets HTTP 408, the server ends the connection, and the session closes with reason
   `transport error` (`http request timeout`), as on the Node server. The differences: the body of the 408
   is that text, where the one of the Node server is empty; on the Node server a value of 0 is a timeout
-  of 0 ms and not the default; and a body whose upload an upgrade has overtaken, or whose session has
-  closed, gets the 408 here, where the Node server destroys the request.
+  of 0 ms and not the default; and a body that an upgrade has overtaken, or whose session has closed, is
+  read on here, and gets HTTP 408 when the limit comes first and HTTP 400 when it is complete or the read
+  deadline of the session comes first, where the Node server destroys the request at once.
 
   The heartbeat bounds an upload too: the client cannot send its `PONG` beside it, because a second POST
   ends the session, so the body must be complete before the ping timeout, however steadily it arrives,
@@ -218,11 +219,24 @@ described in [PROTOCOL.md](PROTOCOL.md#engineio-protocol-v3).
 
   These two bounds replace that of `http.Server.ReadTimeout` while the server reads a body, so a shorter
   `ReadTimeout` does not cut an upload. A POST that is answered before the end of its body, because
-  another one is in progress, it is too large, its content type is refused, or its session has closed or
-  left polling, has the earliest of the three: over HTTP/1.1 `net/http` reads up to 256 KiB of the rest
-  before the answer leaves, and the connection ends when that is not there in time. A POST that no session
-  gets, for example with an unknown `sid`, has `pingInterval + pingTimeout` for it, or `ReadTimeout` when
-  that is earlier. Over HTTP/2 the answer leaves at once, and a bound ends its own stream only.
+  another one is in progress, it is too large, its content type is refused, its session has closed, or
+  `UPGRADE` has paused polling, has the earliest of the three: over HTTP/1.1 `net/http` reads up to 256 KiB
+  of the rest before the answer leaves, and the connection ends when that is not there in time. A POST that
+  no polling session gets, for example with an unknown `sid` or one that has been upgraded, has
+  `pingInterval + pingTimeout` from its refusal for it, without `RequestBodyTimeout`, or `ReadTimeout` when
+  that is earlier. The server cannot tell when a request began, from where `net/http` counts `ReadTimeout`:
+  a refused POST can end later than that by the time that its head took. Over HTTP/2 the answer leaves at
+  once, and a bound ends its own stream only.
+
+  A middleware can replace `Request.Body` with one that ends before the request does. The POST is then
+  accepted, and the rest of the request has `RequestBodyTimeout` and the read deadline of the session.
+  Behind such a middleware the answer to a POST that ends less than a second before its bound also ends
+  the HTTP/1.1 connection.
+
+  Only POSTs have these bounds. A GET or OPTIONS request that announces a body, whether it is a
+  handshake, a poll or a preflight, waits for that body before its answer leaves, and only
+  `http.Server.ReadTimeout` bounds this. An application that serves untrusted peers should set it. It
+  does not end a waiting poll that has no body, and it does not cut an upload.
 
   All this needs a `ResponseWriter` that supports `SetReadDeadline` through `http.ResponseController`. Behind
   a middleware whose wrapper has no `Unwrap` method, `http.Server.ReadTimeout` stays in force and is the

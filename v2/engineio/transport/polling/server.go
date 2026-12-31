@@ -4,6 +4,7 @@ import (
 	"errors"
 	"io"
 	"log/slog"
+	"math"
 	"net"
 	"net/http"
 	"net/url"
@@ -261,14 +262,8 @@ func (c *serverConn) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 
-		// The session's read deadline also bounds the body read.
-		if d := c.Payload.ReadDeadline(); !d.IsZero() {
-			if err := http.NewResponseController(w).SetReadDeadline(d); err != nil && !errors.Is(err, http.ErrNotSupported) {
-				c.log.DebugContext(r.Context(), "engineio: set body read deadline failed", "err", err)
-			}
-		}
-
-		if err := c.Payload.FeedIn(r.Body); err != nil {
+		err := c.feedBody(w, r)
+		if err != nil {
 			c.log.DebugContext(r.Context(), "engineio: post payload failed", "err", err)
 			reason := internal.RejectPost
 			if errors.Is(err, payload.ErrTooLarge) {
@@ -287,8 +282,7 @@ func (c *serverConn) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 
-		_, err := (&progressWriter{w: w, c: c}).Write([]byte("ok"))
-		if err != nil {
+		if _, err = (&progressWriter{w: w, c: c}).Write([]byte("ok")); err != nil {
 			c.log.DebugContext(r.Context(), "engineio: post answer failed", "err", err)
 		}
 
@@ -296,6 +290,46 @@ func (c *serverConn) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		c.onRejected(r, internal.RejectBadMethod, nil)
 		internal.WriteError(w, http.StatusBadRequest, internal.CodeBadRequest)
 	}
+}
+
+// feedBody feeds the body of r to the payload. The read deadline of the session bounds the read, also
+// when it moves meanwhile: once it has passed, a read deadline in the past, set through
+// http.ResponseController, fails the read at once. A ResponseWriter that does not support
+// SetReadDeadline leaves the read unbounded.
+func (c *serverConn) feedBody(w http.ResponseWriter, r *http.Request) error {
+	var (
+		mu    sync.Mutex
+		done  bool // the read has ended, or its deadline has passed
+		timer *time.Timer
+	)
+	check := func() error {
+		mu.Lock()
+		defer mu.Unlock()
+		d := c.Payload.ReadDeadline()
+		if done || d.IsZero() {
+			return nil
+		}
+		if left := time.Until(d); left > 0 {
+			timer.Reset(left)
+			return nil
+		}
+		done = true
+		return http.NewResponseController(w).SetReadDeadline(time.Unix(1, 0))
+	}
+	expire := func() {
+		if err := check(); err != nil && !errors.Is(err, http.ErrNotSupported) {
+			c.log.DebugContext(r.Context(), "engineio: set body read deadline failed", "err", err)
+		}
+	}
+	timer = time.AfterFunc(math.MaxInt64, expire)
+	expire()
+	defer func() {
+		mu.Lock()
+		defer mu.Unlock()
+		done = true
+		timer.Stop()
+	}()
+	return c.Payload.FeedIn(r.Body)
 }
 
 // servePoll answers a poll with the packets of the session. A poll that waits when the

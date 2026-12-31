@@ -441,7 +441,10 @@ func (t *connectTask) match(q *search) *rule {
 	t.err = unmatched(errCallbackExited) // unless each Match returns
 	for _, r := range t.s.ses.srv.dynamic() {
 		matches := r.Match(t.ctx, q.name, t.s.Handshake())
-		t.expire(t.ctx) // before the match counts, as for a middleware
+		// A Match that returns after the deadline has not matched. The timer of ctx ends the search on a
+		// goroutine of its own, which can come later than this one: ConnectEnd would then have the Pattern
+		// in place of ErrUnknownNamespace.
+		t.expire(t.ctx)
 		if state, _ := t.s.ses.searchState(q); state != searching {
 			return nil
 		}

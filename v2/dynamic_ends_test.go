@@ -206,6 +206,32 @@ func dynamicFailures(t *testing.T) {
 		f.srv.closeErrs = nil // for the cleanup
 	})
 
+	// Match returns true when the deadline has passed and its timer has not run: the task has no limit step,
+	// which starts the timer. The CONNECT has not found a rule.
+	t.Run("match after the deadline", func(t *testing.T) {
+		o := &observer{}
+		opts := Options{}
+		o.watch(&opts)
+		f := start(t, opts)
+		f.rule(DynamicNamespace{Pattern: "p", Match: under("/x")})
+		p := f.dial(nil)
+		ses := f.opened(p)
+		ses.mu.Lock()
+		s, err := ses.begin(&waitingConnect{name: "/x"})
+		ses.mu.Unlock()
+		require.NoError(t, err)
+		ctx, cancel := context.WithDeadline(s.ctx, time.Unix(0, 0))
+		defer cancel()
+		task := &connectTask{s: s, q: s.search, hook: s.ctx, ctx: ctx}
+		task.steps = []func(){task.seek, task.refuse, task.end, task.logRefused, task.free}
+		task.run()
+		require.Equal(t, "4/x,"+deadlineError, p.next())
+		require.Equal(t, []string{`/x pattern="" socket=false Invalid namespace: context deadline exceeded`}, o.infos("ConnectEnd"))
+		require.Empty(t, f.srv.Namespaces())
+		require.Zero(t, f.counted("p"))
+		f.settled(ses)
+	})
+
 	// A client that leaves out the comma has its credentials in the name. Nobody gets them when the
 	// namespace was not created, in the text of the error either, however the name is matched.
 	t.Run("credentials in the name", func(t *testing.T) {

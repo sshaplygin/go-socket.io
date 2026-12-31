@@ -180,10 +180,10 @@ func (s *Socket) quit(err error, reason string, own bool) {
 	s.end(err, reason, own)
 }
 
-// end ends the socket unless it has ended or never begun: err is for Connect, and reason for
-// OnDisconnect. mu is held.
+// end ends the socket unless it has ended: err is for Connect, and reason for OnDisconnect. mu is
+// held.
 func (s *Socket) end(err error, reason string, own bool) {
-	if !s.wanted() {
+	if s.state == ended {
 		return
 	}
 	size := 0

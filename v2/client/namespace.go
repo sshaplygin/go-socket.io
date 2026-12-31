@@ -17,6 +17,12 @@ var _ socketio.ClientRegistration = (*Socket)(nil)
 // nothing: Socket.Connect connects the namespace, over the session of the client. The client keeps
 // every socket as long as it lives.
 //
+// What is emitted on a socket that has had no Connect waits for one, and takes its part of the bound of
+// WithWriteBufferSize, which is one for all namespaces, until then. A reconnection does not free it.
+// When it takes all of the bound, the next message of a connected namespace ends the session with
+// "write buffer full", and so does the first one after each reconnection. A Connect of that socket
+// sends what waits, and Client.Close discards it.
+//
 // The socket of the namespace in the address of New is the one on which the methods of Client act:
 // both set the same callbacks and handlers.
 //

@@ -97,9 +97,9 @@ func WithAuth(value json.RawMessage) Option {
 }
 
 // WithTimeout bounds each call of Client.Connect: the dial and the wait for the CONNECT ack
-// together. When it expires, the call returns ErrConnectTimeout. Zero means 20 s, the default, and a negative value
-// no bound. At a reconnection it bounds each dial, up to the opening of the session. It bounds
-// Socket.Connect too, each call on its own.
+// together. When it expires, the call returns ErrConnectTimeout. Zero means 20 s, the default, and
+// a negative value no bound. At a reconnection it bounds each dial, up to the opening of the
+// session. It bounds Socket.Connect too.
 //
 // Within it each transport that the dial tries has 10 s until the server has opened the
 // Engine.IO session (HandshakeTimeout of the Engine.IO Dialer), also with a negative value.
@@ -112,7 +112,8 @@ func WithTimeout(value time.Duration) Option {
 // value that is not positive, is 1024, as that of socketio.Options.OutboundQueueGroups, where v1
 // has 64. It is one bound for all namespaces of the client. Everything that an application emits
 // before Client.Connect has to fit together with what it emits right after it. The bound of the
-// memory is 8 MiB, or that of WithMaxMessageSize when it is larger.
+// memory is 8 MiB, or that of WithMaxMessageSize when it is larger. What waits for a namespace that
+// nobody connects stays in it: see Client.Socket.
 //
 // One message more returns socketio.ErrWriteBufferFull. While the client waits for its
 // connection, that changes nothing else; on a connected client it ends the session with the

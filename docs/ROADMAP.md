@@ -1825,7 +1825,8 @@ func (s *Socket) Volatile() socketio.Endpoint
     has ended is not queued, in whichever namespace. A
     failed first dial, `OnReconnectFailed` and a loss with `WithReconnection(false)` end every
     socket; `Client.Close` ends them all,
-    with a DISCONNECT for each connected one.
+    with a DISCONNECT for each connected one. It is alone in ending the sockets that have had no
+    `Connect` too, once another one has had one; on a client without any `Connect` it has no effect.
   - *Limits.* The outbound budget is that of the session; the handler queue, the pending acks
     and the worker belong to one namespace, so a blocked handler holds up no other one.
   - *Auth.* `WithAuth` applies to the namespace of `addr` only. `SetAuth` sets the payload of

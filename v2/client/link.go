@@ -252,7 +252,9 @@ func (c *Client) shut(err error, reason string, own bool) {
 		if own && s.state == connected {
 			farewells = append(farewells, s.farewell)
 		}
-		s.end(err, reason, own)
+		if s.wanted() {
+			s.end(err, reason, own)
+		}
 	}
 	if ses != nil {
 		ses.drain(farewells)

@@ -118,11 +118,22 @@ func (c *Client) Connect(ctx context.Context) error { return c.base.Connect(ctx)
 // together with the DISCONNECT. A program that needs its last event handled waits for an
 // acknowledgement first.
 //
-// It returns nil. On a client that has never connected, or that has ended, it has no effect.
+// Once a namespace has had a Connect, Close also ends the sockets that have had none: what was emitted
+// for them is discarded, and a pending EmitWithAck returns.
+//
+// It returns nil. It has no effect on a client without any Connect, and no other one on a client that
+// has ended.
 func (c *Client) Close() error {
 	c.mu.Lock()
 	defer c.mu.Unlock()
+	begun := false
+	for s := c.base; s != nil; s = s.after {
+		begun = begun || s.state != fresh
+	}
 	c.shut(socketio.ErrSocketClosed, socketio.DisconnectReasonClientDisconnect, true)
+	for s := c.base; s != nil && begun; s = s.after {
+		s.end(socketio.ErrSocketClosed, "", true) // no effect on those that shut has ended
+	}
 	return nil
 }
 

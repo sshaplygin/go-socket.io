@@ -707,6 +707,45 @@ func allEnd(t *testing.T, tr transport.Transport) {
 		}
 		f.idle()
 	})
+	t.Run("Close without a Connect", func(t *testing.T) {
+		f := start(t, tr, engineio.Options{}, WithWriteBufferSize(4))
+		fresh := f.cl.Socket("/fresh")
+		hold := func() chan error {
+			t.Helper()
+			request := make(chan error, 1)
+			go func() {
+				_, err := fresh.RequestAck(bg, event(`["wait"]`))
+				request <- err
+			}()
+			require.NoError(t, fresh.SendPacket(bg, event(`["held"]`)))
+			f.queued(2)
+			return request
+		}
+		request := hold()
+		require.NoError(t, f.cl.Close(), "without effect on a new client")
+		f.queued(2)
+		p := f.connect("a")
+		require.NoError(t, f.cl.Close())
+		require.ErrorIs(t, receive(t, request), socketio.ErrSocketClosed)
+		require.Equal(t, "1", p.next())
+		require.Equal(t, "closed", p.next())
+		closed(t, fresh)
+		f.queued(0)
+
+		// Also when the client has ended before.
+		fresh = f.cl.Socket("/fresh2")
+		request = hold()
+		require.NoError(t, f.cl.Close())
+		require.ErrorIs(t, receive(t, request), socketio.ErrSocketClosed)
+		f.queued(0)
+
+		result := connects(bg, fresh) // connects it as any other
+		p = receive(t, f.peers)
+		require.Equal(t, "0/fresh2,", p.next())
+		p.ack(fresh, "b")
+		require.NoError(t, receive(t, result))
+		p.works(fresh)
+	})
 	t.Run("loss without reconnection", func(t *testing.T) {
 		f := start(t, tr, engineio.Options{}, WithReconnection(false))
 		p, sockets, called := trio(t, f)

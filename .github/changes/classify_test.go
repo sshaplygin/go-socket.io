@@ -52,6 +52,9 @@ var fixture = map[string]string{
 	"docs/guide.md":                            "# Guide\n",
 	"docs/ARCHITECTURE.md":                     "| B1 | DONE | x |\n",
 	"docs/API.md":                              "# API\n",
+	"docs/MIGRATION.md":                        "# Migration\n",
+	"_examples/gin-gonic/go.mod":               "module example.com/gin\n\ngo 1.22\n",
+	"_examples/gin-gonic/main.go":              "package main\n\n// main runs.\nfunc main() {}\n",
 	"LICENSE":                                  "license\n",
 	".github/sync-manifest":                    "engineio/errors.go v2/engineio/errors.go\n",
 	".github/workflows/ci.yaml":                "name: CI\n",
@@ -308,6 +311,8 @@ func TestClassify(t *testing.T) {
 			want: with(map[string]string{"gates_v1": "true"})},
 		{name: "Markdown read by the v2 gates", edit: map[string]string{"docs/API.md": "# API\n\nmore\n"},
 			want: with(map[string]string{"gates_v2": "true"})},
+		{name: "Markdown read by the migration tool", edit: map[string]string{"docs/MIGRATION.md": "# Migration\n\nmore\n"},
+			want: with(map[string]string{"migrate_v2": "true"})},
 		{name: "README read by the quick start gate", edit: map[string]string{"README.md": "# m\n\nmore\n"},
 			want: with(map[string]string{"gates_v1": "true"})},
 		{name: "Markdown and a Go comment", edit: map[string]string{
@@ -429,6 +434,9 @@ func TestClassify(t *testing.T) {
 			want: with(map[string]string{"examples_v2": "true", "contrib_v2": "true", "browser_v2": "true"})},
 		{name: "v2 contrib module file", edit: map[string]string{"v2/contrib/c/go.mod": "module example.com/c\n\ngo 1.23\n"},
 			want: with(map[string]string{"v2": "true", "examples_v2": "true", "contrib_v2": "true"})},
+		{name: "comment in the example that the migration tool rewrites", edit: map[string]string{
+			"_examples/gin-gonic/main.go": "package main\n\n// main runs the example.\nfunc main() {}\n",
+		}, want: with(map[string]string{"v1": "true", "migrate_v2": "true"})},
 		// make migrate checks every change of the migration tool but Markdown, its testdata
 		// included, and make vuln of lint-v2 scans its code and module files.
 		{name: "migration tool", edit: map[string]string{"v2/cmd/socketio-migrate/main.go": "package main\n\nfunc main() { println() }\n"},

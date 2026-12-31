@@ -716,6 +716,7 @@ jobs:
             go.sum
             v2/go.sum
             v2/cmd/socketio-migrate/go.sum
+            _examples/gin-gonic/go.sum
       - name: Tests with Go 1.22
         if: matrix.go-version == '1.22'
         working-directory: v2/cmd/socketio-migrate

@@ -5,7 +5,10 @@ import (
 	"errors"
 	"flag"
 	"fmt"
+	"go/ast"
 	"go/format"
+	"go/parser"
+	"go/token"
 	"go/types"
 	"io/fs"
 	"os"
@@ -69,7 +72,7 @@ func TestGolden(t *testing.T) {
 		t.Fatal(err)
 	}
 	for _, entry := range entries {
-		if entry.Name() == "upstreammodule" {
+		if notSubjects[entry.Name()] {
 			continue
 		}
 		t.Run(entry.Name(), func(t *testing.T) {
@@ -272,6 +275,59 @@ func TestDeclarations(t *testing.T) {
 	}
 }
 
+var heading = regexp.MustCompile("(?m)^#+ (.*)$")
+
+// TestAnchors looks up the anchor of every diagnostic, a constant whose name ends with Anchor, in
+// the headings of the migration guide.
+func TestAnchors(t *testing.T) {
+	text, err := os.ReadFile(filepath.Join(repository, "docs", "MIGRATION.md"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	headings := map[string]bool{}
+	for _, m := range heading.FindAllStringSubmatch(strings.ReplaceAll(string(text), "\r\n", "\n"), -1) {
+		slug := regexp.MustCompile(`[^\w -]`).ReplaceAllString(strings.ToLower(m[1]), "")
+		headings[strings.ReplaceAll(slug, " ", "-")] = true
+	}
+	names, err := filepath.Glob("*.go")
+	if err != nil {
+		t.Fatal(err)
+	}
+	anchors := map[string]string{}
+	for _, name := range names {
+		if strings.HasSuffix(name, "_test.go") {
+			continue
+		}
+		f, err := parser.ParseFile(token.NewFileSet(), name, nil, 0)
+		if err != nil {
+			t.Fatal(err)
+		}
+		ast.Inspect(f, func(n ast.Node) bool {
+			switch n := n.(type) {
+			case *ast.ValueSpec:
+				if strings.HasSuffix(n.Names[0].Name, "Anchor") {
+					anchors[n.Names[0].Name] = must(strconv.Unquote(n.Values[0].(*ast.BasicLit).Value))
+				}
+			case *ast.CallExpr:
+				if f, ok := n.Fun.(*ast.SelectorExpr); ok && f.Sel.Name == "find" && len(n.Args) > 1 {
+					if _, ok := n.Args[1].(*ast.BasicLit); ok {
+						t.Errorf("%s: a diagnostic without a constant for its anchor", name)
+					}
+				}
+			}
+			return true
+		})
+	}
+	if len(anchors) < 20 {
+		t.Errorf("only the anchors %q", anchors)
+	}
+	for name, anchor := range anchors {
+		if !headings[anchor] {
+			t.Errorf("docs/MIGRATION.md has no heading for %s, %q", name, anchor)
+		}
+	}
+}
+
 // declarationsOf returns the exported declarations of the packages of a module that the tool
 // rewrites, with their types, and the paths of its public packages.
 func declarationsOf(t *testing.T, dir, module string) (map[string]string, []string) {
@@ -394,19 +450,26 @@ func v2Project(t *testing.T) string {
 	return dir
 }
 
-// requireV2 skips a test whose go command is older than the v2 module. CI runs the tests with a
-// newer Go too and fails there when one is skipped.
+// requireV2 skips a test whose go command is older than the v2 module.
 func requireV2(t *testing.T) {
 	t.Helper()
-	directive := goVersion(t, filepath.Join(repository, "v2", "go.mod"))
+	requireGo(t, goVersion(t, filepath.Join(repository, "v2", "go.mod")))
+}
+
+// requireGo skips a test whose go command is older than one of the go directives. CI runs the tests
+// with a newer Go too and fails there when one is skipped.
+func requireGo(t *testing.T, directives ...string) {
+	t.Helper()
 	version := strings.TrimSpace(command(t, ".", 0, "go", "env", "GOVERSION"))
-	if !olderThan(version, directive) {
-		return
+	for _, directive := range directives {
+		if !olderThan(version, directive) {
+			continue
+		}
+		if os.Getenv("SOCKETIO_MIGRATE_REQUIRE_BUILD") != "" {
+			t.Fatalf("%s is older than the Go %s of a module of the test", version, directive)
+		}
+		t.Skipf("a module of the test needs Go %s", directive)
 	}
-	if os.Getenv("SOCKETIO_MIGRATE_REQUIRE_BUILD") != "" {
-		t.Fatalf("%s is older than the Go %s of the v2 module", version, directive)
-	}
-	t.Skipf("the v2 module needs Go %s", directive)
 }
 
 // writeModule writes a go.mod with the requirements of a module of the checkout and the module
@@ -434,16 +497,23 @@ func writeModule(t *testing.T, dir, checkout, module string) {
 	command(t, dir, 0, "go", "mod", "edit", "-require="+module+"@"+version, "-replace="+module+"="+root)
 }
 
+// notSubjects are the directories of testdata without a subject of TestGolden: the stub of the
+// upstream module and the input of TestCorpus.
+var notSubjects = map[string]bool{"upstreammodule": true, "corpus": true}
+
 // subjects returns the Go files of testdata.
-func subjects(t *testing.T) []string {
+func subjects(t *testing.T) []string { return goFiles(t, "testdata") }
+
+// goFiles returns the Go files of a directory, without those of notSubjects.
+func goFiles(t *testing.T, dir string) []string {
 	t.Helper()
 	var list []string
-	err := filepath.WalkDir("testdata", func(path string, d fs.DirEntry, err error) error {
-		if err == nil && d.Name() == "upstreammodule" {
+	err := filepath.WalkDir(dir, func(path string, d fs.DirEntry, err error) error {
+		if err == nil && d.IsDir() && notSubjects[d.Name()] {
 			return fs.SkipDir
 		}
 		if err == nil && filepath.Ext(path) == ".go" {
-			rel, relErr := filepath.Rel("testdata", path)
+			rel, relErr := filepath.Rel(dir, path)
 			list = append(list, rel)
 			return relErr
 		}

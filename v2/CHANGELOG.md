@@ -668,6 +668,13 @@ are recorded in Git commits and PRs; see the [contribution policy](../CONTRIBUTI
 
 ### Fixed
 
+- A polling client that had read a response of 1023 messages or more, with the default options, and
+  answered at once lost its session with `write buffer full`, and with it its sockets of all namespaces:
+  a client that connected again when it read the DISCONNECT, or that sent an event with an
+  acknowledgement. The messages counted towards `Options.OutboundQueueGroups` until the write of the
+  response had returned, which can be after the client has read it. The option now bounds the messages
+  that wait to be written; those being written take no place. `OutboundQueueBytes` counts a message
+  until it is written, as before.
 - The records `socketio: unhandled error`, at WARN, and `socketio: packet dropped`, at DEBUG, of every
   server have the name of a namespace that is not registered only up to the first brace, whatever the
   packet is. Before, only those of a CONNECT did: a client that leaves out the comma behind the name has its

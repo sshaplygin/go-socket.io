@@ -476,9 +476,11 @@ Differences from the Node server:
   disconnected with `io server disconnect`, as with Node. Otherwise it reconnects too.
 - `disconnect()` followed by `connect()` on a connected namespace sends a DISCONNECT and a
   CONNECT in a row. This server ends the socket and connects a new one, and the session goes
-  on: in 180 of 180 runs over websocket, polling and after an upgrade. Node often closes the
-  session over websocket and after an upgrade, and every namespace of the client reconnects;
-  how often depends on the timing. Over polling it did so in none of 120 runs.
+  on: in 180 of 180 runs over websocket, polling and after an upgrade. Node handles a CONNECT when it
+  reads it and a DISCONNECT only in the next tick, so it closes the session when both arrive in one
+  read, and every namespace of the client reconnects. That happens often over websocket and after an
+  upgrade. Over polling both have to wait for the same request, for example behind one that is on its
+  way: Node then closed the session in 100 of 100 runs, and in none of 120 without that.
 - The order of the answers to CONNECTs for different namespaces is not a contract. The CONNECTs
   get their slots in the order of arrival, and each is answered when its callbacks have
   returned; a namespace without callbacks is answered when it gets its slot, and a refused

@@ -12,9 +12,10 @@ import (
 	"github.com/sshaplygin/go-socket.io/v2/parser"
 )
 
-// Namespace is a Socket.IO namespace. Server.Namespace is the only call that creates
-// one, and the server owns its adapter: Server.Shutdown or Server.Close closes it. Its
-// methods are safe for concurrent use.
+// Namespace is a Socket.IO namespace. Server.Namespace creates one, and so does a CONNECT to a name
+// that a rule of Server.NamespaceFunc accepts. The server owns its adapter: Server.Shutdown or
+// Server.Close closes it, or the removal of a namespace of a rule (DynamicNamespace). Its methods are
+// safe for concurrent use.
 //
 // For each client that connects, the server creates a Socket and runs the middleware of Use
 // in the order of registration and then the function of OnConnect. When all return nil, the
@@ -25,7 +26,8 @@ import (
 // Use, OnConnect, OnDisconnect and OnError can be called at any time, also by the AdapterFactory on
 // the namespace it receives. A registration applies to the sockets whose middleware starts
 // after it returned. They return an error for a nil function, and one that matches
-// ErrNamespaceClosed once Shutdown or Close of the server has begun. The same holds for
+// ErrNamespaceClosed once Shutdown or Close of the server has begun, or the namespace was removed
+// (DynamicNamespace). The same holds for
 // Event.Handle, AckEvent.Handle and OnRaw, except that a handler also gets the events of the
 // sockets that are connected already.
 //
@@ -36,6 +38,8 @@ type Namespace struct {
 	local      LocalSockets // nil only in the zero Namespace
 	adapter    Adapter      // set before registered
 	registered atomic.Bool
+	removed    atomic.Bool   // of a dynamic namespace that is no longer registered
+	child      *child        // nil for an ordinary namespace
 	acks       atomic.Uint64 // the acknowledgement IDs taken (ackID)
 
 	mu       sync.RWMutex // see session for the lock order
@@ -69,9 +73,9 @@ var (
 	errAlreadyRegistered = errors.New("socketio: a function is already registered")
 )
 
-// register calls set under the lock, unless shutdown has begun.
+// register calls set under the lock, unless shutdown has begun or the namespace was removed.
 func (n *Namespace) register(set func(*callbacks) error) error {
-	if n == nil || n.srv == nil || n.srv.ending() {
+	if n == nil || n.srv == nil || n.removed.Load() || n.srv.ending() {
 		return ErrNamespaceClosed
 	}
 	n.mu.Lock()
@@ -131,7 +135,8 @@ func (n *Namespace) Name() string {
 // itself after that. OnError does not get the error, Hooks.ConnectEnd and its DEBUG record do.
 //
 // The context has the values of Socket.Context and ends with it, at the latest
-// Options.ConnectTimeout after the first middleware started. The client is then rejected with
+// Options.ConnectTimeout after the first middleware started, or after the start of the CONNECT when a rule
+// of Server.NamespaceFunc had to create the namespace. The client is then rejected with
 // the text of the context error, and what the middleware returns later is ignored. It ends
 // too when the client leaves or connects again before it is answered, and when the server
 // shuts down; the client then gets no answer. The function has to return soon after the end
@@ -206,8 +211,8 @@ func (n *Namespace) OnConnect(f func(ctx context.Context, s *Socket) error) erro
 // a middleware or OnConnect returned an error. A client that was rejected at
 // Options.ConnectTimeout gets it when OnConnect returns nil after that. It runs after every
 // other callback and handler of the socket has returned; the events that have not started by
-// then are discarded. The socket has left its rooms, so Socket.Leave does nothing and
-// Socket.Join returns ErrSocketClosed, and its context has ended; ctx has the values of
+// then are discarded. The socket has left its rooms, which Socket.LastRooms returns, so Socket.Leave
+// does nothing and Socket.Join returns ErrSocketClosed, and its context has ended; ctx has the values of
 // Socket.Context and is not cancelled.
 //
 // The reason is one of "transport close", "transport error", "ping timeout", "parse error",
@@ -287,7 +292,8 @@ func (n *Namespace) OnRaw(h RawHandler) error {
 }
 
 // BroadcastResult reports what a broadcast achieved: LocalRecipients counts
-// successful local enqueues after room union, deduplication and exclusions, and
+// successful local enqueues after room union, deduplication and exclusions, without the
+// recipients for which a volatile message was dropped, and
 // Published records that the broker accepted the publication. Neither implies
 // remote delivery or a client acknowledgement.
 type BroadcastResult struct {
@@ -302,7 +308,8 @@ type BroadcastOperator struct {
 	nsp    *Namespace
 	rooms  []Room
 	except []Room
-	local  bool
+
+	local, volatile bool
 }
 
 // To selects the sockets in any of rooms, or every socket of the namespace when there is none.
@@ -323,6 +330,15 @@ func (b BroadcastOperator) Except(rooms ...Room) BroadcastOperator {
 // Local restricts the broadcast to this server; a local broadcast never publishes.
 func (b BroadcastOperator) Local() BroadcastOperator {
 	b.local = true
+	return b
+}
+
+// Volatile makes the broadcast volatile, for each recipient on its own: one whose client connection
+// is not ready for the message does not get it, as Socket.Volatile describes, and the others do.
+// BroadcastResult.LocalRecipients does not count it, and it is no error. An adapter of another module
+// that does not know BroadcastFlags.Volatile delivers the message as any other.
+func (b BroadcastOperator) Volatile() BroadcastOperator {
+	b.volatile = true
 	return b
 }
 
@@ -347,7 +363,7 @@ func (n *Namespace) Hooks() *Hooks {
 // for adapters in other modules. It is never nil for a namespace that Server.Namespace
 // creates, from the call of the adapter factory on, and nil for a nil or zero Namespace.
 // It reaches the sockets that every middleware has accepted and that have not ended. The value
-// also implements LocalCommander.
+// also implements LocalCommander and VolatileDeliverer.
 func (n *Namespace) LocalSockets() LocalSockets {
 	if n == nil {
 		return nil

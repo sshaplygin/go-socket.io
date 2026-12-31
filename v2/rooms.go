@@ -7,7 +7,7 @@ import (
 
 // Rooms returns the rooms of the socket in no particular order, that of its ID included. It is
 // empty until every middleware has accepted the socket, also when one of them has called Join,
-// and once the socket has ended. The caller owns the result.
+// and once the socket has ended (LastRooms). The caller owns the result.
 func (s *Socket) Rooms() []Room {
 	if s == nil || s.ses == nil {
 		return nil
@@ -18,6 +18,29 @@ func (s *Socket) Rooms() []Room {
 		return nil
 	}
 	return s.nsp.adapter.SocketRooms(s.id)
+}
+
+// LastRooms returns the rooms that the socket was in when it ended, in no particular order, that of
+// its ID included. It is nil before the end, and for a socket that ended before every middleware had
+// accepted it. The caller owns the result.
+//
+// It serves the "disconnecting" event of Node: the function of Namespace.OnDisconnect tells the rooms
+// who has left. The socket is out of them by then, so it does not get the message itself. The result
+// is empty, not nil, for a socket that had left every room, that of its ID too, and To without rooms
+// selects the whole namespace, so the length has to be checked:
+//
+//	nsp.OnDisconnect(func(ctx context.Context, s *socketio.Socket, reason string) {
+//		if rooms := s.LastRooms(); len(rooms) > 0 {
+//			_, _ = left.EmitTo(ctx, nsp.To(rooms...), s.ID())
+//		}
+//	})
+func (s *Socket) LastRooms() []Room {
+	if s == nil || s.ses == nil {
+		return nil
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return slices.Clone(s.lastRooms)
 }
 
 // LeaveAll removes the socket from every room except that of its ID. In a middleware it

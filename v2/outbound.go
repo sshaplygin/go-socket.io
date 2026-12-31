@@ -29,6 +29,8 @@ type group struct {
 	attachments [][]byte
 	size        int // bytes that count towards Options.OutboundQueueBytes
 
+	volatile bool // dropped when it cannot be written at once (outbound.push)
+
 	// Of an EVENT of the application, for the observers: the length of the arguments, which end
 	// text, and the acknowledgement ID. Both are zero for any other packet.
 	args int
@@ -163,9 +165,16 @@ func (q *outbound) signal() {
 // push queues g. It returns ErrSocketClosed when the queue is sealed or closed, and
 // ErrWriteBufferFull when g exceeds a budget, which closes the queue: the caller then ends
 // the session, after it has released the lock of its socket.
+//
+// A volatile g is queued only when no group is queued or being written, else push returns
+// ErrVolatileDropped. So it does when g does not fit beside the reservations, or in the queue at
+// all: a volatile group never closes the queue.
 func (q *outbound) push(g group) error {
 	q.mu.Lock()
 	defer q.mu.Unlock()
+	if g.volatile && !q.sealed && !q.closed && (q.count > 0 || !q.fits(g.size)) {
+		return ErrVolatileDropped
+	}
 	err := q.admit(g.size)
 	if err == nil {
 		q.add(g)
@@ -191,11 +200,16 @@ func (q *outbound) admit(size int) error {
 	if q.sealed || q.closed {
 		return ErrSocketClosed
 	}
-	if q.count+q.kept >= q.maxGroups || size > q.maxBytes-q.bytes {
+	if !q.fits(size) {
 		q.discard()
 		return ErrWriteBufferFull
 	}
 	return nil
+}
+
+// fits reports whether a group of size bytes is within the budgets; mu is held.
+func (q *outbound) fits(size int) bool {
+	return q.count+q.kept < q.maxGroups && size <= q.maxBytes-q.bytes
 }
 
 // settle returns the budget of kept reserved groups of size bytes and queues groups behind

@@ -10,6 +10,29 @@ are recorded in Git commits and PRs; see the [contribution policy](../CONTRIBUTI
 
 ### Added
 
+- Dynamic namespaces (roadmap 2.3F, F3). `Server.NamespaceFunc` registers a rule, `DynamicNamespace`,
+  for names that the application has not created, as `io.of(regexp)` and `io.of(function)` of Node and
+  `OfFunc` of v1. A CONNECT to a name that `Match` accepts creates the namespace; `Setup` registers its
+  middleware and handlers once, however many clients ask for it at the same time. `Match` and `Setup` run
+  within `Options.ConnectTimeout` and do not hold up the heartbeat or the other namespaces of the client.
+  A rule has at most `Max` (1000) namespaces, and one that no client has used for `Idle` (1 min) is
+  removed and its adapter closed; `Server.Namespace` with its name makes it permanent.
+  `Server.DynamicNamespaces` lists the namespaces of a rule, `Namespace.Pattern` names the rule, and an
+  observer gets `ObserveNamespaceRemoved`. `SocketInfo`, `BroadcastInfo` and `AdapterMessage` have the
+  new field `Pattern`, which the metrics of `contrib/otel` use in place of the name that a client chose.
+- Volatile messages (roadmap 2.3F, F2). `Socket.Volatile` and `BroadcastOperator.Volatile` send a
+  message only to a client whose connection has nothing queued or being written, and drop it otherwise,
+  for each recipient on its own. A client that reads slowly thus gets the messages that it has time
+  for, and no volatile message closes its session with `write buffer full`. A drop is no error, except
+  for `EmitWithAck` and `RequestAck`, which return `ErrVolatileDropped` at once.
+  `BroadcastResult.LocalRecipients`, the hook `MessageQueued` and an observer count only what was queued.
+  An adapter gets the new field `BroadcastFlags.Volatile` and delivers with
+  `VolatileDeliverer.DeliverVolatile` of `Namespace.LocalSockets`; one that does not know the field
+  delivers to all.
+- `Socket.LastRooms` (roadmap 2.3F, F1): the rooms that a socket was in when it ended, for
+  `Namespace.OnDisconnect` to tell their members who left, as the `disconnecting` event of v1 and Node
+  does. The result is empty for a socket that had left every room, and `Namespace.To` without rooms
+  selects the whole namespace, so check its length.
 - `cmd/socketio-migrate`, a module of its own (roadmap 2.5M, stage T1): `go run` of it with `-fix` rewrites
   the imports, the server and engine options, `Conn`, the IDs of the sockets, `Join`, `Leave`,
   `Disconnect`, `Of` and the `To` and `Except` of a namespace of a project on the v1 module into v2 code.

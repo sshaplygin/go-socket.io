@@ -71,7 +71,7 @@ func (g *sightings) take(names map[SocketID]string) []string {
 var kindNames = map[ObservationKind]string{
 	ObserveNamespaceCreated: "namespace", ObserveSocketConnected: "connected", ObserveSocketDisconnected: "disconnected",
 	ObserveRoomJoined: "joined", ObserveRoomLeft: "left", ObserveDataUpdated: "data",
-	ObserveEventReceived: "received", ObserveEventSent: "sent",
+	ObserveEventReceived: "received", ObserveEventSent: "sent", ObserveNamespaceRemoved: "removed",
 }
 
 func sight(o Observation, names map[SocketID]string) string {
@@ -804,6 +804,10 @@ func (m model) apply(o Observation) error {
 	case ObserveNamespaceCreated:
 		_, wrong = m.namespaces[o.Info.Namespace]
 		m.namespaces[o.Info.Namespace] = 0
+	case ObserveNamespaceRemoved:
+		n, known := m.namespaces[o.Info.Namespace]
+		wrong = !known || n != 0
+		delete(m.namespaces, o.Info.Namespace)
 	case ObserveSocketConnected:
 		_, known := m.namespaces[o.Info.Namespace]
 		wrong = connected || !known

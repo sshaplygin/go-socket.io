@@ -1736,9 +1736,9 @@ follow each other, because they change the same files, and may run beside 2.3C.
 
 | Stage | After | Content | Owned files | Budget |
 | --- | --- | --- | --- | --- |
-| F1 | 5L-B | `LastRooms` | `rooms.go`, `socket.go`, `observer.go`, `namespace.go` (godoc), `rooms_test.go` | 36/219 |
-| F2 | F1 | `Volatile` on sockets and broadcasts, `VolatileDeliverer`, the memory adapter | `outbound.go`, `socket.go`, `event.go` (the hooks of an emit on `Volatile()`), `namespace.go`, `local.go`, `adapter.go`, `errors.go`, `observer.go` (godoc), new `volatile_test.go`, `internal/conformance/` | 168/524 |
-| F3 | F2 | `NamespaceFunc`, `DynamicNamespaces`, removal and its observation, `Pattern` in the hooks and in `contrib/otel` | new `dynamic.go` and `dynamic_test.go`, `server.go`, `namespace.go`, `connect.go`, `dispatch.go`, `session.go`, `socket.go`, `local.go`, `observer.go`, `options.go`, `adapter.go` and `errors.go` (godoc), `contrib/otel/`, `contrib/admin/` (a command creates no namespace that was removed meanwhile, and a test that a removal leaves the views of the UI intact), `internal/conformance/`, `docs/OBSERVABILITY.md`, `docs/ADMIN_UI.md` | 947/1280 |
+| F1 | 5L-B | `LastRooms` | `rooms.go`, `socket.go`, `observer.go`, `namespace.go` (godoc), `rooms_test.go` | 36/232 |
+| F2 | F1 | `Volatile` on sockets and broadcasts, `VolatileDeliverer`, the memory adapter | `outbound.go`, `socket.go`, `event.go` (the hooks of an emit on `Volatile()`), `namespace.go`, `local.go`, `adapter.go`, `errors.go`, `observer.go` (godoc), new `volatile_test.go`, `internal/conformance/` | 168/540 |
+| F3 | F2 | `NamespaceFunc`, `DynamicNamespaces`, removal and its observation, `Pattern` in the hooks and in `contrib/otel` | new `dynamic.go`, `dynamic_test.go` and `dynamic_ends_test.go`, `server.go`, `namespace.go`, `connect.go`, `dispatch.go`, `session.go`, `socket.go`, `local.go`, `observer.go`, `options.go`, `adapter.go` and `errors.go` (godoc), `contrib/otel/`, `contrib/admin/` (a command creates no namespace that was removed meanwhile, and a test that a removal leaves the views of the UI intact), `internal/conformance/`, `docs/OBSERVABILITY.md`, `docs/ADMIN_UI.md` | 1029/1873 |
 | F4 | F2, 2.3C | `Client.Socket`, `Volatile` on the client | `client/` | 350/1000 |
 
 | Stage | Command of the DoD | Accepted when |

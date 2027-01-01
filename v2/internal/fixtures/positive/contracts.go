@@ -18,6 +18,7 @@ import (
 	"github.com/sshaplygin/go-socket.io/v2/engineio/payload"
 	"github.com/sshaplygin/go-socket.io/v2/engineio/session"
 	"github.com/sshaplygin/go-socket.io/v2/engineio/transport"
+	"github.com/sshaplygin/go-socket.io/v2/engineio/transport/websocket"
 	"github.com/sshaplygin/go-socket.io/v2/internal/fixtures/externaladapter"
 )
 
@@ -150,6 +151,23 @@ func Lifecycle(c engineio.Conn) error {
 // Dialer covers the options of the Engine.IO client.
 func Dialer(l *slog.Logger) *client.Dialer {
 	return &client.Dialer{HandshakeTimeout: time.Second, Logger: l}
+}
+
+// DialSession covers a dial that ctx ends, and the optional interface of its connection.
+func DialSession(ctx context.Context, d *client.Dialer, addr string) (string, time.Duration, error) {
+	c, err := d.DialContext(ctx, addr, http.Header{})
+	if err != nil {
+		return "", 0, err
+	}
+	if s, ok := c.(client.SessionState); ok {
+		return s.CloseReason(), s.PingTimeout(), c.Close()
+	}
+	return "", 0, c.Close()
+}
+
+// DialWebsocket covers a dial of the transport alone.
+func DialWebsocket(ctx context.Context, u *url.URL) (transport.Conn, error) {
+	return websocket.Default.DialContext(ctx, u, nil)
 }
 
 // sessionCloser is a client connection that tells the server when the session ends.

@@ -11,20 +11,11 @@ import (
 	"github.com/sshaplygin/go-socket.io/v2/engineio"
 )
 
-// TestSkeletonRuntimeIsExplicitlyUnavailable pins that nothing in the skeleton
-// pretends to work: every operation that needs a client reports ErrNotImplemented.
-func TestSkeletonRuntimeIsExplicitlyUnavailable(t *testing.T) {
+// TestDescriptorNames checks that a descriptor keeps its name.
+func TestDescriptorNames(t *testing.T) {
 	e, a := sio.NewEvent[string]("event"), sio.NewAckEvent[string, int]("ack")
 	if e.Name() != "event" || a.Name() != "ack" {
 		t.Fatal("descriptor name lost")
-	}
-	checks := map[string]error{
-		"Event.HandleClient": e.HandleClient(nil, nil), "AckEvent.HandleClient": a.HandleClient(nil, nil),
-	}
-	for name, err := range checks {
-		if !errors.Is(err, sio.ErrNotImplemented) {
-			t.Errorf("%s: got %v, want ErrNotImplemented", name, err)
-		}
 	}
 }
 
@@ -103,6 +94,15 @@ func TestNormalizeValidatesEngineOptions(t *testing.T) {
 	for _, limit := range []int{-1, 257} {
 		if _, err := (sio.Options{Engine: engineio.Options{PayloadPreviewBytes: limit}}).Normalize(); err == nil {
 			t.Fatalf("accepted engine preview limit %d", limit)
+		}
+	}
+	// Every limit of the Engine.IO server.
+	for _, negative := range []engineio.Options{
+		{PingInterval: -1}, {PingTimeout: -1}, {UpgradeTimeout: -1}, {MaxPayload: -1}, {WriteTimeout: -1},
+	} {
+		if srv, err := sio.NewServer(sio.Options{Engine: negative}); err == nil {
+			_ = srv.Close()
+			t.Errorf("accepted negative engine options: %+v", negative)
 		}
 	}
 	got, err := (sio.Options{}).Normalize()

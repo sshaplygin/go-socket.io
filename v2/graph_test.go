@@ -70,7 +70,8 @@ func under(p, prefix string) bool { return p == prefix || strings.HasPrefix(p, p
 // the root may import engineio/..., parser and logger. The lower layers
 // (engineio/..., parser, logger) never import the root.
 // internal/eio is what the root uses of its Engine.IO server without exporting it (what
-// Server.Shutdown waits for): the root and engineio import it, and it imports nothing of the module.
+// Server.Shutdown waits for) and what the tests set in a polling connection of a client: the root,
+// engineio and engineio/transport/polling import it, and it imports nothing of the module.
 // internal/sio is what the client uses of the root without exporting it: the root and client/ import
 // it, and nothing else does. It names types of parser and engineio/payload.
 func forbiddenEdge(p, q string) string {
@@ -118,6 +119,7 @@ func TestForbiddenEdge(t *testing.T) {
 		{"engineio", "engineio/frame"},
 		{".", "internal/eio"},
 		{"engineio", "internal/eio"},
+		{"engineio/transport/polling", "internal/eio"},
 		{".", "internal/sio"},
 		{"client", "internal/sio"},
 		{"client", "engineio/client"},
@@ -148,6 +150,7 @@ func TestForbiddenEdge(t *testing.T) {
 		{"internal/eio", "engineio"},
 		{"internal/eio", "."},
 		{"internal/eio", "logger"},
+		{"internal/eio", "engineio/transport/polling"},
 		{"internal/sio", "."},
 		{"internal/sio", "client"},
 		{"internal/sio", "engineio"},

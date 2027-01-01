@@ -21,7 +21,8 @@ import (
 )
 
 // closeTimeout bounds how long CloseSession waits for the POST in flight and for the CLOSE packet,
-// and how long the poll in flight goes on after a POST that failed.
+// and how long the poll in flight goes on after a POST that failed. A connection has it as its
+// bound; only a test of the module gives one another, through eio.SetCloseTimeout.
 const closeTimeout = time.Second
 
 // closeBody is the polling body that ends the session: one CLOSE packet.
@@ -33,7 +34,8 @@ var noopBody = string(packet.NOOP.StringByte())
 type clientConn struct {
 	*payload.Payload
 
-	log          *slog.Logger // of an internal.ClientLogger; over logger.Log until internal.SetLogger
+	log          *slog.Logger  // of an internal.ClientLogger; over logger.Log until internal.SetLogger
+	bound        time.Duration // closeTimeout; not written once the connection is open
 	httpClient   *http.Client
 	request      http.Request
 	remoteHeader atomic.Value
@@ -89,7 +91,7 @@ func (c *clientConn) failPost(err error) error {
 	err = c.Payload.Store("post", err)
 	c.lastPoll.Store(true)
 	close(c.sendFailed) // once: the payload is closed when failPost returns
-	defer time.AfterFunc(closeTimeout, c.endPolls).Stop()
+	defer time.AfterFunc(c.bound, c.endPolls).Stop()
 	var lost bytes.Buffer
 	for c.Payload.FlushOut(&lost) == nil && lost.String() != noopBody { // that of a pause: no poll goes on
 		lost.Reset()
@@ -166,7 +168,7 @@ func (c *clientConn) closeSession() (f closing, err error) {
 			return
 		}
 		_ = c.Payload.Close() // always nil
-		defer time.AfterFunc(closeTimeout, c.cancel).Stop()
+		defer time.AfterFunc(c.bound, c.cancel).Stop()
 
 		c.posting.Lock()
 		defer c.posting.Unlock()

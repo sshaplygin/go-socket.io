@@ -11,6 +11,7 @@ import (
 	"github.com/sshaplygin/go-socket.io/v2/engineio/internal"
 	"github.com/sshaplygin/go-socket.io/v2/engineio/payload"
 	"github.com/sshaplygin/go-socket.io/v2/engineio/transport"
+	"github.com/sshaplygin/go-socket.io/v2/internal/eio"
 	"github.com/sshaplygin/go-socket.io/v2/logger"
 )
 
@@ -26,6 +27,11 @@ func init() {
 	internal.SetHandshake = func(conn io.Closer, r *http.Request) {
 		if c, ok := conn.(*serverConn); ok {
 			c.opens.Store(r)
+		}
+	}
+	eio.SetCloseTimeout = func(conn io.Closer, bound time.Duration) {
+		if c, ok := conn.(*clientConn); ok {
+			c.bound = bound
 		}
 	}
 	internal.SetRejected = func(conn io.Closer, rejected func(*http.Request, string, error)) {
@@ -132,6 +138,7 @@ func dial(client *http.Client, url *url.URL, requestHeader http.Header, maxPaylo
 	return &clientConn{
 		Payload:    payload.New(maxPayload, maxPayload),
 		log:        internal.ClientLogger(logger.Log),
+		bound:      closeTimeout,
 		httpClient: client,
 		request:    *req,
 		ctx:        ctx,

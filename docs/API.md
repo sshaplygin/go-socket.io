@@ -419,7 +419,7 @@ client ──> socketio, internal/sio, parser, logger, engineio, engineio/{clien
 internal/fixtures/{positive,externaladapter,clientstub} ──> socketio, parser
 internal/fixtures/positive ──> client, engineio, engineio/{client,frame,packet,payload,session,transport,transport/polling,transport/websocket}
 logger ──> standard library only
-socketio (.), engineio ──> internal/eio ──> standard library only
+socketio (.), engineio, engineio/transport/polling ──> internal/eio ──> standard library only
 ```
 
 Rules, enforced by `TestPackageGraph` (also a depth-first cycle search; the rules
@@ -446,7 +446,9 @@ packages that do not exist yet):
 - `internal/eio` imports nothing of this module. It holds what the root uses of its Engine.IO
   server without exporting it: the channel that tells `Server.Shutdown` that Engine.IO has no
   handshake and no session left whose hooks or records run. `engineio` sets it and the root reads
-  it;
+  it. It also holds what the tests of the module set in a polling connection of a client, in place
+  of the second that bounds its waits at the end; `engineio/transport/polling` sets it, and no code
+  outside the tests calls it;
 - `internal/sio` imports only `parser` and `engineio/payload`, and only the root and `client/` import
   it. It holds what the client uses of the root without exporting it: the outbound queue, the
   encoding of a message within its limits, the answer to an event, and the form of an error for

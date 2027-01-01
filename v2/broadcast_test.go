@@ -143,6 +143,8 @@ func TestRoomsAndBroadcast(t *testing.T) {
 
 		reopen := g.shut()
 		f.queued(s.ses, 0)
+		require.NoError(t, news.Emit(bg, s, "written"))
+		f.writing(s.ses, 0) // it takes no place in the queue any more: one message more fits
 		require.NoError(t, news.Emit(bg, s, "fills"))
 		f.queued(other.ses, 0)
 		result, err = news.EmitTo(bg, n.To(), "y")
@@ -151,7 +153,6 @@ func TestRoomsAndBroadcast(t *testing.T) {
 		require.Equal(t, 1, result.LocalRecipients)
 		require.Equal(t, `2["news","y"]`, ok.next())
 		f.endedFor(s, "write buffer full")
-		f.queued(other.ses, 0) // the client can have y before its budget is free
 		result, err = news.EmitTo(bg, n.To(), "z")
 		require.NoError(t, err)
 		require.Equal(t, 1, result.LocalRecipients)

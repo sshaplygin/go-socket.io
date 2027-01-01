@@ -1498,7 +1498,7 @@ nsp.OnRaw(func(ctx context.Context, s *socketio.Socket, e socketio.RawEvent) err
     reason a CONNECT_ERROR gets neither `OnError` nor a record when the next attempt is answered,
     with an ack or another CONNECT_ERROR, before it could start. An `OnConnect` error
     of a connection that was lost meanwhile, or whose session can send nothing any more, does not close the
-    client: the reconnection goes on, `OnDisconnect` does not run for it, and `OnError` gets
+    client: after the loss of the session a reconnection goes on, `OnDisconnect` does not run for it, and `OnError` gets
     the error unless it matches that of the
     `ctx` or `ErrSocketClosed`. On such a session the namespace stays connected until the session ends, and
     the events that still arrive for that connection are dropped and do not count in the handler queue. A CONNECT_ERROR and an `OnConnect` error have the record

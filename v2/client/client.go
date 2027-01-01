@@ -159,9 +159,11 @@ func (c *Client) ID() socketio.SocketID { return c.base.ID() }
 // Events of the server that arrive meanwhile wait until f has returned. An error of f goes to
 // OnError and ends the namespace as Socket.Disconnect does, without OnDisconnect and without a
 // reconnection. When the connection has ended while f ran, or its session can send nothing any more
-// (SendPacket), an error of f ends nothing: the client reconnects, in the second case it is connected
-// until that session ends and handles no event of that connection, OnDisconnect does not run for it,
-// and OnError does not get an error that matches that of ctx or socketio.ErrSocketClosed.
+// (SendPacket), an error of f ends nothing. OnDisconnect does not run for that connection, and OnError
+// does not get an error that matches that of ctx or socketio.ErrSocketClosed. A lost session is followed
+// by a reconnection as always. In the second case the client is connected until that session ends and
+// handles no event of that connection; a DISCONNECT that the server sent before ends the client then,
+// without a call of OnDisconnect, and so does the loss with WithReconnection(false).
 func (c *Client) OnConnect(f func(ctx context.Context, cl *Client) error) {
 	if f == nil {
 		c.base.OnConnect(nil)

@@ -30,9 +30,9 @@ of this directory, too.
   poll on another TCP connection just after the `UPGRADE`, and that `CLOSE`, which can overtake
   the poll on a loaded machine in spite of the 5 ms. The output has a `retry` line with
   the error of each failed attempt. Every other test runs once.
-- The echo server writes each message from a goroutine of its own and gives it 5 ms to start
-  waiting for a poll before the next one. Writers that wait together share a poll response,
-  which the tests with several packets expect; one writer sends one packet per poll.
+- The echo server queues the messages of a `POST` before the server answers it, and sends the queue
+  with `WriteBatch` in the response to one poll, as the Socket.IO server does. The tests with
+  several packets expect them in one body.
 - mocha is 11.7.5: the official mocha 9 does not start on Node 26. The versions are exact.
 
 To update, replace `test-suite.js`, this commit and hash, and the number of tests in

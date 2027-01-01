@@ -692,7 +692,7 @@ are recorded in Git commits and PRs; see the [contribution policy](../CONTRIBUTI
 
 ### Fixed
 
-- A step of the system clock, by NTP or after a sleep of the machine, no longer moves the deadlines that the
+- A step of the system clock, by NTP or when it is set by hand, no longer moves the deadlines that the
   Engine.IO server keeps. After a step forward past the read deadline of a session, a lost connection was
   recorded as `ping timeout` in place of `transport error` or `transport close`; after a step back, a read
   that had reached that deadline was recorded as `transport error`. The same step moved the bound of a POST

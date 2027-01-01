@@ -10,6 +10,53 @@ are recorded in Git commits and PRs; see the [contribution policy](../CONTRIBUTI
 
 ### Added
 
+- The Go client decodes the events of a server with connection state recovery (roadmap 2.3C, *Offset argument*):
+  Node's `connectionStateRecovery` appends an offset string to the events it stores. When the CONNECT ack of a
+  namespace had a `pid`, an event without an acknowledgement ID that has another number of arguments than its
+  descriptor takes is decoded once more without its last argument, if that is a string. `RegisterEvent` gets the
+  offset as the last argument. The second decoding adds 16 allocations and about 0.9 us to an event
+  (`BenchmarkClientOffsetDispatch`, Apple M1 Max, GOMAXPROCS 3).
+- Several namespaces on one connection of the Go client (roadmap 2.3F, stage F4): `Client.Socket` returns a
+  `*client.Socket` with `Connect`, `Disconnect`, `SetAuth`, `ID`, `Connected`, callbacks and handlers of its
+  own. All sockets share the session, one reconnection loop and the outbound budget; the session closes with
+  the last namespace, and `Client.Close` ends all of them. The methods of `Client` act on the namespace of the
+  address. Unlike in v1, `Client.Connect` connects that namespace only: each other socket needs its `Connect`.
+- `Volatile` of `Client` and `client.Socket` (roadmap 2.3F, stage F4): a message is dropped unless its
+  namespace is connected and nothing waits for the transport, and `EmitWithAck` then returns
+  `ErrVolatileDropped`.
+- `TestGoClientNodeServer`, the Go client against `socket.io` 4.8.4 over polling and websocket, in `make
+  conformance` (roadmap 2.3C, stage C4); a runnable example of package `client`; the records of the client
+  in docs/OBSERVABILITY.md, with tests of their level, their logger and their content.
+- `BenchmarkConnect` and `BenchmarkClientEventDispatch` of package `client`. Medians of 6, from `New` to
+  `Close`: a client that connects and gets one answer takes 0.10 ms over websocket and 0.19 ms over
+  polling; with 500 events emitted before `Connect` 4.5 ms and 16.5 ms, because the client sends each event
+  over polling in a POST of its own.
+  Over a network each of these POSTs takes a round trip. An event with its handler and its answer takes 8.7 us,
+  13.0 KiB and 111 allocations, most of them for JSON. Connections in memory or none, the server included in
+  the first four. Apple M1 Max, macOS (Darwin 25.6.0), GOMAXPROCS 10, 0.3 s for each sample.
+- The Go client reconnects after the loss of a session (roadmap 2.3C, stage C3), with the options, defaults
+  and callbacks of v1: `WithReconnection` (on), `WithReconnectionAttempts` (no limit), `WithReconnectionDelay`
+  (1 s), `WithReconnectionDelayMax` (5 s), `WithRandomizationFactor` (0.5), `OnReconnectAttempt`,
+  `OnReconnect`, `OnReconnectError` and `OnReconnectFailed`. The next CONNECT has the payload of `WithAuth`,
+  `OnConnect` runs again, and what was emitted meanwhile follows its ack. `Connect` during a reconnection
+  waits for it, where v1 dials at once. An emit with the `ctx` of a connection that has ended is not sent on
+  the next one.
+- Package `client`, the Go client (roadmap 2.3C, stage C2), with the names of v1: `New` and its options,
+  `Connect`, `Close`, `Connected`, `ID`, `OnConnect`, `OnDisconnect` and `OnError`. Event descriptors
+  register handlers on it and emit to it. `Connect` returns after the CONNECT ack, takes a context and
+  returns a rejection as a `*socketio.ConnectError`; `WithAuth` sets the credentials. What is emitted
+  before the ack waits for it. Heartbeats and acknowledgements go on while a callback or handler runs.
+  Differences from v1: `WithWriteBufferSize` has the default 1024 and not 64, `WithCloseTimeout` the ping
+  timeout and not one minute, and a session opens on the last transport of the list and has no upgrade.
+- `HandleClient` of `Event` and `AckEvent` works (roadmap 2.3C, stage C1): it registers a typed handler
+  on a `ClientRegistration` and answers the events of the server with the conventions of `Handle`.
+  Before, it returned `ErrNotImplemented`, which no operation returns any more.
+- `client.Dialer.DialContext` and `websocket.Transport.DialContext` (roadmap 2.3C, stage C1): a context
+  that ends stops a dial at once, in the TCP connect, the CONNECT to a proxy, the handshake or the wait
+  for `OPEN`. The dialer returns also when a transport takes no context, whose late connection it closes,
+  and takes a transport that ends its goroutine for a failed one.
+- `client.SessionState` (roadmap 2.3C, stage C1), an optional interface that the connections of
+  `client.Dialer` implement: the first cause of the end of the session and the `pingTimeout` of the server.
 - `polling.Transport.RequestBodyTimeout` (roadmap 2.4) limits how long the body of a polling POST can take
   to arrive, as `httpRequestBodyTimeout` of the Node server. **It is on by default, with 30 s**: a body that
   is not complete then is answered with HTTP 408, and its session closes with reason `transport error`.
@@ -700,6 +747,9 @@ are recorded in Git commits and PRs; see the [contribution policy](../CONTRIBUTI
   `SetWriteDeadline` on a connection of the polling transport itself, the end of a response body, which
   failed early or went on until `WriteTimeout`. A deadline whose `time.Time` has no monotonic reading, such
   as one that was built from a date, is still an instant of the system clock.
+- A negative `PingInterval` or `PingTimeout` of `engineio.Options`: `Normalize`, and with it
+  `socketio.NewServer`, returns an error, and `engineio.NewServer` treats it as zero, as for the other limits.
+  The `OPEN` packet had the negative value, with which no client stays connected.
 - A POST that the server answers before the end of its body no longer holds its connection when the
   client stops sending. `net/http` reads the rest of the body over HTTP/1.1, which had no bound without
   `http.Server.ReadTimeout` when the POST had the content type `application/octet-stream`, announced more

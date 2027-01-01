@@ -32,8 +32,8 @@ func noSecret(t *testing.T, rec *logtest.Recorder, secrets ...string) {
 	}
 }
 
-// TestInstanceLoggerStoredError: a POST that fails while the application reads a message ends
-// the connection, which returns its error from the Close of the readers of the packets that
+// TestInstanceLoggerStoredError: a POST that fails while the application reads a message ends the
+// connection. After Close it returns that error from the Close of the readers of the packets that
 // follow, PING and NOOP. The records of these have no part of the URL that is a secret.
 func TestInstanceLoggerStoredError(t *testing.T) {
 	for _, pt := range []packet.Type{packet.PING, packet.NOOP} {
@@ -66,6 +66,7 @@ func TestInstanceLoggerStoredError(t *testing.T) {
 			require.NoError(t, err)
 			require.NoError(t, w.Close())
 			rec.Wait(t, "engineio: post request failed")
+			require.NoError(t, c.Close())
 			_ = r.Close()
 			_, _, err = c.NextReader()
 			require.ErrorContains(t, err, "t0ken", "the caller gets the whole error")

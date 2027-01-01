@@ -6,12 +6,13 @@
 //
 // Log writes to whatever slog.Default() is when a record is logged. Level is the
 // library log level described below. To route library records, pass a logger as
-// Logger of the Options of the Socket.IO server, as engineio.Options.Logger or as
-// Logger of the engineio/client Dialer, or call slog.SetDefault; assigning Log
-// bypasses Wrap.
+// Logger of the Options of the Socket.IO server, with WithLogger of the Go client, as
+// engineio.Options.Logger or as Logger of the engineio/client Dialer, or call
+// slog.SetDefault; assigning Log bypasses Wrap.
 //
 // A Socket.IO server uses its Options.Logger for itself, its Engine.IO server and
-// Namespace.Logger, else the Logger of its Options.Engine, else Log.
+// Namespace.Logger, else the Logger of its Options.Engine, else Log. A Go client uses its
+// logger for its Engine.IO connection and every dial too.
 //
 // The records of an Engine.IO server, its sessions and its polling connections
 // go to the logger of the server, and those of a dial and the client it returns
@@ -78,6 +79,14 @@
 // reader it must return soon: the server reads no PONG of the client meanwhile, and the
 // session can end with a ping timeout.
 //
+// The handler of a Go client, package client, has the records of the client and of its
+// Engine.IO connection, also without a lock, and can call every method of the client. It is
+// called on the goroutine that has the record: the reader for a dropped packet, a malformed one
+// and a DISCONNECT that ends a reconnection, where it must return soon for the same reason; a
+// timer for attachments that are late; the one that runs the callbacks and handlers for their errors and for a rejection; the caller of an
+// emit that finds the queue full; the writer for a message that the transport refuses; and the
+// one of a dial, for which Connect or the reconnection waits.
+//
 // WithAttrs and WithGroup of a handler are called without a lock too, for a new
 // session and, before it leaves its old transport, for an upgraded one. One that
 // blocks there until the time for the upgrade is over fails the upgrade.
@@ -112,7 +121,7 @@
 //
 //	^(engineio|socketio|logger): [a-z][a-z0-9 ]*$
 //
-// prefixed engineio for the engineio packages, socketio for the root package,
+// prefixed engineio for the engineio packages, socketio for the root package, the Go client,
 // the parser and the Redis broadcast, and logger for this package. Attribute
 // keys come only from this list:
 //
@@ -163,7 +172,8 @@
 // the Go type and no value. The code and the message of the failure with which a client answers
 // an emit are text of that client and are in err: in the record "socketio: ack" at LevelTrace
 // and, when the handler of an event returns that failure, in "socketio: event" and, at WARN,
-// "socketio: handler error".
+// "socketio: handler error". In the same way the records of a Go client can have the code and the
+// message with which the server answers an emit, and the message, never the data, of a rejection.
 //
 // sid is a correlation key. While a session is open on polling, whoever knows its sid
 // can read and send for it, and upgrade it, unless a RequestChecker prevents that.

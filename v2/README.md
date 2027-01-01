@@ -1,19 +1,18 @@
 # go-socket.io v2
 
 The v2 module of go-socket.io, `github.com/sshaplygin/go-socket.io/v2`: a
-[Socket.IO](https://socket.io) server for Go with a typed event API, for Socket.IO
+[Socket.IO](https://socket.io) server and client for Go with a typed event API, for Socket.IO
 protocol v5 over Engine.IO protocol v4. Engine.IO is included as the `engineio`
 sub-package.
 
-**Status.** The v2 module is in development and not usable for an application yet. Its root
-package declares the typed v2 API (signatures in [docs/API.md](../docs/API.md)). A server
-accepts Engine.IO sessions over polling and websocket, connects their clients to the
-namespaces it has created and shuts down. The application can authenticate a client, accept
-or reject it and learn of its end, handle its events with typed handlers, send events, wait for
-acknowledgements, broadcast to rooms, read the handshake of a socket and store data with it,
-handle the errors, close the connection of a client and observe all of it with hooks. The client
-is missing; its operations return `ErrNotImplemented`. The working v1 server and client are the module at the
-repository root, `github.com/sshaplygin/go-socket.io`: see the [v1 README](../README.md).
+**Status.** In development: no version is tagged, and the API can still change (signatures in
+[docs/API.md](../docs/API.md)). The server has polling and websocket, namespaces, middleware for the
+credentials of a client, typed handlers and emits, acknowledgements, rooms and broadcasts, volatile
+messages, limits for each queue, a shutdown that sends what is queued, and hooks to observe all of it. The
+Go client, package `client`, connects to one or several namespaces of a server of this module or of Node,
+sends and handles events, waits for acknowledgements and reconnects after the loss of its session. There is
+no adapter for several servers yet. The released module is v1, at the repository root,
+`github.com/sshaplygin/go-socket.io`: see the [v1 README](../README.md).
 
 This is a maintained fork of the archived `googollee/go-socket.io`. The plan for v2 is in
 [docs/ROADMAP.md](../docs/ROADMAP.md).
@@ -29,7 +28,8 @@ This is a maintained fork of the archived `googollee/go-socket.io`. The plan for
 | v1 (repository root) | v4 | v3 | `socket.io-client` 1.x and 2.x |
 | v2 (this module, in development) | v5 | v4 | `socket.io-client` 3.x and 4.x |
 
-Details and deviations: [docs/V2_PROTOCOL.md](../docs/V2_PROTOCOL.md).
+Details and deviations: [docs/V2_PROTOCOL.md](../docs/V2_PROTOCOL.md), with the list of what is
+[not implemented](../docs/V2_PROTOCOL.md#not-implemented).
 
 Hooks for metrics and traces, log records and payload previews:
 [docs/OBSERVABILITY.md](../docs/OBSERVABILITY.md). [contrib/otel](contrib/otel/README.md)

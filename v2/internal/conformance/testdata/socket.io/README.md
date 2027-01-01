@@ -1,8 +1,9 @@
-# socket.io-client against the Go server
+# socket.io-client against the Go server, and the Go client against socket.io
 
 Cases of `socket.io-client` 4.8.4 against `socketio.Server`, over polling, over websocket and
 with the upgrade. The same cases run against `socket.io` 4.8.4 where the Go server behaves as
-Node, so the expected events are those of Node. The versions are exact, and other installed
+Node, so the expected events are those of Node. The other way round, package `client` runs against
+`socket.io` 4.8.4 ([The Go client](#the-go-client)). The versions are exact, and other installed
 versions fail the test. From `v2/`:
 
 ```sh
@@ -12,13 +13,16 @@ make conformance-deps conformance
 | File | Content |
 | --- | --- |
 | `client.mjs` | the client process of a case |
-| `server.mjs` | the reference server of a case |
+| `server.mjs` | the reference server of a case, and the server for the Go client |
 | `../../node_test.go` | the Go server, the processes and the comparison |
 | `../../connect_test.go` | cases: how a client connects, is rejected and leaves |
 | `../../events_test.go` | cases: events, acknowledgements in both directions, binary data, rooms and broadcasts |
 | `../../errors_test.go` | cases: failures, both conventions of an acknowledgement, `OnError` and the data of a rejection |
 | `../../end_test.go` | cases: `Socket.Close`, and a restart of the server after `Shutdown` |
 | `../../handshake_test.go` | the handshake of a socket on both servers; no case and no client of Node |
+| `../../goclient_test.go` | the Go client: its harness and its cases |
+| `../../goclient_sockets_test.go` | the Go client: cases with several namespaces on one connection and with volatile messages |
+| `../../goclient_offset_test.go` | the Go client: the events of a server with and without connection state recovery |
 
 A case is a `nodeCase`: `setup` for the Go server, `script` for the client, the expected
 events of both sides by namespace and, where Node does the same, `reference` for its server.
@@ -51,6 +55,21 @@ client tries again by itself. Those of the server are `middleware <auth>`, `conn
 of `OnConnect`), `replaced` (the end of a callback whose CONNECT a later one has replaced),
 `error <text>` (`OnError`) and `disconnect <reason>`. A callback for an acknowledgement is an
 argument of the event and is recorded as `null`.
+
+## The Go client
+
+`TestGoClientNodeServer` runs each `goClientCase` over polling and over websocket: `server` is a script
+for `server.mjs`, `serverOptions` has the options of its `Server` in JSON, `namespaces` are those to which the clients connect, one client for each, and `script`
+is a Go function. `socket(name)` in it gives another namespace on the connection of the client of `/`. The expected events have the form of those above, and `LOST` too. The events of a Go client
+are `connect`, `disconnect <reason>`, `error <text>` (`OnError`) and what the handlers of the script
+record.
+
+A script for `server.mjs` has `io`, `assert`, `use(namespace, middleware)`, which records and can reject, and
+`track(...namespaces)`, which records `connect` and `disconnect <reason>`. An assertion that fails there ends the
+process and with it the case. A line `{ nsp, socket, event }` that it prints is an event too.
+
+The clients dial a proxy, so that a script can end the server (`stop`) and start another one with the same address
+(`start`). After the script the harness closes the clients and waits for the expected events of both sides.
 
 ## Order of the events of the server
 

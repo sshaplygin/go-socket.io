@@ -70,7 +70,10 @@ func under(p, prefix string) bool { return p == prefix || strings.HasPrefix(p, p
 // the root may import engineio/..., parser and logger. The lower layers
 // (engineio/..., parser, logger) never import the root.
 // internal/eio is what the root uses of its Engine.IO server without exporting it (what
-// Server.Shutdown waits for): the root and engineio import it, and it imports nothing of the module.
+// Server.Shutdown waits for) and what the tests set in a polling connection of a client: the root,
+// engineio and engineio/transport/polling import it, and it imports nothing of the module.
+// internal/sio is what the client uses of the root without exporting it: the root and client/ import
+// it, and nothing else does. It names types of parser and engineio/payload.
 func forbiddenEdge(p, q string) string {
 	switch {
 	case p == "." && (under(q, "adapter") || under(q, "adaptertest") || under(q, "client") || under(q, "contrib") || under(q, "internal/fixtures")):
@@ -79,6 +82,10 @@ func forbiddenEdge(p, q string) string {
 		return "adapter/codec imports the root package; it depends on parser and wire types only"
 	case q == "." && (under(p, "engineio") || p == "parser" || p == "logger"):
 		return fmt.Sprintf("%s imports the root package; engineio/..., parser and logger never do", p)
+	case q == "internal/sio" && p != "." && !under(p, "client"):
+		return fmt.Sprintf("%s imports internal/sio; only the root and the client do", p)
+	case p == "internal/sio" && q != "parser" && q != "engineio/payload":
+		return fmt.Sprintf("internal/sio imports %s; it may import only parser and engineio/payload", q)
 	case under(p, "engineio") && q == "parser":
 		return fmt.Sprintf("%s imports parser; Engine.IO does not import the Socket.IO parser", p)
 	case p == "parser" && q != "engineio/frame" && q != "logger":
@@ -90,7 +97,7 @@ func forbiddenEdge(p, q string) string {
 }
 
 // TestForbiddenEdge covers the layering rules with edges that do not exist yet, so a
-// rule that is too narrow or too wide fails here rather than when 2.3C lands.
+// rule that is too narrow or too wide fails here.
 func TestForbiddenEdge(t *testing.T) {
 	allowed := [][2]string{
 		{"client", "."},
@@ -112,6 +119,12 @@ func TestForbiddenEdge(t *testing.T) {
 		{"engineio", "engineio/frame"},
 		{".", "internal/eio"},
 		{"engineio", "internal/eio"},
+		{"engineio/transport/polling", "internal/eio"},
+		{".", "internal/sio"},
+		{"client", "internal/sio"},
+		{"client", "engineio/client"},
+		{"internal/sio", "parser"},
+		{"internal/sio", "engineio/payload"},
 	}
 	for _, e := range allowed {
 		if msg := forbiddenEdge(e[0], e[1]); msg != "" {
@@ -137,6 +150,14 @@ func TestForbiddenEdge(t *testing.T) {
 		{"internal/eio", "engineio"},
 		{"internal/eio", "."},
 		{"internal/eio", "logger"},
+		{"internal/eio", "engineio/transport/polling"},
+		{"internal/sio", "."},
+		{"internal/sio", "client"},
+		{"internal/sio", "engineio"},
+		{"engineio", "internal/sio"},
+		{"engineio/client", "internal/sio"},
+		{"parser", "internal/sio"},
+		{"adapter/redis", "internal/sio"},
 	}
 	for _, e := range forbidden {
 		if forbiddenEdge(e[0], e[1]) == "" {

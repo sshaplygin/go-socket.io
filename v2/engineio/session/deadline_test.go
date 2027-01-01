@@ -3,6 +3,9 @@ package session
 import (
 	"io"
 	"log/slog"
+	"net/http"
+	"net/http/httptest"
+	"strings"
 	"testing"
 	"testing/synctest"
 	"time"
@@ -11,6 +14,7 @@ import (
 
 	"github.com/sshaplygin/go-socket.io/v2/engineio/frame"
 	"github.com/sshaplygin/go-socket.io/v2/engineio/internal/logtest"
+	"github.com/sshaplygin/go-socket.io/v2/engineio/internal/wallstep"
 	"github.com/sshaplygin/go-socket.io/v2/engineio/packet"
 	"github.com/sshaplygin/go-socket.io/v2/engineio/transport"
 )
@@ -157,6 +161,54 @@ func TestSessionDeadlineClassification(t *testing.T) {
 			time.Sleep(2 * timeout) // the read deadline has passed
 			tc.fail(t, s, conn)
 			require.Equal(t, tc.reason, closeRecord(t, rec)["reason"])
+		})
+	}
+}
+
+// TestSessionDeadlineClockStep: a step of the system clock does not move the read deadline of the session:
+// neither the reason of a session whose read fails nor the bound of a POST that comes when an upgrade
+// has replaced the polling connection.
+func TestSessionDeadlineClockStep(t *testing.T) {
+	const passed, ahead = -time.Second, time.Hour
+	for _, tc := range []struct {
+		name       string
+		left, step time.Duration
+		gone       bool // the peer has closed the connection
+		reason     string
+	}{
+		{"ahead, the clock steps forward", ahead, 3 * time.Hour, false, "transport error"},
+		{"ahead, the clock steps forward, peer gone", ahead, 3 * time.Hour, true, "transport close"},
+		{"ahead, the clock steps back", ahead, -3 * time.Hour, false, "transport error"},
+		{"passed, the clock steps forward", passed, 3 * time.Hour, false, "ping timeout"},
+		{"passed, the clock steps back", passed, -3 * time.Hour, false, "ping timeout"},
+	} {
+		// The deadline of s, set when the clock had not stepped yet.
+		set := func(t *testing.T, s *Session) {
+			s.upgradeLocker.Lock()
+			defer s.upgradeLocker.Unlock()
+			s.deadline = wallstep.Before(t, time.Now().Add(tc.left), tc.step)
+		}
+		t.Run(tc.name+"/reason", func(t *testing.T) {
+			rec := logtest.NewRecorder()
+			conn := newPeerConn()
+			s := openSession(t, conn, time.Hour, time.Hour, rec)
+			set(t, s)
+			if tc.gone {
+				s.upgradeLocker.Lock()
+				s.conn = gonePeer{conn}
+				s.upgradeLocker.Unlock()
+			}
+			require.NoError(t, conn.Close())
+			_, _, err := s.NextReader()
+			require.Error(t, err)
+			require.Equal(t, tc.reason, closeRecord(t, rec)["reason"])
+		})
+		t.Run(tc.name+"/POST after an upgrade", func(t *testing.T) {
+			s := newTestSession(t, &handlerConn{}, "websocket")
+			set(t, s)
+			w := &deadlineRecorder{ResponseRecorder: httptest.NewRecorder()}
+			s.ServeHTTP(w, httptest.NewRequest(http.MethodPost, "/", strings.NewReader("4a")))
+			require.InDelta(t, tc.left, time.Until(w.deadline), float64(time.Minute))
 		})
 	}
 }

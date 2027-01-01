@@ -261,12 +261,20 @@ func (s *Session) lost(err error) {
 // fail observes a non-nil err of a transport read as "ping timeout" once the read
 // deadline of setDeadline has passed, as lost does before, and returns it.
 func (s *Session) fail(err error) error {
-	if err != nil && !time.Now().Before(s.readDeadline()) {
-		s.observe(reasonPingTimeout, nil)
-	} else if err != nil {
-		s.lost(err)
+	if err != nil {
+		s.failed(err)
 	}
 	return err
+}
+
+// failed is the part of fail that a message does not need: without it fail, which runs for each message,
+// is small enough for the compiler to inline.
+func (s *Session) failed(err error) {
+	if !time.Now().Before(s.readDeadline()) {
+		s.observe(reasonPingTimeout, nil)
+	} else {
+		s.lost(err)
+	}
 }
 
 // readDeadline returns the deadline of setDeadline.

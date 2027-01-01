@@ -3,8 +3,8 @@
   Copied from https://github.com/socketio/socket.io (examples/chat/public/index.html)
   at commit 7a70f63499e2be66b072543db8ebf928b6923633, MIT license: see LICENSE-socket.io-chat.
   Changes: the socket.io-client script is loaded from jsDelivr (the npm package
-  socket.io-client@2.5.0, with a Subresource Integrity hash) because the Go server does not
-  serve /socket.io/socket.io.js and https://cdn.socket.io/socket.io-2.5.0.js answers 404;
+  socket.io-client@4.8.4, with a Subresource Integrity hash) because the Go server does not
+  serve /socket.io/socket.io.js;
   main.js is loaded by a relative path so that the page also works when it is mounted
   below a prefix such as /public/.
 -->
@@ -31,9 +31,9 @@
   </ul>
 
   <script src="https://code.jquery.com/jquery-1.10.2.min.js"></script>
-  <!-- This server speaks Engine.IO v3, so socket.io-client 2.x is required. -->
-  <script src="https://cdn.jsdelivr.net/npm/socket.io-client@2.5.0/dist/socket.io.js"
-          integrity="sha384-tqdl9kmEvVoNmc1VEJOAh6MHoXRyDLu9H57pwBSQghqNF4NbG7DEA6Pj7oVleGOn"
+  <!-- The server speaks Socket.IO protocol 5, which is that of socket.io-client 3 and 4. -->
+  <script src="https://cdn.jsdelivr.net/npm/socket.io-client@4.8.4/dist/socket.io.min.js"
+          integrity="sha384-fBrXvbDtHoeKWJ/hcA6M+YGueiDW+h45I7V6F2kD1S8bOkrF9rZYPLVkCR6BLR/1"
           crossorigin="anonymous"></script>
   <script src="main.js"></script>
 </body>

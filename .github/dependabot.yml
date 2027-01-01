@@ -74,10 +74,33 @@ updates:
     groups:
       go-minor-patch:
         update-types: ["minor", "patch"]
-  # The other standalone v2 modules have no entry. The rest of /v2/_examples/* is written against
-  # the v1 API and does not build until stage 2.5D of docs/ROADMAP.md migrates it, and the go
-  # command rejects its go.mod files. Add an entry for /v2/_examples/* with that stage, and for
-  # /v2/_experiments/*, /v2/adapters/* and the other modules of /v2/contrib when they exist.
+  - package-ecosystem: gomod
+    # The other examples of v2 and their smoke test, each a module of its own that requires Go 1.26.
+    # Their requirements of v2, and of v1 in gradual-migration, are replaced by the tree. The npm
+    # packages of /v2/_examples are pinned by hand: they are the clients that the examples are tested
+    # with.
+    directories:
+      - "/v2/_examples/client"
+      - "/v2/_examples/default-http"
+      - "/v2/_examples/dockerize-default-http"
+      - "/v2/_examples/gf"
+      - "/v2/_examples/gin-cors"
+      - "/v2/_examples/gin-gonic"
+      - "/v2/_examples/go-echo"
+      - "/v2/_examples/graceful-shutdown"
+      - "/v2/_examples/gradual-migration"
+      - "/v2/_examples/iris"
+      - "/v2/_examples/pprof"
+      - "/v2/_examples/smoke"
+    schedule:
+      interval: weekly
+    groups:
+      go-minor-patch:
+        update-types: ["minor", "patch"]
+  # The other standalone v2 modules have no entry. The two Redis examples in /v2/_examples are written
+  # against the v1 API and do not build, and the go command rejects their go.mod files: add them with
+  # stage 4b of docs/ROADMAP.md, and /v2/_experiments/*, /v2/adapters/* and the other modules of
+  # /v2/contrib when they exist.
   - package-ecosystem: github-actions
     directory: "/"
     schedule:

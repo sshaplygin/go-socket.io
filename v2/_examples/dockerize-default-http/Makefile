@@ -14,5 +14,6 @@ clean_up: stop
 	docker rm $(CONTAINER_NAME)
 	docker rmi $(IMAGE_NAME)
 
+# The shutdown waits up to 10 s for the clients and up to 10 s for HTTP; docker stop alone kills after 10 s.
 stop:
-	docker stop $(CONTAINER_NAME)
+	docker stop -t 30 $(CONTAINER_NAME)

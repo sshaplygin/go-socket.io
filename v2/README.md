@@ -47,8 +47,7 @@ No v2 release is tagged yet; follow `master`:
 go get github.com/sshaplygin/go-socket.io/v2@master
 ```
 
-The other application examples in [_examples/](_examples/README.md) are written against the v1
-API and do not build against this module until they are migrated. API reference:
+The application examples are in [_examples/](_examples/README.md). API reference:
 [pkg.go.dev](https://pkg.go.dev/github.com/sshaplygin/go-socket.io/v2).
 
 ## Contributing

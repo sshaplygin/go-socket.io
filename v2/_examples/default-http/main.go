@@ -1,45 +1,41 @@
+// Command default-http is the chat on net/http.
 package main
 
 import (
-	"log"
+	"context"
+	"errors"
+	"flag"
 	"net/http"
+	"os"
+	"os/signal"
+	"syscall"
+	"time"
 
 	socketio "github.com/sshaplygin/go-socket.io/v2"
-	"github.com/sshaplygin/go-socket.io/v2/engineio"
-	"github.com/sshaplygin/go-socket.io/v2/engineio/transport"
-	"github.com/sshaplygin/go-socket.io/v2/engineio/transport/polling"
-	"github.com/sshaplygin/go-socket.io/v2/engineio/transport/websocket"
 )
 
-// Easier to get running with CORS. Thanks for help @Vindexus and @erkie
-var allowOriginFunc = func(r *http.Request) bool {
-	return true
+func main() {
+	addr := flag.String("addr", ":8000", "address of the server")
+	flag.Parse()
+	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+	defer stop()
+	if err := run(ctx, *addr); err != nil {
+		panic(err)
+	}
 }
 
-func main() {
-	server := socketio.NewServer(&engineio.Options{
-		Transports: []transport.Transport{
-			&polling.Transport{
-				CheckOrigin: allowOriginFunc,
-			},
-			&websocket.Transport{
-				CheckOrigin: allowOriginFunc,
-			},
-		},
-	})
+func run(ctx context.Context, addr string) error {
+	// Browsers can connect from pages of the same origin only; gin-cors shows how to allow others.
+	srv, err := socketio.NewServer(socketio.Options{})
+	if err != nil {
+		return err
+	}
+	if err := registerChat(ctx, srv); err != nil {
+		return errors.Join(err, srv.Close())
+	}
 
-	registerChat(server)
-
-	go func() {
-		if err := server.Serve(); err != nil {
-			log.Fatalf("socketio listen error: %s\n", err)
-		}
-	}()
-	defer server.Close()
-
-	http.Handle("/socket.io/", server)
-	http.Handle("/", http.FileServer(http.Dir("../asset")))
-
-	log.Println("Serving at localhost:8000...")
-	log.Fatal(http.ListenAndServe(":8000", nil))
+	mux := http.NewServeMux()
+	mux.Handle("/socket.io/", srv)
+	mux.Handle("/", http.FileServer(http.Dir("../asset")))
+	return serve(ctx, srv, &http.Server{Addr: addr, Handler: mux, ReadTimeout: 30 * time.Second})
 }

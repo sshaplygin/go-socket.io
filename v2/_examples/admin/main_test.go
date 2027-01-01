@@ -1,13 +1,16 @@
 package main
 
 import (
+	"bytes"
 	"context"
+	"encoding/json"
 	"errors"
 	"io"
 	"log/slog"
 	"net"
 	"net/http"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -158,6 +161,95 @@ func TestServe(t *testing.T) {
 			t.Error("the session of the client goes on")
 		}
 		_ = conn.Close()
+	}
+}
+
+// buffer is the log of a server.
+type buffer struct {
+	mu  sync.Mutex
+	buf bytes.Buffer
+}
+
+func (b *buffer) Write(p []byte) (int, error) {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	return b.buf.Write(p)
+}
+
+// gone opens a session over polling, sends connect, the CONNECT packet of its namespace, reads the answer
+// and never polls again: what the server sends to it from then on stays in its queue.
+func gone(t *testing.T, url, connect string) {
+	t.Helper()
+	url += "/socket.io/?EIO=4&transport=polling"
+	poll := func() string {
+		resp, err := http.Get(url)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer func() { _ = resp.Body.Close() }()
+		body, err := io.ReadAll(resp.Body)
+		if err != nil || resp.StatusCode != http.StatusOK {
+			t.Fatalf("poll: %s %q %v", resp.Status, body, err)
+		}
+		return string(body)
+	}
+	var open struct {
+		SID string `json:"sid"`
+	}
+	if err := json.Unmarshal([]byte(strings.TrimPrefix(poll(), "0")), &open); err != nil || open.SID == "" {
+		t.Fatalf("no session: %v", err)
+	}
+	url += "&sid=" + open.SID
+	resp, err := http.Post(url, "text/plain", strings.NewReader("4"+connect))
+	if err != nil {
+		t.Fatal(err)
+	}
+	_ = resp.Body.Close()
+	if got := poll(); !strings.HasPrefix(got, "4"+connect[:1]) || !strings.Contains(got, `{"sid":`) {
+		t.Fatalf("answer to the CONNECT: %s", got)
+	}
+}
+
+// TestShutdownDeadline: a client over polling that is gone with a message in its queue holds Shutdown until
+// its deadline. serve logs that and returns nil, so main ends with status 0.
+func TestShutdownDeadline(t *testing.T) {
+	l, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	url := "http://" + l.Addr().String()
+	ctx, stop := context.WithCancel(context.Background())
+	defer stop()
+	var logs buffer
+	served := make(chan error, 1)
+	go func() { served <- serve(ctx, &logs, l, config{password: "changeit"}) }()
+
+	gone(t, url, `0{"name":"gone"}`)
+	d := client.Dialer{Transports: []transport.Transport{&websocket.Transport{}}}
+	conn, err := d.Dial(url+"/socket.io/", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = conn.Close() }()
+	send(t, conn, `0{"name":"alice"}`)
+	until(t, conn, `0{"sid":`)
+	// The acknowledgement comes after the message is queued for every client.
+	send(t, conn, `21["message",{"text":"last"}]`)
+	until(t, conn, `31[`)
+
+	stop()
+	select {
+	case err := <-served:
+		if err != nil {
+			t.Errorf("serve: %v", err)
+		}
+	case <-time.After(deadline):
+		t.Fatal("the server does not end")
+	}
+	logs.mu.Lock()
+	defer logs.mu.Unlock()
+	if !strings.Contains(logs.buf.String(), "shutdown: messages were discarded") {
+		t.Errorf("Shutdown did not end with its deadline:\n%s", logs.buf.String())
 	}
 }
 

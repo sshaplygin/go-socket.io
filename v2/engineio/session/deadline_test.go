@@ -264,12 +264,13 @@ func TestSessionDeadlineWritten(t *testing.T) {
 }
 
 // TestSessionDeadlineRace: the reader looks at the read deadline while the goroutine of the heartbeat moves
-// it. The deadline has passed, and then fail takes no lock but that of the deadline, so that the race
-// detector sees the two accesses in any order when that lock is missing.
+// it. Each deadline is an hour in the past, so it has passed whichever of the two comes first, also when
+// the deadline moves after fail has read the clock. Then fail takes no lock but that of the deadline, and
+// the race detector sees the two accesses in any order when that lock is missing.
 func TestSessionDeadlineRace(t *testing.T) {
 	s := openSession(t, newPeerConn(), time.Hour, time.Hour, logtest.NewRecorder())
 	s.upgradeLocker.Lock()
-	s.params.PingInterval, s.params.PingTimeout = 0, 0 // a new deadline has passed at once
+	s.params.PingInterval, s.params.PingTimeout = -time.Hour, 0
 	s.upgradeLocker.Unlock()
 	require.NoError(t, s.setDeadline())
 	moved := make(chan error, 1)

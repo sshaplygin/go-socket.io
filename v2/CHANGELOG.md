@@ -424,6 +424,13 @@ are recorded in Git commits and PRs; see the [contribution policy](../CONTRIBUTI
 
 ### Changed
 
+- `engineio/transport/websocket` uses `github.com/gobwas/ws` v1.6.1 (was v1.5.0). The close statuses 1012,
+  1013 and 1014 of a peer are valid: the answer has the same status, and the session ends with `transport
+  close`. A status above 4999 is a violation: the answer has status 1002, and the session ends with
+  `transport error`. Before, it was the other way round for both. The server refuses a
+  `Sec-WebSocket-Key` that is not 16 bytes in base64 with HTTP 400, as the Node server does; before, it
+  took any 24 characters. `Dial` fails when the HTTP version or the status in the answer of the server is
+  malformed, such as `HTTP/1.01` or `0101`.
 - A polling POST may have any `Content-Type`, or none, except `application/octet-stream`, as on the
   Node server. Before, it needed `text/plain` with the charset UTF-8, so that `python-socketio`, which
   sends no charset, could not connect over polling.
@@ -675,6 +682,15 @@ are recorded in Git commits and PRs; see the [contribution policy](../CONTRIBUTI
   response had returned, which can be after the client has read it. The option now bounds the messages
   that wait to be written; those being written take no place. `OutboundQueueBytes` counts a message
   until it is written, as before.
+- A websocket write that fails on one connection no longer closes others. Before, after a message of 65532
+  bytes (the type byte of a text message included) could not be written, for example because the client was
+  gone, did not read within `WriteTimeout` or was disconnected by the server during the write, messages of
+  32755 to 65522 bytes on healthy connections of the same process could fail with the error of that
+  connection, and their sessions ended with `transport error`. One failed write could close many connections,
+  one after another, for as long as its writer stayed in the pool that all connections share. This concerned
+  every server, and the Go client, with the default `WriteBufferSize`.
+- The Go client masks the close frame with which it answers an invalid close frame of the server. Before,
+  that frame was unreadable: its payload was masked, and its header did not say so.
 - The records `socketio: unhandled error`, at WARN, and `socketio: packet dropped`, at DEBUG, of every
   server have the name of a namespace that is not registered only up to the first brace, whatever the
   packet is. Before, only those of a CONNECT did: a client that leaves out the comma behind the name has its

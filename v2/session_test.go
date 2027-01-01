@@ -1,11 +1,13 @@
 package socketio
 
 import (
+	"bufio"
 	"context"
 	"errors"
 	"fmt"
 	"io"
 	"math"
+	"net"
 	"net/http"
 	"net/http/httptest"
 	"runtime"
@@ -1245,6 +1247,63 @@ func TestStalledPeer(t *testing.T) {
 		require.Eventually(t, func() bool { return heapInUse()-before < int64(left*size+freed) }, waitFor, 10*time.Millisecond)
 		runtime.KeepAlive(s)
 	})
+}
+
+// cutConn is a connection of the server whose writes fail once cut is set.
+type cutConn struct {
+	net.Conn
+	cut atomic.Bool
+}
+
+func (c *cutConn) Write(b []byte) (int, error) {
+	if c.cut.Load() {
+		return 0, errors.New("the connection is cut")
+	}
+	return c.Conn.Write(b)
+}
+
+// cutHijacker gives a websocket handshake a cutConn, which it sends to conns.
+type cutHijacker struct {
+	http.ResponseWriter
+	conns chan<- *cutConn
+}
+
+func (w cutHijacker) Hijack() (net.Conn, *bufio.ReadWriter, error) {
+	conn, rw, err := w.ResponseWriter.(http.Hijacker).Hijack()
+	if err != nil {
+		return nil, nil, err
+	}
+	c := &cutConn{Conn: conn}
+	w.conns <- c
+	return c, rw, nil
+}
+
+// TestFailedWriteOfOneClient: a websocket write that fails ends the session of its client only, and the
+// next message to another client arrives. The sizes are those with which connections share the writers of
+// the websocket library; a pool gives no guarantee which one it returns, so there are several rounds.
+func TestFailedWriteOfOneClient(t *testing.T) {
+	conns := make(chan *cutConn, 1)
+	f := start(t, Options{}, func(h http.Handler) http.Handler {
+		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { h.ServeHTTP(cutHijacker{w, conns}, r) })
+	})
+	f.namespace("/")
+	// message returns an event that is a websocket message of size bytes.
+	message := func(size int) parser.Packet {
+		return event(`["` + strings.Repeat("a", size-len(`42[""]`)) + `"]`)
+	}
+	for round := range 20 {
+		cut := f.dial(nil)
+		conn := receive(t, conns)
+		healthy := f.dial(nil)
+		receive(t, conns)
+		first, second := f.connect(cut, "/"), f.connect(healthy, "/")
+
+		conn.cut.Store(true)
+		require.NoError(t, first.SendPacket(bg, message(65532)))
+		f.endedFor(first, "transport error")
+		require.NoError(t, second.SendPacket(bg, message(40000)))
+		require.Equal(t, 40000-1, len(healthy.next()), "round %d: the message to the healthy client", round)
+	}
 }
 
 func TestServerEnd(t *testing.T) {

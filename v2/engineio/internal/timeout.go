@@ -61,7 +61,8 @@ func BoundBody(w http.ResponseWriter, r *http.Request, replaced, d time.Time) er
 	return SetBodyDeadline(w, r, d)
 }
 
-// requestBody is the type of the body that net/http gives a request over HTTP/1.
+// requestBody is the type of the body that net/http gives a request over HTTP/1, except one with
+// Expect: 100-continue, whose body has another type and so counts as replaced without a middleware.
 var requestBody = func() reflect.Type {
 	r, err := http.ReadRequest(bufio.NewReader(strings.NewReader("POST / HTTP/1.1\r\nHost: x\r\nContent-Length: 1\r\n\r\n")))
 	if err != nil {

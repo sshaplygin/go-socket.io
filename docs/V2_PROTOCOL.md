@@ -231,11 +231,19 @@ described in [PROTOCOL.md](PROTOCOL.md#engineio-protocol-v3).
 
   A middleware can replace `Request.Body` with one that ends before the request does. The POST is then
   accepted, and the rest of the request has `RequestBodyTimeout` and the read deadline of the session.
-  Behind such a middleware the answer to a POST that ends less than a second before its bound also ends
-  the HTTP/1.1 connection.
+
+  The server cannot tell whether the request is complete behind any middleware that replaces
+  `Request.Body`, such as one with `http.MaxBytesReader` or a reader that logs, and for a request with
+  `Expect: 100-continue`, to which `net/http` itself gives another body. Such a POST that ends less than a
+  second before the earlier of these two bounds gets its answer with `Connection: close` over HTTP/1.1,
+  also when it was complete. Its message is delivered and the session goes on; the cost is a new
+  connection. Further from the bound nothing changes: with a `RequestBodyTimeout` of 1.5 s a whole POST that
+  ends after 0, 300 or 450 ms keeps the connection, and one that ends after 550 or 1400 ms gets HTTP 200
+  with `Connection: close`. A `RequestBodyTimeout` or a `pingInterval + pingTimeout` of one second or less puts
+  every such POST into that second.
 
   A GET or OPTIONS request that the server does not refuse has none of these bounds. When it announces a
-  body, as a handshake, a poll or a preflight, its answer waits for that body, and only
+  body, as a handshake, a poll or a preflight, its answer waits for that body over HTTP/1.1, and only
   `http.Server.ReadTimeout` bounds this. An application that serves untrusted peers should set it. It does
   not end a waiting poll that has no body and, except as the next paragraph says, does not cut an upload.
 

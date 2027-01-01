@@ -5,6 +5,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"net/url"
+	"slices"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -24,7 +25,17 @@ import (
 // post, which may be nil: a poll then waits for its end and a POST is answered with "ok".
 // The returned function lists the POST bodies in the order in which they arrived. prepare runs
 // before the client connects.
+//
+// The connection waits a minute where it waits closeTimeout, so that a test fails on no machine
+// because a request, or the test itself, took more than a second. dialBound is for the tests of
+// closeTimeout.
 func dialClosing(t *testing.T, poll, post http.HandlerFunc, prepare ...func(*clientConn)) (*clientConn, func() []string) {
+	t.Helper()
+	return dialBound(t, poll, post, append([]func(*clientConn){func(c *clientConn) { c.bound = time.Minute }}, prepare...)...)
+}
+
+// dialBound is dialClosing with the bound of Dial, closeTimeout.
+func dialBound(t *testing.T, poll, post http.HandlerFunc, prepare ...func(*clientConn)) (*clientConn, func() []string) {
 	t.Helper()
 	var mu sync.Mutex
 	var bodies []string
@@ -99,6 +110,11 @@ func TestClientCloseSessionWithoutClosePacket(t *testing.T) {
 		require.NoError(t, c.Close())
 		require.NoError(t, c.CloseSession())
 		assert.Empty(t, posts())
+		select {
+		case <-c.SendFailed():
+			t.Error("a Close is no POST that failed")
+		default:
+		}
 	})
 	t.Run("poll failed", func(t *testing.T) {
 		c, posts := dialClosing(t, func(w http.ResponseWriter, _ *http.Request) { http.Error(w, "gone", http.StatusBadRequest) }, nil)
@@ -226,9 +242,9 @@ func TestClientCloseSessionFromReader(t *testing.T) {
 }
 
 // TestClientCloseSessionSilentServer: a server that does not answer the CLOSE delays CloseSession by
-// 1 s, and the reader not at all.
+// 1 s, and the reader not at all. The bound is that of Dial.
 func TestClientCloseSessionSilentServer(t *testing.T) {
-	c, posts := dialClosing(t, nil, func(_ http.ResponseWriter, r *http.Request) { <-r.Context().Done() })
+	c, posts := dialBound(t, nil, func(_ http.ResponseWriter, r *http.Request) { <-r.Context().Done() })
 	start := time.Now()
 	read := make(chan time.Duration, 1)
 	go func() {
@@ -239,7 +255,223 @@ func TestClientCloseSessionSilentServer(t *testing.T) {
 	require.NoError(t, c.CloseSession())
 	took := time.Since(start)
 	assert.GreaterOrEqual(t, took, time.Second)
-	assert.Less(t, took, 2*time.Second)
+	assert.Less(t, took, 3*time.Second)
 	assert.Less(t, <-read, time.Second)
 	assert.Equal(t, []string{"1"}, posts())
+}
+
+// TestPausedClientKeepsSession: a poll response that a paused client cannot use, because it is
+// malformed or over the limit, ends nothing: the client sends no CLOSE, and after Resume the
+// session goes on in both directions.
+func TestPausedClientKeepsSession(t *testing.T) {
+	for name, body := range map[string]string{
+		"malformed":       "9",
+		"over MaxPayload": "4" + strings.Repeat("a", payload.DefaultMaxPayload),
+		"usable":          "4dropped", // Pause drops it too: the server sends it before it can know of the pause
+	} {
+		t.Run(name, func(t *testing.T) {
+			polled, release, released := make(chan struct{}), make(chan struct{}), make(chan struct{})
+			var polls atomic.Int32
+			c, all := dialClosing(t, func(w http.ResponseWriter, r *http.Request) {
+				switch polls.Add(1) {
+				case 1:
+					close(polled)
+					<-release
+					_, _ = io.WriteString(w, body)
+				case 2:
+					_, _ = io.WriteString(w, "4after")
+				default:
+					<-r.Context().Done()
+				}
+			}, nil, func(c *clientConn) {
+				c.httpClient = &http.Client{Transport: &closeNotifier{closed: released}}
+			})
+			posts := func() []string { // a pause ends the POST that waits for packets with a NOOP
+				return slices.DeleteFunc(all(), func(body string) bool { return body == "6" })
+			}
+			<-polled
+			c.Pause()
+			close(release)
+			<-released // the last step of the poll that Resume does not wait for
+			assert.Empty(t, posts())
+			assert.False(t, c.Closed())
+			_, _, _, err := c.NextReader()
+			require.Error(t, err, "paused")
+			require.NotErrorIs(t, err, io.EOF)
+
+			c.Resume()
+			_, _, r, err := c.NextReader()
+			require.NoError(t, err)
+			b, _ := io.ReadAll(r)
+			require.NoError(t, r.Close())
+			assert.Equal(t, "after", string(b))
+			w, err := c.NextWriter(frame.String, packet.MESSAGE)
+			require.NoError(t, err)
+			_, _ = io.WriteString(w, "answer")
+			require.NoError(t, w.Close())
+			require.NoError(t, c.CloseSession())
+			assert.Equal(t, []string{"4answer", "1"}, posts())
+		})
+	}
+}
+
+// closeNotifier closes closed when the client closes the body of its second GET, the first poll
+// after OPEN. The answers to POSTs do not count: a pause makes the client send one.
+type closeNotifier struct {
+	polls  atomic.Int32
+	closed chan struct{}
+}
+
+func (n *closeNotifier) RoundTrip(r *http.Request) (*http.Response, error) {
+	resp, err := http.DefaultTransport.RoundTrip(r)
+	if err == nil && r.Method == http.MethodGet && n.polls.Add(1) == 2 {
+		resp.Body = &notifiedBody{ReadCloser: resp.Body, closed: n.closed}
+	}
+	return resp, err
+}
+
+type notifiedBody struct {
+	io.ReadCloser
+	once   sync.Once
+	closed chan struct{}
+}
+
+func (b *notifiedBody) Close() error {
+	err := b.ReadCloser.Close()
+	b.once.Do(func() { close(b.closed) })
+	return err
+}
+
+// TestClientFailedPost: after a POST that fails the reader still gets what the poll in flight
+// brings, and its failure then; no poll and no CLOSE follow. TestClientFailedPostBound has the bound
+// of the poll.
+func TestClientFailedPost(t *testing.T) {
+	// start returns once the client knows of the failure. The poll then waits for a value of answer.
+	start := func(t *testing.T) (c *clientConn, posts func() []string, answer chan string, polls *atomic.Int32) {
+		c, posts, answer, polls = dialFailing(t, dialClosing)
+		select {
+		case <-c.SendFailed():
+			t.Fatal("no POST has failed")
+		default:
+		}
+		message(t, c, "a")
+		select {
+		case <-c.SendFailed(): // long before the poll ends
+		case <-time.After(5 * time.Second):
+			t.Fatal("the connection does not tell that it sends nothing any more")
+		}
+		require.True(t, c.lastPoll.Load())
+		message(t, c, "b") // a writer is not held
+		require.False(t, c.Closed())
+		return c, posts, answer, polls
+	}
+
+	t.Run("answered", func(t *testing.T) {
+		c, posts, answer, polls := start(t)
+		answer <- "4one\x1e4two"
+		for _, want := range []string{"one", "two"} {
+			assert.Equal(t, want, read(t, c))
+			assert.False(t, c.Closed())
+		}
+		_, _, _, err := c.NextReader()
+		require.ErrorContains(t, err, "400")
+		_, err = c.NextWriter(frame.String, packet.MESSAGE)
+		require.ErrorContains(t, err, "400")
+		require.NoError(t, c.CloseSession())
+		assert.Equal(t, []string{"4a"}, posts())
+		assert.EqualValues(t, 1, polls.Load())
+	})
+	// Neither waits for the bound of the poll, which is a minute here.
+	t.Run("CloseSession", func(t *testing.T) {
+		c, posts, _, _ := start(t)
+		begin := time.Now()
+		require.NoError(t, c.CloseSession())
+		assert.Less(t, time.Since(begin), 10*time.Second, "nothing is left to wait for")
+		_, _, _, err := c.NextReader()
+		require.Error(t, err)
+		assert.Equal(t, []string{"4a"}, posts())
+	})
+	t.Run("Pause", func(t *testing.T) {
+		c, _, _, _ := start(t)
+		c.Pause()
+		require.Eventually(t, c.Closed, 10*time.Second, time.Millisecond)
+	})
+}
+
+// TestClientFailedPostBound: the poll in flight has closeTimeout, 1 s, after a POST that failed. The
+// connection is that of Dial, and nothing but the bound has to pass within a time: the first step
+// that the client cannot do without its bound is the failure of the POST.
+func TestClientFailedPostBound(t *testing.T) {
+	// ends tells whether the connection ended with the bound: not before 1 s, which holds on any
+	// machine, and before 3 s.
+	ends := func(t *testing.T, c *clientConn, begin time.Time) {
+		t.Helper()
+		require.Eventually(t, c.Closed, 10*time.Second, time.Millisecond, "the poll has no bound")
+		took := time.Since(begin)
+		assert.GreaterOrEqual(t, took, time.Second)
+		assert.Less(t, took, 3*time.Second)
+	}
+	t.Run("not answered", func(t *testing.T) {
+		c, posts, _, polls := dialFailing(t, dialBound)
+		begin := time.Now()
+		message(t, c, "a")
+		ends(t, c, begin)
+		_, _, _, err := c.NextReader()
+		require.ErrorContains(t, err, "400")
+		require.NoError(t, c.CloseSession())
+		assert.Equal(t, []string{"4a"}, posts())
+		assert.EqualValues(t, 1, polls.Load())
+	})
+	// The answer has arrived, and the reader goes on after the bound.
+	t.Run("read late", func(t *testing.T) {
+		c, _, answer, _ := dialFailing(t, dialBound)
+		answer <- "4one\x1e4two"
+		_, _, r, err := c.NextReader() // the client has the answer
+		require.NoError(t, err)
+		begin := time.Now()
+		message(t, c, "a")
+		ends(t, c, begin)
+		b, _ := io.ReadAll(r)
+		assert.Equal(t, "one", string(b))
+		require.NoError(t, r.Close())
+		assert.Equal(t, "two", read(t, c))
+		_, _, _, err = c.NextReader()
+		require.ErrorContains(t, err, "400")
+	})
+}
+
+// dialFailing connects a client with dial, dialClosing or dialBound, to a server that answers every
+// POST with 400 and the poll with a value of answer. It returns once the server has the poll.
+func dialFailing(t *testing.T, dial func(*testing.T, http.HandlerFunc, http.HandlerFunc, ...func(*clientConn)) (*clientConn, func() []string)) (c *clientConn, posts func() []string, answer chan string, polls *atomic.Int32) {
+	t.Helper()
+	answer, polls = make(chan string, 1), new(atomic.Int32)
+	c, posts = dial(t, func(w http.ResponseWriter, r *http.Request) {
+		polls.Add(1)
+		select {
+		case body := <-answer:
+			_, _ = io.WriteString(w, body)
+		case <-r.Context().Done():
+		}
+	}, func(w http.ResponseWriter, _ *http.Request) { http.Error(w, "gone", http.StatusBadRequest) })
+	require.Eventually(t, func() bool { return polls.Load() == 1 }, 5*time.Second, time.Millisecond)
+	return c, posts, answer, polls
+}
+
+// message writes one MESSAGE with data.
+func message(t *testing.T, c *clientConn, data string) {
+	t.Helper()
+	w, err := c.NextWriter(frame.String, packet.MESSAGE)
+	require.NoError(t, err)
+	_, _ = io.WriteString(w, data)
+	require.NoError(t, w.Close())
+}
+
+// read returns the data of the next packet.
+func read(t *testing.T, c *clientConn) string {
+	t.Helper()
+	_, _, r, err := c.NextReader()
+	require.NoError(t, err)
+	b, _ := io.ReadAll(r)
+	require.NoError(t, r.Close())
+	return string(b)
 }

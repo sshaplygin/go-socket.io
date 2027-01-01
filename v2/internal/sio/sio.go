@@ -56,6 +56,8 @@ type Queue interface {
 	Take() []Group
 	// Done returns the budget of the groups of Take and tells whether they are written.
 	Done(groups []Group, written bool)
+	// Len returns the groups that are queued or being written, and the reservations.
+	Len() int
 }
 
 type offsetsKey struct{}

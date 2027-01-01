@@ -292,8 +292,21 @@ func (f *fixture) empty() {
 	require.Empty(f.t, f.cl.base.lives)
 }
 
-// queued waits until the budget of the outbound queue is free but for n groups.
+// queued waits until n groups count in the outbound queue: those that wait, those that the
+// writer has taken and not written yet, and the reservations.
 func (f *fixture) queued(n int) {
+	f.t.Helper()
+	require.Eventually(f.t, func() bool {
+		f.cl.mu.Lock()
+		defer f.cl.mu.Unlock()
+		return f.cl.out.Len() == n
+	}, waitFor, time.Millisecond)
+}
+
+// taken waits until the writer has taken all but n of the groups that count in the outbound
+// queue, so that only n of them take a place of WithWriteBufferSize. It has not written what it
+// took when its transport is a gate that is shut.
+func (f *fixture) taken(n int) {
 	f.t.Helper()
 	free := f.cl.options.writeBufferSize - n
 	require.Eventually(f.t, func() bool {

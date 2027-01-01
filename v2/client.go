@@ -68,6 +68,11 @@ func (c clientQueue) Take() []sio.Group {
 	return groups
 }
 func (c clientQueue) Done(groups []sio.Group, written bool) { c.q.done(own(groups), written) }
+func (c clientQueue) Len() int {
+	c.q.mu.Lock()
+	defer c.q.mu.Unlock()
+	return c.q.count + c.q.kept
+}
 
 func own(groups []sio.Group) []group {
 	gs := make([]group, len(groups))

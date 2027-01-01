@@ -10,6 +10,10 @@ are recorded in Git commits and PRs; see the [contribution policy](../CONTRIBUTI
 
 ### Added
 
+- `engineio.Options.RequestBodyTimeout` (roadmap 2.4): when positive, it replaces the `RequestBodyTimeout` of
+  the server's polling transport, so a longer or shorter limit for the body of a polling POST needs no list
+  of transports. Zero keeps the transport value, 30 s by default; `Normalize` rejects a negative value and
+  `NewServer` treats it as zero. Only a negative value of the transport's field turns the limit off.
 - `polling.Transport.RequestBodyTimeout` (roadmap 2.4) limits how long the body of a polling POST can take
   to arrive, as `httpRequestBodyTimeout` of the Node server. **It is on by default, with 30 s**: a body that
   is not complete then is answered with HTTP 408, and its session closes with reason `transport error`.

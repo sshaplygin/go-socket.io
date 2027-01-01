@@ -176,6 +176,30 @@ func TestClientLimits(t *testing.T) {
 			require.Empty(t, f.log.all())
 		})
 
+		// The server can answer a message before its write has returned in the client: over polling the
+		// answer comes with another request. What the client sends then finds the place free, and the
+		// bound holds for what waits.
+		t.Run("outbound queue, answered during the write", func(t *testing.T) {
+			g := &gated{Transport: tr, late: true}
+			g.shut()()
+			f := start(t, g, engineio.Options{}, WithWriteBufferSize(1), WithReconnection(false))
+			calls := f.watch()
+			p := f.connect("a")
+			calls.expect(t, "connect")
+			f.queued(0)
+			reopen := g.shut()
+			t.Cleanup(reopen)
+			answer := f.ask(bg, `["first"]`)
+			require.Equal(t, `20["first"]`, p.next())
+			p.send(`30["answered"]`)
+			require.Equal(t, `"answered"`, receive(t, answer))
+			f.queued(1) // the write of the request has not returned
+			require.NoError(t, f.cl.SendPacket(bg, event(`["second"]`)))
+			require.ErrorIs(t, f.cl.SendPacket(bg, event(`["third"]`)), socketio.ErrWriteBufferFull)
+			calls.expect(t, "disconnect: write buffer full")
+			f.ended()
+		})
+
 		t.Run("requests", func(t *testing.T) {
 			f := start(t, tr, engineio.Options{})
 			calls := f.watch()

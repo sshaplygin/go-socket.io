@@ -437,6 +437,7 @@ type gated struct {
 	transport.Transport
 	open  atomic.Pointer[chan struct{}] // closed while the gate is open
 	reads atomic.Int64                  // calls of NextReader
+	late  bool                          // the gate is behind the write: the peer has the message, the writer waits
 }
 
 func (g *gated) shut() (reopen func()) {
@@ -479,6 +480,13 @@ func (c *gatedConn) NextReader() (frame.Type, packet.Type, io.ReadCloser, error)
 }
 
 func (c *gatedConn) NextWriter(ft frame.Type, pt packet.Type) (io.WriteCloser, error) {
+	if c.g.late {
+		w, err := c.Conn.NextWriter(ft, pt)
+		if err != nil {
+			return nil, err
+		}
+		return lateWriter{w, c}, nil
+	}
 	select {
 	case <-*c.g.open.Load():
 		return c.Conn.NextWriter(ft, pt)
@@ -490,6 +498,21 @@ func (c *gatedConn) NextWriter(ft frame.Type, pt packet.Type) (io.WriteCloser, e
 func (c *gatedConn) Close() error {
 	c.once.Do(func() { close(c.closed) })
 	return c.Conn.Close()
+}
+
+// lateWriter returns from Close, which has sent the message, when the gate is open.
+type lateWriter struct {
+	io.WriteCloser
+	c *gatedConn
+}
+
+func (w lateWriter) Close() error {
+	err := w.WriteCloser.Close()
+	select {
+	case <-*w.c.g.open.Load():
+	case <-w.c.closed:
+	}
+	return err
 }
 
 // hooked is a context whose Err is code of the test.

@@ -163,6 +163,7 @@ func TestFarewellWriter(t *testing.T) {
 		t.Run(name, func(t *testing.T) {
 			b := &broken{Transport: websocket.Default, failed: make(chan struct{})}
 			f := start(t, b, engineio.Options{}, at(time.Hour), WithWriteBufferSize(4))
+			f.cl.options.lossTimeout = time.Minute
 			if !farewell {
 				f.cl.options.lossTimeout = 50 * time.Millisecond
 			}
@@ -236,6 +237,7 @@ func (f *fixture) silenced() {
 func TestSilentSession(t *testing.T) {
 	b := &broken{Transport: websocket.Default, failed: make(chan struct{})}
 	f := start(t, b, engineio.Options{}, at(time.Millisecond))
+	f.cl.options.lossTimeout = time.Minute // the reader has its end from the test, whatever the machine does
 	c := f.watch()
 	answered := make(chan error, 1)
 	f.handle("q", func(_ context.Context, _ socketio.Endpoint, e socketio.RawEvent) error {
@@ -480,6 +482,7 @@ func TestSilentConnectError(t *testing.T) {
 		t.Run(name, func(t *testing.T) {
 			b := &broken{Transport: websocket.Default, failed: make(chan struct{})}
 			f := start(t, b, engineio.Options{}, at(time.Millisecond))
+			f.cl.options.lossTimeout = time.Minute // as in TestSilentSession
 			c, gate := f.gated(own)
 			news := f.cl.Socket("/b")
 			p := f.join("a")

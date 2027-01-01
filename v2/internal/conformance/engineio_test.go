@@ -7,17 +7,21 @@ package conformance
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"io"
 	"net"
 	"net/http/httptest"
 	"os/exec"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
 	"github.com/sshaplygin/go-socket.io/v2/engineio"
 	"github.com/sshaplygin/go-socket.io/v2/engineio/frame"
+	"github.com/sshaplygin/go-socket.io/v2/engineio/packet"
+	"github.com/sshaplygin/go-socket.io/v2/engineio/payload"
 )
 
 // engineIOTests is the number of tests of testdata/engine.io/test-suite.js.
@@ -71,27 +75,64 @@ func runSuite(t *testing.T, file string, tests int, addr net.Addr) {
 	}
 }
 
-// echo returns every message of conn until it ends. The reader does not wait for a write,
-// as engineio.Conn.NextReader requires: on polling a write waits for the next poll. Writers
-// that wait together share the body of that poll in the order they came, so each one gets a
-// moment to start waiting before the next.
+// echo returns every message of conn until it ends. The server answers a POST when the reader of its
+// last message is closed, so a message is queued before that: the poll that follows the POST finds
+// all its messages and gets them in one body, as from the Node server.
 func echo(srv *engineio.Server, conn engineio.Conn) {
-	defer func() { _ = conn.Close(); srv.Remove(conn.ID()) }()
+	q := &outbox{more: make(chan struct{}, 1)}
+	defer func() { _ = conn.Close(); srv.Remove(conn.ID()); close(q.more) }()
+	go q.write(conn)
 	for {
 		ft, r, err := conn.NextReader()
 		if err != nil {
 			return
 		}
 		data, err := io.ReadAll(r)
-		_ = r.Close()
-		if err != nil {
+		if err == nil {
+			q.add(payload.Packet{Frame: ft, Type: packet.MESSAGE, Data: data})
+		}
+		if closeErr := r.Close(); err != nil || closeErr != nil {
 			return
 		}
-		written := make(chan struct{})
-		go func() { defer close(written); write(conn, ft, data) }()
-		select {
-		case <-written:
-		case <-time.After(5 * time.Millisecond):
+	}
+}
+
+// outbox holds the messages that wait for write, as the queue of the Socket.IO server does.
+type outbox struct {
+	mu   sync.Mutex
+	msgs []payload.Packet
+	more chan struct{}
+}
+
+func (q *outbox) add(m payload.Packet) {
+	q.mu.Lock()
+	q.msgs = append(q.msgs, m)
+	q.mu.Unlock()
+	select {
+	case q.more <- struct{}{}:
+	default:
+	}
+}
+
+func (q *outbox) take() []payload.Packet {
+	q.mu.Lock()
+	defer q.mu.Unlock()
+	msgs := q.msgs
+	q.msgs = nil
+	return msgs
+}
+
+// write sends on polling what is queued when a poll arrives in the response to it, and on websocket
+// one message after another, until more is closed or conn ends.
+func (q *outbox) write(conn engineio.Conn) {
+	for range q.more {
+		_, err := conn.(engineio.BatchWriter).WriteBatch(q.take)
+		if err == errors.ErrUnsupported { // websocket
+			for _, m := range q.take() {
+				write(conn, m.Frame, m.Data)
+			}
+		} else if err != nil {
+			return
 		}
 	}
 }

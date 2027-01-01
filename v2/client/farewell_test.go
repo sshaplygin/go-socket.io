@@ -24,8 +24,23 @@ import (
 	"github.com/sshaplygin/go-socket.io/v2/engineio/transport"
 	"github.com/sshaplygin/go-socket.io/v2/engineio/transport/polling"
 	"github.com/sshaplygin/go-socket.io/v2/engineio/transport/websocket"
+	"github.com/sshaplygin/go-socket.io/v2/internal/eio"
 	"github.com/sshaplygin/go-socket.io/v2/parser"
 )
+
+// patient is a polling transport whose connections wait a minute where package polling waits a
+// second: for the end of the poll in flight after a POST that failed, and for the CLOSE. The tests
+// with it have nothing to do within that second, on any machine; TestClientFailedPostBound of package
+// polling has the bound.
+type patient struct{ transport.Transport }
+
+func (p patient) Dial(u *url.URL, header http.Header) (transport.Conn, error) {
+	conn, err := p.Transport.Dial(u, header)
+	if err == nil {
+		eio.SetCloseTimeout(conn, time.Minute)
+	}
+	return conn, err
+}
 
 // farewell is a server over polling that ends the session while a POST of the client is open: it
 // answers the waiting poll with body and that POST with 400. It is the RoundTripper of the client
@@ -111,7 +126,7 @@ func TestFarewell(t *testing.T) {
 		f.read = sync.OnceFunc(func() { close(f.whole) })
 		ts := httptest.NewServer(f)
 		t.Cleanup(ts.Close)
-		cl := dialer(t, ts.URL, &polling.Transport{Client: &http.Client{Transport: f}}, at(time.Hour))
+		cl := dialer(t, ts.URL, patient{&polling.Transport{Client: &http.Client{Transport: f}}}, at(time.Hour))
 		handled := 0
 		require.NoError(t, cl.RegisterEvent("e", func(context.Context, socketio.Endpoint, socketio.RawEvent) error { handled++; return nil }))
 		reasons := make(chan string, 1)
@@ -378,7 +393,7 @@ func TestFailedPost(t *testing.T) {
 		s := &proxied{answers: make(map[string]chan string), got: make(chan string, 64)}
 		ts := httptest.NewServer(s)
 		t.Cleanup(ts.Close)
-		f := &fixture{t: t, cl: dialer(t, ts.URL, &polling.Transport{Client: &http.Client{}}, at(time.Millisecond))}
+		f := &fixture{t: t, cl: dialer(t, ts.URL, patient{&polling.Transport{Client: &http.Client{}}}, at(time.Millisecond))}
 		c := f.watch()
 		require.NoError(t, f.cl.Connect(bg))
 		require.Equal(t, "s1", receive(t, s.got))
@@ -517,7 +532,7 @@ func TestFailedPostConnectError(t *testing.T) {
 	s := &proxied{answers: make(map[string]chan string), got: make(chan string, 64)}
 	ts := httptest.NewServer(s)
 	t.Cleanup(ts.Close)
-	f := &fixture{t: t, cl: dialer(t, ts.URL, &polling.Transport{Client: &http.Client{}}, at(time.Millisecond))}
+	f := &fixture{t: t, cl: dialer(t, ts.URL, patient{&polling.Transport{Client: &http.Client{}}}, at(time.Millisecond))}
 	c, gate := f.gated(nil)
 	require.NoError(t, f.cl.Connect(bg))
 	require.Equal(t, "s1", receive(t, s.got))
@@ -530,6 +545,8 @@ func TestFailedPostConnectError(t *testing.T) {
 
 	s.answer("s1", strings.Repeat("42[\"e\",1]\x1e", maxHandlerEvents-1)+`42["e",1]`)
 	require.Equal(t, "s2", receive(t, s.got)) // after the loss
+	_, left := s.session("s1")
+	require.Empty(t, left, "the poll has taken the events")
 	require.Zero(t, f.counted())
 	gate <- struct{}{}
 	c.expect(t, "connect: <nil>")

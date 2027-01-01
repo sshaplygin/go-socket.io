@@ -81,6 +81,13 @@ are recorded in Git commits and PRs; see the [contribution policy](../CONTRIBUTI
   carry, a gradual migration with both servers on one path, and two worked examples. The diagnostics of
   the tool link to its headings. [docs/V2_PROTOCOL.md](../docs/V2_PROTOCOL.md#not-implemented) lists every
   part of the protocols and of the Node server that v2 does not implement.
+- `polling.Transport.RequestBodyTimeout` (roadmap 2.4) limits how long the body of a polling POST can take
+  to arrive, as `httpRequestBodyTimeout` of the Node server. **It is on by default, with 30 s**: a body that
+  is not complete then is answered with HTTP 408, and its session closes with reason `transport error`.
+  Before, only `MaxPayload` and the ping timeout bounded an upload: with the default heartbeat it could
+  take 60 s after a `PING`, and up to 80 s when it began right after `OPEN` or a `PONG`. A negative value
+  turns the limit off;
+  [V2_PROTOCOL.md](../docs/V2_PROTOCOL.md) has the options for that.
 - Dynamic namespaces (roadmap 2.3F, F3). `Server.NamespaceFunc` registers a rule, `DynamicNamespace`,
   for names that the application has not created, as `io.of(regexp)` and `io.of(function)` of Node and
   `OfFunc` of v1. A CONNECT to a name that `Match` accepts creates the namespace; `Setup` registers its
@@ -496,6 +503,15 @@ are recorded in Git commits and PRs; see the [contribution policy](../CONTRIBUTI
 
 ### Changed
 
+- A polling POST whose body is not complete within 30 s is refused with HTTP 408, and its session ends:
+  `polling.Transport.RequestBodyTimeout` under *Added* is on by default.
+- The read of a polling POST body follows the read deadline of the session when that moves, and the first
+  deadline of a session counts from `OPEN`. Before, a body in progress kept the deadline that the session had
+  when the POST began, and the first one counted from the creation of the session, so a slow
+  `ConnInitor` cut an upload that the client could still complete. When the ping timeout has ended the
+  session, the handler of an unfinished body returns at the read deadline of the session, `pingInterval`
+  later, unless `RequestBodyTimeout` comes first; for a body that began before the `PING` it returned at
+  the ping timeout before.
 - `engineio/transport/websocket` uses `github.com/gobwas/ws` v1.6.1 (was v1.5.0). The close statuses 1012,
   1013 and 1014 of a peer are valid: the answer has the same status, and the session ends with `transport
   close`. A status above 4999 is a violation: the answer has status 1002, and the session ends with
@@ -639,8 +655,8 @@ are recorded in Git commits and PRs; see the [contribution policy](../CONTRIBUTI
   each `PING`, and so does the switch of an upgrade. It no longer answers a client `PING`, which now
   closes the session with reason `transport error` (`invalid heartbeat direction`). The transport read deadline is
   `pingInterval + pingTimeout` from the last `PING`, the last `PONG` or the last new start of
-  `pingTimeout`; a polling POST body keeps the one that the session had when the POST began (the read
-  and write deadlines were `pingTimeout` from the last client `PING`); writes are bounded by `WriteTimeout`,
+  `pingTimeout` (the read and write deadlines
+  were `pingTimeout` from the last client `PING`); writes are bounded by `WriteTimeout`,
   below. The `engineio/client` dialer answers each server `PING` with `PONG` from
   `NextReader`, sends none, and closes when no `PING` arrives within
   `pingInterval + pingTimeout`; `NextReader` then fails with `ping timeout: ...`. Its ping
@@ -747,6 +763,17 @@ are recorded in Git commits and PRs; see the [contribution policy](../CONTRIBUTI
 - A negative `PingInterval` or `PingTimeout` of `engineio.Options`: `Normalize`, and with it
   `socketio.NewServer`, returns an error, and `engineio.NewServer` treats it as zero, as for the other limits.
   The `OPEN` packet had the negative value, with which no client stays connected.
+- A POST that the server answers before the end of its body no longer holds its connection when the
+  client stops sending. `net/http` reads the rest of the body over HTTP/1.1, which had no bound without
+  `http.Server.ReadTimeout` when the POST had the content type `application/octet-stream`, announced more
+  than `MaxPayload`, or came for a session that was closed, unknown or upgraded, and
+  `http.Server.Shutdown` waited for it. Such a connection now ends at the read deadline of the session or
+  after `RequestBodyTimeout`, or at `ReadTimeout` when that is earlier. For a POST that no session gets it
+  ends at `ReadTimeout`, or after `pingInterval + pingTimeout` without one. This needs a `ResponseWriter`
+  that supports `SetReadDeadline`: behind a middleware whose wrapper has no `Unwrap` method only
+  `ReadTimeout` ends such a connection.
+- A polling session whose `ConnInitor` runs longer than `pingTimeout` stays open. Before, it ended with
+  `ping timeout` before its first `PING`.
 - A polling client that answered at once when it had read a response that filled the queue could lose
   its session with `write buffer full`, also with the default options, and with it its sockets of all
   namespaces. It did so with a CONNECT after it read the DISCONNECT, with an event whose handler

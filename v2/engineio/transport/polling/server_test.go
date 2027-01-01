@@ -6,9 +6,11 @@ import (
 	"net"
 	"net/http"
 	"net/http/httptest"
+	"os"
 	"strings"
 	"sync/atomic"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/stretchr/testify/assert"
@@ -197,4 +199,123 @@ func TestServerPostStalledBodyHitsReadDeadline(t *testing.T) {
 	require.NoError(t, err)
 	assert.Equal(t, http.StatusBadRequest, resp.StatusCode)
 	assert.Less(t, time.Since(start), 3*time.Second)
+}
+
+// endlessBody is the body of a request that never ends, and the ResponseWriter that sets the read
+// deadline of it.
+type endlessBody struct {
+	http.ResponseWriter
+	expired *time.Timer
+}
+
+func (b *endlessBody) SetReadDeadline(d time.Time) error {
+	if d.IsZero() {
+		b.expired.Stop()
+	} else {
+		b.expired.Reset(time.Until(d))
+	}
+	return nil
+}
+
+func (b *endlessBody) Read([]byte) (int, error) {
+	<-b.expired.C
+	return 0, os.ErrDeadlineExceeded
+}
+
+// TestServerPostBodyFollowsReadDeadline: the read of a body that is in progress ends at the read
+// deadline that the connection then has, not at the one of its start, also when the connection has
+// served a POST before.
+func TestServerPostBodyFollowsReadDeadline(t *testing.T) {
+	for _, tc := range []struct {
+		name  string
+		posts int           // before the one whose body does not end
+		move  time.Duration // of the deadline, 100 ms after the start; the first one is at 200 ms
+		want  time.Duration
+	}{
+		{"not moved", 0, 0, 200 * time.Millisecond},
+		{"later", 0, 700 * time.Millisecond, 700 * time.Millisecond},
+		{"not moved, after another POST", 1, 0, 200 * time.Millisecond},
+		{"later, after two others", 2, 700 * time.Millisecond, 700 * time.Millisecond},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				conn := handshakeConn()
+				start := time.Now()
+				require.NoError(t, conn.SetReadDeadline(start.Add(200*time.Millisecond)))
+				for range tc.posts {
+					go func() {
+						if _, _, r, err := conn.NextReader(); err == nil {
+							_ = r.Close()
+						}
+					}()
+					r := pollRequest(http.MethodPost)
+					r.Body = io.NopCloser(strings.NewReader("4a"))
+					first := httptest.NewRecorder()
+					conn.ServeHTTP(first, r)
+					require.Equal(t, http.StatusOK, first.Code)
+				}
+				rec := httptest.NewRecorder()
+				body := &endlessBody{ResponseWriter: rec, expired: time.NewTimer(time.Hour)}
+				r := pollRequest(http.MethodPost)
+				r.Body = io.NopCloser(body)
+				served := make(chan struct{})
+				go func() { defer close(served); conn.ServeHTTP(body, r) }()
+				time.Sleep(100 * time.Millisecond)
+				if tc.move > 0 {
+					require.NoError(t, conn.SetReadDeadline(start.Add(tc.move)))
+				}
+				<-served
+				require.InDelta(t, tc.want.Milliseconds(), time.Since(start).Milliseconds(), 40)
+				require.Equal(t, http.StatusBadRequest, rec.Code)
+			})
+		})
+	}
+}
+
+// deadlineWriter counts the read deadlines that are set on it.
+type deadlineWriter struct {
+	*httptest.ResponseRecorder
+	set int
+}
+
+func (w *deadlineWriter) SetReadDeadline(time.Time) error { w.set++; return nil }
+
+// TestServerPostTimerFiresLate: the timer of a body that fires, here by hand, when the body has been read
+// or its request has ended leaves the ResponseWriter alone: net/http reads the connection again.
+func TestServerPostTimerFiresLate(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		conn := handshakeConn()
+		defer func() { _ = conn.Close() }()
+		var bound *bodyBound // that of the connection, once the first POST has made it
+		for range 2 {
+			deadline := time.Now().Add(time.Hour)
+			require.NoError(t, conn.SetReadDeadline(deadline))
+			w := &deadlineWriter{ResponseRecorder: httptest.NewRecorder()}
+			late := func() {
+				t.Helper()
+				require.False(t, bound.timer.Stop(), "the timer runs on")
+				w.set = 0
+				require.NoError(t, conn.SetReadDeadline(time.Now().Add(-time.Second)))
+				bound.expire()
+				require.Zero(t, w.set)
+				require.NoError(t, conn.SetReadDeadline(deadline))
+			}
+			r := pollRequest(http.MethodPost)
+			r.Body = io.NopCloser(strings.NewReader("4a"))
+			served := make(chan struct{})
+			go func() { defer close(served); conn.ServeHTTP(w, r) }()
+			time.Sleep(10 * time.Millisecond) // the packet waits for the reader
+			synctest.Wait()
+			if bound != nil {
+				late()
+			}
+			_, _, packet, err := conn.NextReader()
+			require.NoError(t, err)
+			require.NoError(t, packet.Close())
+			<-served
+			require.Equal(t, http.StatusOK, w.Code)
+			bound = conn.body.Load()
+			late()
+		}
+	})
 }

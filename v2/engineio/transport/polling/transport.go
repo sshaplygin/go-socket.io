@@ -70,6 +70,37 @@ type Transport struct {
 	// bounded by WriteTimeout. The Go client's requests stay bounded by its Client. Zero means 10 s; a negative value means no bound.
 	WriteTimeout time.Duration
 
+	// RequestBodyTimeout bounds, on the server only, how long the body of a POST can take to arrive,
+	// from the start of the read, when the server has the head of the request. It is the
+	// httpRequestBodyTimeout of the Node server. A body that is not complete then is dropped: the POST is
+	// answered with HTTP 408, its connection ends, and the session closes with reason "transport
+	// error" and an error whose text contains "http request timeout". Zero means 30 s; a negative
+	// value means no bound. Without one MaxPayload still bounds the size of a body, and the heartbeat its time: a client
+	// cannot send a PONG beside its upload, because a second POST ends the session, so the body must be
+	// complete before the ping timeout.
+	//
+	// The read ends at the read deadline of the session, PingInterval + PingTimeout after its last move,
+	// when that is earlier; the end of the session alone does not end it. During the read both
+	// replace http.Server.ReadTimeout, which would otherwise cut a shorter upload. They apply only when
+	// the ResponseWriter supports SetReadDeadline through http.ResponseController: with a wrapper
+	// without an Unwrap method http.Server.ReadTimeout alone bounds the read, and nothing when it is
+	// zero.
+	//
+	// RequestBodyTimeout bounds the bodies of POSTs only. Over HTTP/1.1 the answer to a GET or
+	// OPTIONS request that announces a body, a handshake or a poll included, waits for that body, and
+	// only http.Server.ReadTimeout bounds this: a server with untrusted clients needs both.
+	// ReadTimeout does not end a poll that waits and has no body.
+	//
+	// engineio.NewServer copies the value with the transport, so a later change does not reach
+	// the server. A server without the bound, whose other values are those of an empty
+	// Options.Transports:
+	//
+	//	engineio.Options{Transports: []transport.Transport{
+	//		&polling.Transport{RequestBodyTimeout: -1},
+	//		&websocket.Transport{ReadBufferSize: 4 << 10},
+	//	}}
+	RequestBodyTimeout time.Duration
+
 	// DisableCORS, on the server, keeps every Access-Control-* header off the polling
 	// responses, the OPTIONS preflight included, whatever CheckOrigin returns, so that
 	// CORS headers written in front of the server stand. The Go client ignores it.

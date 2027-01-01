@@ -867,8 +867,9 @@ nsp.OnRaw(func(ctx context.Context, s *socketio.Socket, e socketio.RawEvent) err
   code of one session is thus bounded by its connected sockets, one per namespace, 65 ended
   ones and `MaxConcurrentConnects` tasks. Outbound limits apply across all
   namespaces sharing a transport.
-  A group counts until it is written, so everything emitted within one poll round trip has
-  to fit; Node has no limit here. With 1024 groups, bursts of 500 and of 1000 emits closed
+  A group takes one of the 1024 places until the writer takes it, and its bytes count until it is
+  written, so everything emitted within one poll round trip has to fit; Node has no limit here.
+  With 1024 groups, bursts of 500 and of 1000 emits closed
   0 of 20 sessions on polling and on websocket at round trips of 0, 20 and 100 ms, and
   bursts of 1100 over polling closed 19 of 20 at 20 ms and 10 of 20 at 100 ms. The byte
   budget is the memory bound. A packet that waits behind the CONNECT ack counts from its

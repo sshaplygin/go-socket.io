@@ -6,6 +6,7 @@ import (
 	"context"
 	"crypto/tls"
 	"errors"
+	"fmt"
 	"io"
 	"net"
 	"net/http"
@@ -97,8 +98,16 @@ func (t *Transport) maxBytes() int {
 	return payload.DefaultMaxPayload
 }
 
-// Dial creates a new client connection.
+// Dial is DialContext without a context that ends.
 func (t *Transport) Dial(u *url.URL, requestHeader http.Header) (transport.Conn, error) {
+	return t.DialContext(context.Background(), u, requestHeader)
+}
+
+// DialContext creates a new client connection. ctx and HandshakeTimeout, whichever ends first,
+// bound the TCP connect, the CONNECT to a proxy and the websocket handshake. When ctx ends, these
+// fail at once with a DialError that matches the error of ctx. NetDial and Proxy take no context:
+// DialContext returns once they have. The end of ctx has no effect on the connection returned.
+func (t *Transport) DialContext(ctx context.Context, u *url.URL, requestHeader http.Header) (transport.Conn, error) {
 	switch u.Scheme {
 	case "http":
 		u.Scheme = "ws"
@@ -137,8 +146,11 @@ func (t *Transport) Dial(u *url.URL, requestHeader http.Header) (transport.Conn,
 	}
 	d.Header = ws.HandshakeHeaderHTTP(header)
 
-	raw, br, _, err := d.Dial(context.Background(), u.String())
+	raw, br, _, err := d.Dial(ctx, u.String())
 	if err != nil {
+		if ended := ctx.Err(); ended != nil && !errors.Is(err, ended) {
+			err = fmt.Errorf("%w: %w", ended, err)
+		}
 		return nil, DialError{
 			error:    err,
 			Response: rejected,

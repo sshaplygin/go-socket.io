@@ -80,7 +80,8 @@ because `go test` exits 0 when a benchmark fails in a repetition after the first
 For v2, use `make -C v2 <target>`; `graph`, `freeze` and `fixtures` check its API
 contract, and `experiments` and `contrib` lint and test its standalone modules. `conformance` runs the
 official Engine.IO v4 and Socket.IO v5 test suites and cases of `socket.io-client` 4 against the
-v2 server under Node, and compares the handshake of a socket with that of `socket.io` 4, after
+v2 server under Node, compares the handshake of a socket with that of `socket.io` 4, and runs the
+v2 Go client against `socket.io` 4, after
 `conformance-deps` has installed the pinned npm packages. `examples`
 lints and tests `v2/_examples/admin` and `v2/_examples/observability` and compares the shared files of the other v2 examples,
 which do not build. `admin-browser` runs `v2/contrib/admin/browsertest`: the official Admin UI in a
@@ -122,7 +123,7 @@ build. The same changes, and those of `v2/_examples/`, set `examples_v2` for the
 Linux, part of `ci-ok`) on a full run, for every change under `v2/contrib/admin/` except Markdown and for a
 change of the code of a v2 package. `conformance_v2` selects the `conformance-v2`
 job (`make -C v2 conformance` on Linux, part of `ci-ok`) on a full run and when a change
-reaches `v2/internal/conformance`, which imports the v2 root package and `v2/engineio`. `browser_v1` selects the `test-v1-browser`
+reaches `v2/internal/conformance`, which imports the v2 root package, `v2/client` and `v2/engineio`. `browser_v1` selects the `test-v1-browser`
 job (`make test-browser BROWSER_COUNT=3` on Linux, Go stable, part of `ci-ok`, then
 `make bench-browser`, whose result goes to the job summary with no threshold; a failed
 benchmark step does not fail the job) on a
@@ -199,7 +200,7 @@ workflow exercises the report action with the collected benchmark samples.
 - The test packages of the packages that start goroutines (root, `client`,
   `adapter/redis`, `engineio`, `engineio/client`, `engineio/internal/session` and the
   polling, websocket and browser transports) and `internal/browsertest` fail when
-  library goroutines remain after cleanup, as does the root test package of v2; fixtures
+  library goroutines remain after cleanup, as do the root and `client` test packages of v2; fixtures
   must close clients and unblock callbacks.
 - Reproduce a bug with a behavioral test; verify concurrency changes with `-race`.
   Test observable contracts, failure paths and boundaries. Avoid tests that only

@@ -130,6 +130,23 @@ func ownLogging(t *testing.T, h slog.Handler) {
 	slog.SetDefault(slog.New(h))
 }
 
+// Sink, OwnLogging and Quiesce are for package socketio_test, which can import package client.
+type Sink struct{ sink }
+
+func NewSink(level slog.Level) Sink { return Sink{newSink(level)} }
+
+func (s Sink) Records() []map[string]string { return s.records() }
+func (s Sink) Find(message string, attrs ...string) []map[string]string {
+	return s.find(message, attrs...)
+}
+func (s Sink) Wait(t *testing.T, message string, attrs ...string) {
+	t.Helper()
+	s.wait(t, message, attrs...)
+}
+
+func OwnLogging(t *testing.T, h slog.Handler) { t.Helper(); ownLogging(t, h) }
+func Quiesce(t *testing.T)                    { t.Helper(); quiesce(t) }
+
 // loggingAdapter creates the in-memory adapter and writes a record as an adapter does.
 func loggingAdapter(ctx context.Context, n *Namespace) (Adapter, error) {
 	n.Logger().Debug("adapter: created", "nsp", n.Name())

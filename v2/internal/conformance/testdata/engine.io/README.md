@@ -30,10 +30,9 @@ of this directory, too.
 - The waits of 5 ms that the suites give the server to see a poll are 55 ms.
 - The test of the ping timeout polls 550 ms after the handshake, not 500: after 500 ms, `pingInterval`
   plus `pingTimeout`, the session ends in the same millisecond, on the Node server too.
-- Three tests of each suite may run up to six times, because their outcome depends on time or order the
-  server does not control: a poll 50 ms after the ping timeout, a
-  poll on another TCP connection just after the `UPGRADE`, and that `CLOSE`, which can overtake
-  the poll on a loaded machine in spite of the 55 ms. The output has a `retry` line with
+- Two tests of each suite may run up to six times, because their outcome depends on time the server
+  does not control: the poll after the ping timeout, and that `CLOSE`, which can overtake the poll on
+  a loaded machine in spite of the 55 ms. The output has a `retry` line with
   the error of each failed attempt. Every other test runs once.
 - The echo server queues the messages of a `POST` before the server answers it, and sends the queue
   with `WriteBatch` in the response to one poll, as the Socket.IO server does. The tests with

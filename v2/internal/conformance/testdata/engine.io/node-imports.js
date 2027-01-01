@@ -60,17 +60,14 @@ const { setTimeout: later } = globalThis;
 globalThis.setTimeout = (callback, delay, ...args) =>
   later(callback, delay === 5 || delay === 500 ? delay + 50 : delay, ...args);
 
-// The outcome of these tests depends on time or order the server does not control: a poll
-// sent 50 ms after the ping timeout, a poll sent on another TCP connection
-// just after the UPGRADE, and a CLOSE that has to arrive after a poll. Each suite has its own title for them. Every other test
-// runs once.
+// The outcome of these tests depends on time the server does not control: a poll sent 50 ms after
+// the ping timeout, and a CLOSE that has to arrive after a poll. Each suite has its own title for
+// them. Every other test runs once.
 const retried = new Set([
   "HTTP long-polling forcefully closes the session",
   "HTTP long-polling should forcefully close the session",
   "HTTP long-polling closes the session upon ping timeout",
   "HTTP long-polling should close the session upon ping timeout",
-  "upgrade ignores HTTP requests with same sid after upgrade",
-  "upgrade should ignore HTTP requests with same sid after upgrade",
 ]);
 
 export const mochaHooks = {

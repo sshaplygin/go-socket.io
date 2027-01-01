@@ -4,6 +4,8 @@ import (
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
+	"os"
 	"strings"
 	"testing"
 	"time"
@@ -16,9 +18,9 @@ import (
 )
 
 // TestServerWriteDeadlineClockStep: a step of the system clock after SetWriteDeadline does not move the
-// deadline of a response body, which is that of the same call on a net.Conn: one that has passed still
-// fails the answer to a POST and the last packet of a poll, and one that is an hour ahead lets both
-// through. A deadline without a monotonic reading, such as one that was built from a date, is an
+// deadline, which is that of the same call on a net.Conn: one that has passed still fails the answer to a
+// POST, the last packet of a poll and a writer that waits for a poll, and one that is an hour ahead
+// lets them through. A deadline without a monotonic reading, such as one that was built from a date, is an
 // instant of the wall clock.
 func TestServerWriteDeadlineClockStep(t *testing.T) {
 	const passed, ahead = -time.Second, time.Hour
@@ -40,7 +42,11 @@ func TestServerWriteDeadlineClockStep(t *testing.T) {
 	} {
 		t.Run(tc.name+"/POST", func(t *testing.T) {
 			conn := handshakeConn()
-			srv := httptest.NewServer(conn)
+			served := make(chan struct{})
+			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				defer close(served) // of the only request
+				conn.ServeHTTP(w, r)
+			}))
 			t.Cleanup(srv.Close)
 			t.Cleanup(func() { _ = conn.Close() })
 			go func() { // the reader of the session; it ends with conn
@@ -60,6 +66,14 @@ func TestServerWriteDeadlineClockStep(t *testing.T) {
 					_ = resp.Body.Close()
 				}
 				require.Error(t, err, "the answer was sent after its deadline")
+				var failed *url.Error
+				require.ErrorAs(t, err, &failed)
+				require.False(t, failed.Timeout(), "the connection has not ended: %v", err)
+				select {
+				case <-served: // so the error is that of the answer, not of the way to the server
+				case <-time.After(10 * time.Second):
+					t.Fatalf("the POST was not served: %v", err)
+				}
 				return
 			}
 			require.NoError(t, err, "the answer was not sent before its deadline")
@@ -92,6 +106,29 @@ func TestServerWriteDeadlineClockStep(t *testing.T) {
 				}
 			case <-time.After(10 * time.Second):
 				t.Fatal("the poll was not answered")
+			}
+		})
+		t.Run(tc.name+"/wait for a poll", func(t *testing.T) {
+			conn := handshakeConn()
+			t.Cleanup(func() { _ = conn.Close() })
+			require.NoError(t, conn.SetWriteDeadline(tc.deadline(t)))
+			waited := make(chan error, 1)
+			go func() {
+				_, err := conn.NextWriter(frame.String, packet.MESSAGE)
+				waited <- err
+			}()
+			if tc.sent { // else no poll comes: only the deadline ends the wait
+				go conn.ServeHTTP(httptest.NewRecorder(), pollRequest(http.MethodGet))
+			}
+			select {
+			case err := <-waited:
+				if tc.sent {
+					require.NoError(t, err)
+				} else {
+					require.ErrorIs(t, err, os.ErrDeadlineExceeded)
+				}
+			case <-time.After(10 * time.Second):
+				t.Fatal("NextWriter has not returned")
 			}
 		})
 	}

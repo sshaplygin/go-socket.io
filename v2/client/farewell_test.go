@@ -49,7 +49,7 @@ type farewell struct {
 	body string
 	last bool // the client has the 400 before it gets a byte of body
 
-	answer chan string   // to the poll that waits
+	answer chan string   // to the poll that waits; without a buffer, so no POST fails before there is one
 	read   func()        // called when the client has read body to its end
 	whole  chan struct{} // which closes it
 	failed chan struct{} // closed when the client has the 400
@@ -121,7 +121,7 @@ func TestFarewell(t *testing.T) {
 		noLeak(t)
 		f := &farewell{
 			body: "2\x1e" + strings.Repeat("42[\"e\"]\x1e", events) + end, last: last, // a PONG cannot be sent any more
-			answer: make(chan string, 1), whole: make(chan struct{}), failed: make(chan struct{}),
+			answer: make(chan string), whole: make(chan struct{}), failed: make(chan struct{}),
 		}
 		f.read = sync.OnceFunc(func() { close(f.whole) })
 		ts := httptest.NewServer(f)
@@ -327,8 +327,9 @@ func TestSilentSession(t *testing.T) {
 }
 
 // proxied is a server over polling whose POST with the event "fail" gets 502, as from a proxy, while
-// the server is well and the poll waits.
+// the server is well and the poll waits. The client sends no poll after such a POST.
 type proxied struct {
+	waits    chan struct{} // received from while a poll waits; the tests fail a POST of their last session only
 	mu       sync.Mutex
 	sessions int
 	answers  map[string]chan string // to the polls, by session
@@ -368,6 +369,7 @@ func (s *proxied) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			case "40":
 				answers <- `40{"sid":"` + sid + `"}`
 			case `42["fail"]`:
+				<-s.waits
 				w.WriteHeader(http.StatusBadGateway)
 				return
 			default:
@@ -376,10 +378,15 @@ func (s *proxied) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		}
 		_, _ = io.WriteString(w, "ok")
 	default:
-		select {
-		case body := <-answers:
-			_, _ = io.WriteString(w, body)
-		case <-r.Context().Done():
+		for {
+			select {
+			case s.waits <- struct{}{}:
+			case body := <-answers:
+				_, _ = io.WriteString(w, body)
+				return
+			case <-r.Context().Done():
+				return
+			}
 		}
 	}
 }
@@ -390,7 +397,7 @@ func (s *proxied) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 func TestFailedPost(t *testing.T) {
 	run := func(t *testing.T) (*proxied, *fixture, calls, chan string) {
 		noLeak(t)
-		s := &proxied{answers: make(map[string]chan string), got: make(chan string, 64)}
+		s := &proxied{waits: make(chan struct{}), answers: make(map[string]chan string), got: make(chan string, 64)}
 		ts := httptest.NewServer(s)
 		t.Cleanup(ts.Close)
 		f := &fixture{t: t, cl: dialer(t, ts.URL, patient{&polling.Transport{Client: &http.Client{}}}, at(time.Millisecond))}
@@ -529,7 +536,7 @@ func TestSilentConnectError(t *testing.T) {
 // OnConnect has failed.
 func TestFailedPostConnectError(t *testing.T) {
 	noLeak(t)
-	s := &proxied{answers: make(map[string]chan string), got: make(chan string, 64)}
+	s := &proxied{waits: make(chan struct{}), answers: make(map[string]chan string), got: make(chan string, 64)}
 	ts := httptest.NewServer(s)
 	t.Cleanup(ts.Close)
 	f := &fixture{t: t, cl: dialer(t, ts.URL, patient{&polling.Transport{Client: &http.Client{}}}, at(time.Millisecond))}

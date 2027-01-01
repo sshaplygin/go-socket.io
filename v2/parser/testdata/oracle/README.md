@@ -12,11 +12,14 @@ its dependency hashes in `package-lock.json`. It drives the real Node `Encoder` 
   Node's bytes, then decode again in Node to the same value;
 - three Go-origin packets are decoded by Node and compared with Node's encoding;
 - fifteen malformed messages must be rejected by both; two are accepted by Node and
-  rejected by Go on purpose, and three are accepted by Go and rejected by Node (an event
-  and an acknowledgement of 101 elements, a message with attachments of 102 levels), as
-  described in the
+  rejected by Go on purpose, and four are accepted by Go and rejected by Node (an event
+  and an acknowledgement of 101 elements, a message with attachments of 102 levels, and
+  one of 101 levels whose deepest array holds `1`), as described in the
   [v2 codec deviations](../../../../docs/V2_PROTOCOL.md#implemented-in-v2-socketio-protocol-v5-wire-codec);
   six cover the byte, attachment-count and depth limits;
+- three messages with attachments at the depth limit of Node are accepted by both, by Go
+  with `MaxDepth` 101: 100 levels around a `1`, and 101 levels whose deepest array is empty
+  or holds only `0`, `null`, `false` and `""`;
 - four CONNECT and DISCONNECT packets whose namespace ends without a comma give the same
   namespace in both.
 

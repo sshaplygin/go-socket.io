@@ -43,11 +43,20 @@ const stricter = [
  {envelope:'39007199254740992[]'},
 ];
 // Node refuses these by the limits of its parser, which Go does not have: 100 elements of an
-// event or an acknowledgement, and 100 levels below the array of a message with attachments.
+// event or an acknowledgement, and, in a message with attachments, a value other than 0, null,
+// false and "" inside more than 100 arrays and objects, the array of the message included.
+const deep=(levels,leaf)=>'51-["x",{"_placeholder":true,"num":0},'+'['.repeat(levels-1)+leaf+']'.repeat(levels-1)+']';
 const looser = [
  {envelope:'2'+JSON.stringify(['x',...Array(100).fill(0)])},
  {envelope:'31'+JSON.stringify(Array(101).fill(0))},
- {envelope:'51-["x",{"_placeholder":true,"num":0},'+'['.repeat(101)+']'.repeat(101)+']',attachments:['AA=='],limits:{MaxDepth:102}},
+ {envelope:deep(102,''),attachments:['AA=='],limits:{MaxDepth:102}},
+ {envelope:deep(101,'1'),attachments:['AA=='],limits:{MaxDepth:101}},
+];
+// Where that depth limit of Node ends: both take these with MaxDepth 101 in Go.
+const deepest = [
+ {envelope:deep(100,'1'),attachments:['AA=='],limits:{MaxDepth:101}},
+ {envelope:deep(101,''),attachments:['AA=='],limits:{MaxDepth:101}},
+ {envelope:deep(101,'0,null,false,""'),attachments:['AA=='],limits:{MaxDepth:101}},
 ];
 const noComma = [{envelope:'0/admin'}, {envelope:'1/admin'}, {envelope:'0/'}, {envelope:'0/admin{"a":1}'}];
 const limits = [
@@ -63,7 +72,7 @@ const goOrigins = [
  {packet:{type:2,namespace:'/',id:7,data:['go-event',{one:1},[2,3]]},attachments:[],expected:{type:2,nsp:'/',id:7,data:['go-event',{one:1},[2,3]]}},
  {packet:{type:3,namespace:'/go',id:42,data:[null,{_placeholder:true,num:0}]},attachments:['AP8='],expected:{type:3,nsp:'/go',id:42,data:[null,Buffer.from([0,255])]}},
 ];
-const all=[...requests,...invalid,...stricter,...limits,...looser,...noComma,...goOrigins];
+const all=[...requests,...invalid,...stricter,...limits,...looser,...deepest,...noComma,...goOrigins];
 const looserAt=requests.length+invalid.length+stricter.length+limits.length;
 const proc=spawnSync('go',['run','./parser/testdata/oracle'],{cwd:fileURLToPath(new URL('../../..',import.meta.url)),input:JSON.stringify(all),encoding:'utf8',timeout:120000,maxBuffer:8<<20});
 assert.equal(proc.status,0,proc.stderr || String(proc.error));
@@ -87,6 +96,10 @@ for (let i=0;i<looser.length;i++) {
  const r=results[looserAt+i];assert.equal(r.error,undefined,JSON.stringify(r));assert.equal(r.envelope,looser[i].envelope);
  assert.throws(()=>decode(looser[i]),looser[i].envelope.slice(0,40));
 }
+for (let i=0;i<deepest.length;i++) {
+ const r=results[looserAt+looser.length+i];assert.equal(r.error,undefined,JSON.stringify(r));assert.equal(r.envelope,deepest[i].envelope);
+ assert.ok(decode(deepest[i]),deepest[i].envelope.slice(-120));
+}
 // Go writes the comma that these leave out.
 for (let i=0;i<noComma.length;i++) {
  const r=results[results.length-goOrigins.length-noComma.length+i];assert.equal(r.error,undefined);
@@ -99,4 +112,4 @@ for (let i=0;i<goOrigins.length;i++) {
  assert.deepEqual(normalize(decoded.data),normalize(expected.data));
  const [envelope,...bins]=encoder.encode(expected);assert.equal(r.envelope,envelope);assert.deepEqual(r.attachments,bins.map(b=>b.toString('base64')));
 }
-console.log(`${goOrigins.length} Go-origin packets, ${requests.length} Node→Go→Node message groups, ${invalid.length} shared invalid cases, ${stricter.length} cases that only Go refuses, ${looser.length} that only Node refuses, ${limits.length} limit/count cases, ${noComma.length} namespaces without a comma: PASS`);
+console.log(`${goOrigins.length} Go-origin packets, ${requests.length} Node→Go→Node message groups, ${invalid.length} shared invalid cases, ${stricter.length} cases that only Go refuses, ${looser.length} that only Node refuses, ${deepest.length} at the depth limit of Node, ${limits.length} limit/count cases, ${noComma.length} namespaces without a comma: PASS`);

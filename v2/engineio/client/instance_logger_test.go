@@ -6,6 +6,7 @@ import (
 	"log/slog"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
 	"testing"
 	"time"
 
@@ -19,6 +20,7 @@ import (
 	"github.com/sshaplygin/go-socket.io/v2/engineio/transport"
 	"github.com/sshaplygin/go-socket.io/v2/engineio/transport/polling"
 	"github.com/sshaplygin/go-socket.io/v2/engineio/transport/websocket"
+	"github.com/sshaplygin/go-socket.io/v2/internal/eio"
 	"github.com/sshaplygin/go-socket.io/v2/logger"
 )
 
@@ -42,19 +44,32 @@ func (h closingHandler) Handle(_ context.Context, r slog.Record) error {
 func (h closingHandler) WithAttrs([]slog.Attr) slog.Handler { return h }
 func (h closingHandler) WithGroup(string) slog.Handler      { return h }
 
+// patient is package polling with a minute in place of a second for the CLOSE packet, which has to
+// leave however slow the machine is.
+type patient struct{ transport.Transport }
+
+func (p patient) Dial(u *url.URL, header http.Header) (transport.Conn, error) {
+	conn, err := p.Transport.Dial(u, header)
+	if err == nil {
+		eio.SetCloseTimeout(conn, time.Minute)
+	}
+	return conn, err
+}
+
 // TestInstanceLoggerReentrant: a handler can close the polling client whose failed POST, of a
 // message or of the CLOSE packet, it handles.
 func TestInstanceLoggerReentrant(t *testing.T) {
 	for _, tc := range []struct {
 		msg string
+		tr  transport.Transport
 		end func(t *testing.T, c engineio.Conn)
 	}{
-		{"engineio: post request failed", func(t *testing.T, c engineio.Conn) {
+		{"engineio: post request failed", polling.Default, func(t *testing.T, c engineio.Conn) {
 			w, err := c.NextWriter(frame.String)
 			require.NoError(t, err)
 			_ = w.Close()
 		}},
-		{"engineio: send close packet failed", func(_ *testing.T, c engineio.Conn) { go func() { _ = c.Close() }() }},
+		{"engineio: send close packet failed", patient{polling.Default}, func(_ *testing.T, c engineio.Conn) { go func() { _ = c.Close() }() }},
 	} {
 		t.Run(tc.msg, func(t *testing.T) {
 			opened := make(chan struct{}, 1)
@@ -73,7 +88,7 @@ func TestInstanceLoggerReentrant(t *testing.T) {
 			defer ts.Close()
 
 			h := closingHandler{tc.msg, make(chan engineio.Conn, 1), make(chan struct{})}
-			cl, err := (&Dialer{Logger: slog.New(h), Transports: []transport.Transport{polling.Default}}).Dial(ts.URL, nil)
+			cl, err := (&Dialer{Logger: slog.New(h), Transports: []transport.Transport{tc.tr}}).Dial(ts.URL, nil)
 			require.NoError(t, err)
 			h.conns <- cl
 			tc.end(t, cl)

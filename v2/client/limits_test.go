@@ -374,6 +374,9 @@ func (f *fixture) taken(n int) {
 // completes acknowledgements.
 func TestClientBlocked(t *testing.T) {
 	overTransports(t, func(t *testing.T, tr transport.Transport) {
+		if _, ok := tr.(*polling.Transport); ok {
+			tr = patient{tr} // the server learns of the end from the CLOSE, its ping timeout is a minute
+		}
 		pongs := make(chan struct{}, 4096)
 		f := start(t, tr, engineio.Options{
 			PingInterval: 5 * time.Millisecond, PingTimeout: time.Minute,

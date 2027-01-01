@@ -394,10 +394,11 @@ func (s *Server) newSession(hs *handshake, conn transport.Conn, reqTransport str
 // is resolved into the copy. Other transports are used as given.
 func serverTransports(opts *Options) []transport.Transport {
 	var maxPayload int
-	var writeTimeout time.Duration
+	var writeTimeout, bodyTimeout time.Duration
 	var disableCORS bool
 	if opts != nil {
 		maxPayload, writeTimeout = max(opts.MaxPayload, 0), max(opts.WriteTimeout, 0)
+		bodyTimeout = max(opts.RequestBodyTimeout, 0)
 		disableCORS = opts.DisableCORS
 	}
 	trs := opts.getTransport()
@@ -413,6 +414,7 @@ func serverTransports(opts *Options) []transport.Transport {
 				c.CheckOrigin = func(*http.Request) bool { return false } // no CORS headers
 			}
 			c.MaxPayload, c.WriteTimeout = override(c.MaxPayload, maxPayload), override(c.WriteTimeout, writeTimeout)
+			c.RequestBodyTimeout = override(c.RequestBodyTimeout, bodyTimeout)
 			c.DisableCORS = c.DisableCORS || disableCORS
 			out[i] = &c
 		case *websocket.Transport:

@@ -62,6 +62,19 @@ type Options struct {
 	// NewServer treats it as zero.
 	WriteTimeout time.Duration
 
+	// RequestBodyTimeout, when positive, replaces the RequestBodyTimeout of the server's
+	// polling transport, also a negative one, as WriteTimeout does: how long the body of a
+	// polling POST can take to arrive. A body that is not complete then is answered with
+	// HTTP 408 and closes the session with reason "transport error". A longer limit does not
+	// keep a session whose client sends no PONG while the body arrives: the ping timeout ends
+	// it first, as polling.Transport.RequestBodyTimeout says. It bounds no request
+	// with another method, for which polling.Transport.RequestBodyTimeout names
+	// http.Server.ReadTimeout, and nothing on websocket. Zero keeps the transport value, 30 s
+	// by default as on the Node server; Normalize rejects a negative value and NewServer
+	// treats it as zero. Only a negative polling.Transport.RequestBodyTimeout, with zero here,
+	// disables the bound.
+	RequestBodyTimeout time.Duration
+
 	// DisableCORS, when true, sets DisableCORS on the server's polling transport: no
 	// polling response, the OPTIONS preflight included, carries an Access-Control-*
 	// header, whatever CheckOrigin returns. The websocket origin check is unchanged.
@@ -113,8 +126,8 @@ type Options struct {
 const maxPreviewBytes = 256
 
 // Normalize validates a copy of the options: the observer fields, and PingInterval, PingTimeout,
-// UpgradeTimeout, MaxPayload and WriteTimeout, which must not be negative. It fills no default, does not invoke user
-// callbacks, resolve loggers or change the application default logger.
+// UpgradeTimeout, MaxPayload, WriteTimeout and RequestBodyTimeout, which must not be negative. It fills
+// no default, does not invoke user callbacks, resolve loggers or change the application default logger.
 func (c Options) Normalize() (Options, error) {
 	if c.PayloadPreviewBytes < 0 || c.PayloadPreviewBytes > maxPreviewBytes {
 		return Options{}, fmt.Errorf("engineio: PayloadPreviewBytes %d outside 0..%d", c.PayloadPreviewBytes, maxPreviewBytes)
@@ -133,6 +146,9 @@ func (c Options) Normalize() (Options, error) {
 	}
 	if c.WriteTimeout < 0 {
 		return Options{}, fmt.Errorf("engineio: negative WriteTimeout %v", c.WriteTimeout)
+	}
+	if c.RequestBodyTimeout < 0 {
+		return Options{}, fmt.Errorf("engineio: negative RequestBodyTimeout %v", c.RequestBodyTimeout)
 	}
 	return c, nil
 }

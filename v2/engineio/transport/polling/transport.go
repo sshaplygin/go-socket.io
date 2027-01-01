@@ -78,7 +78,14 @@ type Transport struct {
 	// replace http.Server.ReadTimeout, which would otherwise cut a shorter upload. They apply only when
 	// the ResponseWriter supports SetReadDeadline through http.ResponseController: with a wrapper
 	// without an Unwrap method http.Server.ReadTimeout alone bounds the read, and nothing when it is
-	// zero. engineio.NewServer copies the value with the transport, so a later change does not reach
+	// zero.
+	//
+	// RequestBodyTimeout bounds the bodies of POSTs only. Over HTTP/1.1 the answer to a GET or
+	// OPTIONS request that announces a body, a handshake or a poll included, waits for that body, and
+	// only http.Server.ReadTimeout bounds this: a server with untrusted clients needs both.
+	// ReadTimeout does not end a poll that waits and has no body.
+	//
+	// engineio.NewServer copies the value with the transport, so a later change does not reach
 	// the server. A server without the bound, whose other values are those of an empty
 	// Options.Transports:
 	//

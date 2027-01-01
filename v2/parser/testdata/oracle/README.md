@@ -1,18 +1,20 @@
 # Node oracle for the Socket.IO v5 codec
 
 `verify.mjs` checks the codec in `parser/` against the official
-[`socket.io-parser@4.2.7`](https://www.npmjs.com/package/socket.io-parser/v/4.2.7), pinned with
+[`socket.io-parser@4.2.8`](https://www.npmjs.com/package/socket.io-parser/v/4.2.8), pinned with
 its dependency hashes in `package-lock.json`. It drives the real Node `Encoder` and
 `Decoder` (protocol version asserted to be 5) and a Go bridge, `main.go`, that calls
 `parser.Encode` and `parser.Decode`:
 
-- fourteen Node-origin messages (auth, namespaces, Unicode, numeric event names, ACK
+- fifteen Node-origin messages (auth, namespaces, Unicode, numeric event names, ACK
   success and error arrays, IDs zero and 2^53-1, nested binary values, empty buffers,
-  binary ACKs) are decoded and re-encoded by Go and must equal Node's bytes, then decode
-  again in Node to the same value;
+  binary ACKs, an event of 100 elements) are decoded and re-encoded by Go and must equal
+  Node's bytes, then decode again in Node to the same value;
 - three Go-origin packets are decoded by Node and compared with Node's encoding;
-- eleven malformed messages must be rejected by both; six are accepted by Node and
-  rejected by Go on purpose, as described in the
+- fifteen malformed messages must be rejected by both; two are accepted by Node and
+  rejected by Go on purpose, and three are accepted by Go and rejected by Node (an event
+  and an acknowledgement of 101 elements, a message with attachments of 102 levels), as
+  described in the
   [v2 codec deviations](../../../../docs/V2_PROTOCOL.md#implemented-in-v2-socketio-protocol-v5-wire-codec);
   six cover the byte, attachment-count and depth limits;
 - four CONNECT and DISCONNECT packets whose namespace ends without a comma give the same

@@ -20,6 +20,7 @@ const packets = [
  {type:4,nsp:'/',data:'denied'},
  {type:2,nsp:'/bin',id:3,data:['file',Buffer.from([0,4,255]),{deep:[Buffer.alloc(0),Buffer.from('世界')]}]},
  {type:3,nsp:'/',id:5,data:[null,{result:Buffer.from([255,0])}]},
+ {type:2,nsp:'/',data:['most',...Array(99).fill(0)]}, // 100 elements, the most that Node takes
 ];
 function normalize(v) {
  if (Buffer.isBuffer(v)) return {$binary:v.toString('base64')};
@@ -34,12 +35,19 @@ const invalid = [
  {envelope:'51-["x",{"_placeholder":true,"num":1}]',attachments:['AA==']},
  {envelope:'51-["x",{"_placeholder":true,"num":-1}]',attachments:['AA==']},
  {envelope:'2["x",'},
+ {envelope:'2'}, {envelope:'3'}, {envelope:'4'},
+ {envelope:'51-["x",{"_placeholder":true,"num":0.5}]',attachments:['AA==']},
 ];
 const stricter = [
- {envelope:'2'}, {envelope:'3'}, {envelope:'4'},
  {envelope:'51.0-["x",{"_placeholder":true,"num":0}]',attachments:['AA==']},
- {envelope:'51-["x",{"_placeholder":true,"num":0.5}]',attachments:['AA==']},
  {envelope:'39007199254740992[]'},
+];
+// Node refuses these by the limits of its parser, which Go does not have: 100 elements of an
+// event or an acknowledgement, and 100 levels below the array of a message with attachments.
+const looser = [
+ {envelope:'2'+JSON.stringify(['x',...Array(100).fill(0)])},
+ {envelope:'31'+JSON.stringify(Array(101).fill(0))},
+ {envelope:'51-["x",{"_placeholder":true,"num":0},'+'['.repeat(101)+']'.repeat(101)+']',attachments:['AA=='],limits:{MaxDepth:102}},
 ];
 const noComma = [{envelope:'0/admin'}, {envelope:'1/admin'}, {envelope:'0/'}, {envelope:'0/admin{"a":1}'}];
 const limits = [
@@ -55,7 +63,8 @@ const goOrigins = [
  {packet:{type:2,namespace:'/',id:7,data:['go-event',{one:1},[2,3]]},attachments:[],expected:{type:2,nsp:'/',id:7,data:['go-event',{one:1},[2,3]]}},
  {packet:{type:3,namespace:'/go',id:42,data:[null,{_placeholder:true,num:0}]},attachments:['AP8='],expected:{type:3,nsp:'/go',id:42,data:[null,Buffer.from([0,255])]}},
 ];
-const all=[...requests,...invalid,...stricter,...limits,...noComma,...goOrigins];
+const all=[...requests,...invalid,...stricter,...limits,...looser,...noComma,...goOrigins];
+const looserAt=requests.length+invalid.length+stricter.length+limits.length;
 const proc=spawnSync('go',['run','./parser/testdata/oracle'],{cwd:fileURLToPath(new URL('../../..',import.meta.url)),input:JSON.stringify(all),encoding:'utf8',timeout:120000,maxBuffer:8<<20});
 assert.equal(proc.status,0,proc.stderr || String(proc.error));
 const results=JSON.parse(proc.stdout);assert.equal(results.length,all.length);
@@ -70,10 +79,14 @@ for(let i=0;i<requests.length;i++) {
  assert.deepEqual(r.data,normalize(packets[i].data));
  const decoded=decode(r);assert.ok(decoded);assert.equal(decoded.type,packets[i].type);assert.equal(decoded.nsp,packets[i].nsp);assert.equal(decoded.id,packets[i].id);assert.deepEqual(normalize(decoded.data),normalize(packets[i].data));
 }
-for(let i=requests.length;i<results.length-goOrigins.length-noComma.length;i++) assert.ok(results[i].error,JSON.stringify(all[i]));
+for(let i=requests.length;i<looserAt;i++) assert.ok(results[i].error,JSON.stringify(all[i]));
 for(const r of invalid) assert.throws(()=>decode(r),JSON.stringify(r));
 // These are intentional policy differences, checked against the actual Node decoder.
 for(const r of stricter) assert.ok(decode(r),JSON.stringify(r));
+for (let i=0;i<looser.length;i++) {
+ const r=results[looserAt+i];assert.equal(r.error,undefined,JSON.stringify(r));assert.equal(r.envelope,looser[i].envelope);
+ assert.throws(()=>decode(looser[i]),looser[i].envelope.slice(0,40));
+}
 // Go writes the comma that these leave out.
 for (let i=0;i<noComma.length;i++) {
  const r=results[results.length-goOrigins.length-noComma.length+i];assert.equal(r.error,undefined);
@@ -86,4 +99,4 @@ for (let i=0;i<goOrigins.length;i++) {
  assert.deepEqual(normalize(decoded.data),normalize(expected.data));
  const [envelope,...bins]=encoder.encode(expected);assert.equal(r.envelope,envelope);assert.deepEqual(r.attachments,bins.map(b=>b.toString('base64')));
 }
-console.log(`${goOrigins.length} Go-origin packets, ${requests.length} Node→Go→Node message groups, ${invalid.length} shared invalid cases, ${stricter.length} strictness differences, ${limits.length} limit/count cases, ${noComma.length} namespaces without a comma: PASS`);
+console.log(`${goOrigins.length} Go-origin packets, ${requests.length} Node→Go→Node message groups, ${invalid.length} shared invalid cases, ${stricter.length} cases that only Go refuses, ${looser.length} that only Node refuses, ${limits.length} limit/count cases, ${noComma.length} namespaces without a comma: PASS`);

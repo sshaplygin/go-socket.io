@@ -1,7 +1,7 @@
 {
   "schema": 1,
   "adapter": "2.5.5",
-  "parser": "4.2.7",
+  "parser": "4.2.8",
   "cases": [
     {
       "name": "empty",

@@ -211,8 +211,9 @@ are recorded in Git commits and PRs; see the [contribution policy](../CONTRIBUTI
   when the socket ends; `Socket.Connected`; `Socket.Disconnect`, which sends a DISCONNECT
   behind the packets already sent, also past a full queue, and leaves the session open;
   `Socket.SendPacket` for events without an acknowledgement.
-- `Options.OutboundQueueGroups` and `OutboundQueueBytes` bound what a session has queued
-  and not written; a packet over them returns `ErrWriteBufferFull` and closes the session.
+- `Options.OutboundQueueGroups` bounds the messages of a session that wait to be written, and
+  `OutboundQueueBytes` the bytes of these and of those being written; a packet over them returns
+  `ErrWriteBufferFull` and closes the session.
   A polling response holds whole messages up to 1 MiB less 1 KiB. A message with an envelope
   or attachment over `Engine.MaxPayload` returns `ErrMessageTooLarge` over every transport
   and leaves the session open. An inbound packet over
@@ -675,13 +676,13 @@ are recorded in Git commits and PRs; see the [contribution policy](../CONTRIBUTI
 
 ### Fixed
 
-- A polling client that had read a response of 1023 messages or more, with the default options, and
-  answered at once lost its session with `write buffer full`, and with it its sockets of all namespaces:
-  a client that connected again when it read the DISCONNECT, or that sent an event with an
-  acknowledgement. The messages counted towards `Options.OutboundQueueGroups` until the write of the
-  response had returned, which can be after the client has read it. The option now bounds the messages
-  that wait to be written; those being written take no place. `OutboundQueueBytes` counts a message
-  until it is written, as before.
+- A polling client that answered at once when it had read a response that filled the queue could lose
+  its session with `write buffer full`, also with the default options, and with it its sockets of all
+  namespaces. It did so with a CONNECT after it read the DISCONNECT, with an event whose handler
+  answers, or with a CONNECT whose `OnConnect` sends messages. Before, the messages of the response kept
+  their places in `Options.OutboundQueueGroups` until its write had returned, which can be after the
+  client has read it. The option now bounds the messages that wait to be written; those being written
+  take no place. `OutboundQueueBytes` counts a message until it is written, as before.
 - A websocket write that fails on one connection no longer closes others. Before, after a message of 65532
   bytes (the type byte of a text message included) could not be written, for example because the client was
   gone, did not read within `WriteTimeout` or was disconnected by the server during the write, messages of

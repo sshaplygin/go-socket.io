@@ -761,6 +761,14 @@ are recorded in Git commits and PRs; see the [contribution policy](../CONTRIBUTI
 
 ### Fixed
 
+- A step of the system clock, by NTP or when it is set by hand, no longer moves the deadlines that the
+  Engine.IO server keeps. After a step forward past the read deadline of a session, a lost connection was
+  recorded as `ping timeout` in place of `transport error` or `transport close`; after a step back, a read
+  that had reached that deadline was recorded as `transport error`. The same step moved the bound of a POST
+  that arrived when an upgrade had just replaced the polling connection, and, for code that calls
+  `SetWriteDeadline` on a connection of the polling transport itself, the end of a response body, which
+  failed early or went on until `WriteTimeout`. A deadline whose `time.Time` has no monotonic reading, such
+  as one that was built from a date, is still an instant of the system clock.
 - A negative `PingInterval` or `PingTimeout` of `engineio.Options`: `Normalize`, and with it
   `socketio.NewServer`, returns an error, and `engineio.NewServer` treats it as zero, as for the other limits.
   The `OPEN` packet had the negative value, with which no client stays connected.

@@ -400,7 +400,8 @@ is in [its README](../v2/internal/conformance/testdata/socket.io-protocol/README
   and then the DISCONNECT, as `disconnect()` in the `connection` handler of Node does.
 - `Socket.Disconnect` sends a DISCONNECT behind the packets already sent. A client that
   sends a CONNECT when it reads the DISCONNECT is connected again, also when the packets before
-  it had filled `Options.OutboundQueueGroups`.
+  it had filled `Options.OutboundQueueGroups`; the godoc of `Options` has the exception for an
+  `OutboundQueueBytes` near the size of one response or of `MaxEventBytes`.
 - `Socket.Close` sends every connected namespace of the client a DISCONNECT behind the packets
   already sent and then closes the connection, as `disconnect(true)` of Node does. The client
   gets `io server disconnect` in each and does not connect again by itself. From the call on, a

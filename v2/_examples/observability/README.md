@@ -30,7 +30,8 @@ from jsDelivr, so it needs network access.
 own, whose records have the address in `server`; the metrics are those of the process.
 
 The variables `OTEL_EXPORTER_OTLP_...` configure the exporter of the traces, whose default is the
-collector on port 4318. `COLLECTOR_PORT` and `JAEGER_PORT` change the ports that Docker opens:
+collector on port 4318. At the end the program sends the traces that are left: when it cannot, because
+there is no collector, it ends after 10 s with that error. `COLLECTOR_PORT` and `JAEGER_PORT` change the ports that Docker opens:
 
 ```sh
 COLLECTOR_PORT=14318 JAEGER_PORT=26686 docker compose up -d

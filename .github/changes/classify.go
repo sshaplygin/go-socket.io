@@ -322,7 +322,7 @@ func (d *decision) path(status, name string, before, after []byte) {
 		// malformed +build line, must fail there and not only in the skipped example build)
 		// and scans every _examples/*/ module with govulncheck (make vuln, whose result
 		// depends on the code that reaches a vulnerable symbol, not only on the module files).
-		// make vuln of lint-v2 scans the v2 examples; what they reach depends on the code.
+		// make vuln of lint-v2 scans the v2 examples that build; what they reach depends on the code.
 		if mod == v1 && isGo || mod == v2 && isGo && !same || vulnInput(rel) {
 			d.lint(mod, name)
 		}

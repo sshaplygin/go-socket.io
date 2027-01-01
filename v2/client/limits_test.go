@@ -137,6 +137,8 @@ func TestClientLimits(t *testing.T) {
 			calls.expect(t, "connect")
 			f.queued(0)
 			reopen := g.shut()
+			require.NoError(t, f.cl.SendPacket(bg, event(`["written"]`)))
+			f.taken(0) // the writer has it, and it takes no place
 			for i := range 3 {
 				require.NoError(t, f.cl.SendPacket(bg, event(fmt.Sprintf(`["n",%d]`, i))))
 			}
@@ -149,6 +151,29 @@ func TestClientLimits(t *testing.T) {
 				require.Equal(t, "closed", p.next(), "the queue is discarded")
 			}
 			reopen() // after the close: the message that the writer holds could be before it
+		})
+
+		// An emit that waits for its namespace has the places of one on the session: the message
+		// that the writer has taken takes none of them.
+		t.Run("outbound queue, held beside a write", func(t *testing.T) {
+			g := &gated{Transport: tr}
+			g.shut()()
+			f := start(t, g, engineio.Options{}, WithWriteBufferSize(1), WithReconnection(false))
+			b := f.cl.Socket("/b")
+			p := f.connect("a")
+			f.queued(0)
+			reopen := g.shut()
+			t.Cleanup(reopen)
+			require.NoError(t, f.cl.SendPacket(bg, event(`["written"]`)))
+			f.taken(0)
+			require.NoError(t, b.SendPacket(bg, event(`["held"]`)))
+			require.ErrorIs(t, b.SendPacket(bg, event(`["over"]`)), socketio.ErrWriteBufferFull)
+			reopen()
+			require.Equal(t, `2["written"]`, p.next())
+			p.open(b, "b")
+			require.Equal(t, `2/b,["held"]`, p.next())
+			p.works(f.cl.Socket("/"), b)
+			require.Empty(t, f.log.all())
 		})
 
 		t.Run("requests", func(t *testing.T) {

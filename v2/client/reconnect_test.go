@@ -379,6 +379,8 @@ func TestReconnectBudget(t *testing.T) {
 		f.queued(0)
 		reopen := g.shut()
 		require.NoError(t, f.cl.SendPacket(bg, event(`["lost"]`)))
+		f.taken(0) // the writer has it, and it takes no place
+		require.NoError(t, f.cl.SendPacket(bg, event(`["lost"]`)))
 		require.ErrorIs(t, f.cl.SendPacket(bg, event(`["lost"]`)), socketio.ErrWriteBufferFull)
 		require.NoError(t, f.cl.SendPacket(bg, event(`["held"]`)), "before the CONNECT of the next session needs the budget")
 		close(next)

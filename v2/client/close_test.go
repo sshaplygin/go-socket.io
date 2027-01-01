@@ -336,6 +336,8 @@ func TestClientExit(t *testing.T) {
 		f.queued(0)
 		t.Cleanup(g.shut())
 		f.log.watch("socketio: unhandled error", runtime.Goexit)
+		require.NoError(t, f.cl.SendPacket(bg, event(`["written"]`)))
+		f.taken(0) // the writer has it, and it takes no place
 		require.NoError(t, f.cl.SendPacket(bg, event(`["one"]`)))
 		done := make(chan struct{})
 		go func() {

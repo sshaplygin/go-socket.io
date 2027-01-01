@@ -19,8 +19,10 @@ type Group interface {
 	Messages() []payload.Packet
 }
 
-// Queue is the bounded queue of the groups of one session. A group counts towards both budgets
-// from Push until Done, and a reservation from Hold until Settle.
+// Queue is the bounded queue of the groups of one session. A group counts towards the budget of
+// groups from Push until Take, and towards that of bytes until Done: the peer can have read and
+// answered a group that is being written, and what follows its answer finds no place taken by
+// that group. A reservation counts towards both from Hold until Settle.
 //
 // The queue is open, then sealed, finished and closed, or closed directly. The methods can be
 // called concurrently and block on nothing, except Wait. One goroutine, the writer of the
@@ -35,7 +37,8 @@ type Queue interface {
 	// written, and g fits beside the reservations, it queues nothing and returns
 	// socketio.ErrVolatileDropped. It never closes the queue.
 	PushVolatile(g Group) error
-	// Hold reserves the budget of one group of size bytes, which Settle returns. Its errors are
+	// Hold reserves the budget of one group of size bytes, which Settle returns. It fits when Push
+	// of such a group would: the groups being written count with their bytes only. Its errors are
 	// those of Push, but a group that does not fit changes nothing: a client that has no session
 	// has none to end.
 	Hold(size int) error
@@ -54,7 +57,8 @@ type Queue interface {
 	Wait() bool
 	// Take returns the next group, or nothing when the queue was closed since Wait.
 	Take() []Group
-	// Done returns the budget of the groups of Take and tells whether they are written.
+	// Done returns the bytes of the groups of Take, whose places Take has returned, and tells
+	// whether they are written.
 	Done(groups []Group, written bool)
 	// Len returns the groups that are queued or being written, and the reservations.
 	Len() int

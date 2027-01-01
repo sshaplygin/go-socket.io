@@ -109,12 +109,15 @@ func WithTimeout(value time.Duration) Option {
 	return func(o *options) { o.timeout = value }
 }
 
-// WithWriteBufferSize bounds the messages that are sent and not written yet, an event with its
-// attachments being one. Those that wait for the connection count too. The default, also for a
-// value that is not positive, is 1024, as that of socketio.Options.OutboundQueueGroups, where v1
-// has 64. It is one bound for all namespaces of the client. Everything that an application emits
-// before Client.Connect has to fit together with what it emits right after it. The bound of the
-// memory is 8 MiB, or that of WithMaxMessageSize when it is larger. What waits for a namespace that
+// WithWriteBufferSize bounds the messages that are sent and wait to be written, an event with its
+// attachments being one. Those that wait for the connection count too. The message that is being
+// written, one at a time, takes no place: the server can have read and answered it before its
+// write has returned, and what the application sends then does not find that place taken. The
+// default, also for a value that is not positive, is 1024, as that of
+// socketio.Options.OutboundQueueGroups, where v1 has 64. It is one bound for all namespaces of the
+// client. Everything that an application emits before Client.Connect has to fit together with what
+// it emits right after it. The bound of the memory is 8 MiB, or that of WithMaxMessageSize when it
+// is larger, and counts a message until its write has returned. What waits for a namespace that
 // nobody connects stays in it: see Client.Socket.
 //
 // One message more returns socketio.ErrWriteBufferFull. While the client waits for its

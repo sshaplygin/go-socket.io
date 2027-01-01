@@ -903,13 +903,15 @@ Every queue has a bound. A client that exceeds one loses its connection and conn
 
 | | V1 | V2 |
 | --- | --- | --- |
-| Messages to a client | 1024 packets for each connection | `OutboundQueueGroups`, 1024 messages, and `OutboundQueueBytes`, 8 MiB |
+| Messages to a client that wait to be written | 1024 packets for each connection | `OutboundQueueGroups`, 1024 messages, and `OutboundQueueBytes`, 8 MiB |
 | Events that wait for a handler | none: the connection was not read meanwhile | `HandlerQueueEvents`, 1024, and `HandlerQueueBytes`, 8 MiB, for each socket |
 | Size of one HTTP body or websocket message | 1,000,000 bytes received | `engineio.Options.MaxPayload`, 1 MiB, received and sent |
 | Size of one event | 10 attachments | `MaxEventBytes`, 1 MiB; `MaxAttachments`, 64; JSON 64 levels deep |
 | Time of the middleware and `OnConnect` | none | `ConnectTimeout`, 10 s; the client then gets a `connect_error` |
 | Parallel CONNECTs of one connection | one | `MaxConcurrentConnects`, 4 |
 
+- In both versions a message that is being written takes none of the 1024 places. `OutboundQueueBytes`
+  counts it until it is written. The queue of the v2 Go client, `WithWriteBufferSize`, counts in the same way.
 - A full outbound queue closes the session. In v1 `OnError` got `ErrWriteBufferFull` and `OnDisconnect`
   the reason `forced close`. In v2 the caller of the emit gets `ErrWriteBufferFull`, `OnDisconnect` the
   reason `write buffer full`, and `OnError` nothing.

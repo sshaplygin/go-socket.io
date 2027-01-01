@@ -687,6 +687,13 @@ Package `v2/client`, stages C2 to C4 of 2.3C and F4 of 2.3F. Compared with the s
   polling with the Engine.IO CLOSE. A CONNECT without an answer gets no DISCONNECT. A Node server drops an
   event that it reads together with the DISCONNECT, from its own client too: an application that needs its
   last event handled there waits for an acknowledgement before `Close`.
+- The outbound queue is limited, as that of the server. `WithWriteBufferSize` (1024) counts the messages that
+  wait to be written, those that wait for a CONNECT ack or for the next session included. The client writes one
+  message at a time, and that one takes no place: an application that sends when the server has answered it
+  finds the place free, also when the write has not returned yet. Its bytes count until then, in a bound of
+  8 MiB, or of `WithMaxMessageSize` when that is larger. A message over a limit returns `ErrWriteBufferFull`; on
+  a connected namespace whose session can send it also ends the session with `write buffer full`, and the
+  client reconnects. Node has no limit.
 - Acknowledgement IDs start at 0 and go on across the connections of a client.
 - A server with connection state recovery (`connectionStateRecovery` in Node) sends a `pid` in the CONNECT ack
   and appends an offset, a string, to the arguments of the events that it stores. On a namespace connection with

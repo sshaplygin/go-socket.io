@@ -1403,7 +1403,9 @@ nsp.OnRaw(func(ctx context.Context, s *socketio.Socket, e socketio.RawEvent) err
     drain of `Close`, but 2.0 bounds an application close by the session ping timeout, so
     the smaller of the two applies and zero selects the ping timeout, not v1's one minute.
     `WithMaxMessageSize` sets the transports' `MaxPayload`, 1 MiB by default as in v1, and
-    `WithWriteBufferSize` the outbound group budget. Its default is that of
+    `WithWriteBufferSize` the outbound group budget, which counts what waits to be written as
+    `OutboundQueueGroups` does (2.3): the message that the client is writing takes no place, and
+    its bytes count until its write has returned. Its default is that of
     `Options.OutboundQueueGroups`, 1024, where v1 has 64: what was emitted without a connection
     counts together with what `OnConnect` emits, and one group too many then ends the session and
     discards all of them. `WithMaxMessageSize` is also the

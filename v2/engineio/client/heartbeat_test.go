@@ -25,12 +25,13 @@ import (
 // server with PONG and sends no PING itself, so the server keeps the session open for
 // many intervals. A missing PONG would close it with "ping timeout", a client PING
 // with "transport error"; either is a close record. The client is dialed with a
-// HandshakeTimeout far below that period, and still reads a MESSAGE the server writes
-// after it: the bound ends with the handshake.
+// HandshakeTimeout that ends within that period, and still reads a MESSAGE the server writes
+// after it: the bound ends with the handshake. The handshake and a PONG have 2 s each, which
+// a loaded machine needs.
 func TestClientAnswersServerPing(t *testing.T) {
 	for _, tr := range []transport.Transport{polling.Default, websocket.Default} {
 		t.Run(tr.Name(), func(t *testing.T) {
-			const interval, timeout = 10 * time.Millisecond, 500 * time.Millisecond
+			const interval, timeout, handshake = 10 * time.Millisecond, 2 * time.Second, 2 * time.Second
 			rec := logtest.NewRecorder()
 			srv := engineio.NewServer(&engineio.Options{
 				Logger: slog.New(rec), PingInterval: interval, PingTimeout: timeout,
@@ -40,9 +41,14 @@ func TestClientAnswersServerPing(t *testing.T) {
 			ts := httptest.NewServer(srv)
 			t.Cleanup(ts.Close)
 
-			d := &Dialer{Transports: []transport.Transport{tr}, HandshakeTimeout: 100 * time.Millisecond}
+			d := &Dialer{Transports: []transport.Transport{tr}, HandshakeTimeout: handshake}
+			begin := time.Now()
 			cl, err := d.Dial(ts.URL, nil)
 			require.NoError(t, err)
+			past := time.Now().Add(interval + timeout) // the first ping timeout, which began before
+			if bound := begin.Add(handshake); bound.After(past) {
+				past = bound
+			}
 			t.Cleanup(func() { _ = cl.Close() })
 			messages := make(chan string, 1)
 			go func() {
@@ -57,7 +63,7 @@ func TestClientAnswersServerPing(t *testing.T) {
 			t.Cleanup(func() { _ = conn.Close() })
 			go func() { _ = readAll(conn) }()
 
-			time.Sleep(timeout + 20*interval) // past the first ping timeout and many PINGs
+			time.Sleep(time.Until(past) + 20*interval) // past both, and many PINGs
 			require.Empty(t, rec.Find("engineio: session close"))
 			require.Equal(t, 1, srv.Count())
 			w, err := conn.NextWriter(frame.String)

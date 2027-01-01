@@ -21,16 +21,19 @@ of this directory, too.
   browser; any other error does. The Go server refuses a second WebSocket of an upgraded session with HTTP 400,
   where the Node server completes the handshake and closes the connection.
 - The `CLOSE` that a suite sends together with a poll, on another TCP connection, leaves
-  5 ms later: the test expects the poll to arrive first.
+  55 ms later: the test expects the poll to arrive first.
 - A request that a suite sends after `UPGRADE`, on another TCP connection, leaves once the server has
   answered a ping frame sent behind `UPGRADE`, which it reads only after it has switched the session:
   the test expects the session to be on the websocket. It leaves after 400 ms without that answer.
+- A request that a suite sends after the cancellation of a poll leaves 55 ms later: the server sees
+  the cancellation on another TCP connection, and the test expects the session to have ended.
+- The waits of 5 ms that the suites give the server to see a poll are 55 ms.
 - The test of the ping timeout polls 550 ms after the handshake, not 500: after 500 ms, `pingInterval`
   plus `pingTimeout`, the session ends in the same millisecond, on the Node server too.
 - Three tests of each suite may run up to six times, because their outcome depends on time or order the
   server does not control: a poll 50 ms after the ping timeout, a
   poll on another TCP connection just after the `UPGRADE`, and that `CLOSE`, which can overtake
-  the poll on a loaded machine in spite of the 5 ms. The output has a `retry` line with
+  the poll on a loaded machine in spite of the 55 ms. The output has a `retry` line with
   the error of each failed attempt. Every other test runs once.
 - The echo server queues the messages of a `POST` before the server answers it, and sends the queue
   with `WriteBatch` in the response to one poll, as the Socket.IO server does. The tests with

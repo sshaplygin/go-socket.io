@@ -37,8 +37,7 @@ of this directory, too.
 - What these waits let through: a green run does not show a switch of an upgrade that is up to
   400 ms late, a session that outlives its ping timeout by up to 50 ms, or a cancelled poll that ends
   its session up to 55 ms late. A retried test also passes when one attempt of several fails, so a
-  `retry` line in the output of a run deserves a look. The tests of `v2/engineio` hold these times
-  exactly, on a clock of their own.
+  `retry` line in the output of a run deserves a look.
 - The echo server queues the messages of a `POST` before the server answers it, and sends the queue
   with `WriteBatch` in the response to one poll, as the Socket.IO server does. The tests with
   several packets expect them in one body.

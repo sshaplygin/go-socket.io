@@ -58,7 +58,7 @@ func serve(ctx context.Context, l net.Listener) error {
 		w.Header().Set("Content-Type", "application/json")
 		_ = json.NewEncoder(w).Encode(map[string]int{"v1": v1.Count(), "v2": v2.Count(), "online": c.Online()})
 	})
-	h := &http.Server{Handler: mux}
+	h := &http.Server{Handler: mux, ReadTimeout: 30 * time.Second}
 	failed := make(chan error, 1)
 	go func() { failed <- h.Serve(l) }()
 	select {

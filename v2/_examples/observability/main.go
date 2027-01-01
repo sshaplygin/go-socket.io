@@ -135,7 +135,7 @@ func serve(ctx context.Context, logs io.Writer, listeners []net.Listener) (err e
 		sockets = append(sockets, io)
 		loggers = append(loggers, log)
 		servers = append(servers, &http.Server{
-			Handler: mux, ReadHeaderTimeout: 5 * time.Second, ErrorLog: slog.NewLogLogger(log.Handler(), slog.LevelWarn),
+			Handler: mux, ReadHeaderTimeout: 5 * time.Second, ReadTimeout: 30 * time.Second, ErrorLog: slog.NewLogLogger(log.Handler(), slog.LevelWarn),
 		})
 		log.Info("chat: listening", "url", "http://"+l.Addr().String())
 	}

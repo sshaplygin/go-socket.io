@@ -11,6 +11,7 @@ import (
 	"os/signal"
 	"strings"
 	"syscall"
+	"time"
 
 	"github.com/gin-gonic/gin"
 
@@ -37,7 +38,7 @@ func run(ctx context.Context, addr, allowOrigin string) error {
 	if err != nil {
 		return err
 	}
-	return serve(ctx, srv, &http.Server{Addr: addr, Handler: router})
+	return serve(ctx, srv, &http.Server{Addr: addr, Handler: router, ReadTimeout: 30 * time.Second})
 }
 
 // newServer leaves CORS to the transports: polling writes the CORS headers for the origins that

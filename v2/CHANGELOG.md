@@ -73,6 +73,7 @@ are recorded in Git commits and PRs; see the [contribution policy](../CONTRIBUTI
 - The examples of v2 (roadmap 2.5D): `_examples/default-http`, `dockerize-default-http`, `gf`, `gin-cors`,
   `gin-gonic`, `go-echo`, `graceful-shutdown`, `iris` and `pprof` use the v2 API, and their page
   `socket.io-client` 4.8.4. `_examples/gradual-migration` serves the clients of v1 and v2 on one URL.
+  Each `http.Server` in them has a `ReadTimeout` of 30 s.
   `make examples` tests them with `socket.io-client` 4, the last one also with 2.5.0; it needs Node and
   `make examples-deps`. The two Redis examples do not build: they wait for the Redis adapter.
 - The migration guide from v1, [docs/MIGRATION.md](../docs/MIGRATION.md) (roadmap 2.5D): the v2 form of

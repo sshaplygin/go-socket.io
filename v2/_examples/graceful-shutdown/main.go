@@ -53,5 +53,5 @@ func run(ctx context.Context, addr string, delay time.Duration) error {
 		slog.Info("graceful-shutdown: not ready", "delay", delay)
 		time.AfterFunc(delay, stop)
 	})()
-	return serve(serving, srv, &http.Server{Addr: addr, Handler: mux})
+	return serve(serving, srv, &http.Server{Addr: addr, Handler: mux, ReadTimeout: 30 * time.Second})
 }

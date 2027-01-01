@@ -9,6 +9,7 @@ import (
 	"os"
 	"os/signal"
 	"syscall"
+	"time"
 
 	socketio "github.com/sshaplygin/go-socket.io/v2"
 )
@@ -35,5 +36,5 @@ func run(ctx context.Context, addr string) error {
 	mux := http.NewServeMux()
 	mux.Handle("/socket.io/", srv)
 	mux.Handle("/", http.FileServer(http.Dir("../asset")))
-	return serve(ctx, srv, &http.Server{Addr: addr, Handler: mux})
+	return serve(ctx, srv, &http.Server{Addr: addr, Handler: mux, ReadTimeout: 30 * time.Second})
 }

@@ -9,6 +9,7 @@ import (
 	"os"
 	"os/signal"
 	"syscall"
+	"time"
 
 	"github.com/labstack/echo/v5"
 
@@ -37,5 +38,5 @@ func run(ctx context.Context, addr string) error {
 	e := echo.New()
 	e.Any("/socket.io/", echo.WrapHandler(srv))
 	e.Static("/", "../asset")
-	return serve(ctx, srv, &http.Server{Addr: addr, Handler: e})
+	return serve(ctx, srv, &http.Server{Addr: addr, Handler: e, ReadTimeout: 30 * time.Second})
 }

@@ -9,6 +9,7 @@ import (
 	"os"
 	"os/signal"
 	"syscall"
+	"time"
 
 	"github.com/kataras/iris/v12"
 
@@ -43,5 +44,5 @@ func run(ctx context.Context, addr string) error {
 	if err := app.Build(); err != nil {
 		return errors.Join(err, srv.Close())
 	}
-	return serve(ctx, srv, &http.Server{Addr: addr, Handler: app})
+	return serve(ctx, srv, &http.Server{Addr: addr, Handler: app, ReadTimeout: 30 * time.Second})
 }

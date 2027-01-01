@@ -10,6 +10,7 @@ import (
 	"os"
 	"os/signal"
 	"syscall"
+	"time"
 
 	socketio "github.com/sshaplygin/go-socket.io/v2"
 )
@@ -47,7 +48,7 @@ func run(ctx context.Context, addr, debugAddr string) error {
 	debug.HandleFunc("/debug/pprof/trace", pprof.Trace)
 
 	return serve(ctx, srv,
-		&http.Server{Addr: addr, Handler: mux},
-		&http.Server{Addr: debugAddr, Handler: debug},
+		&http.Server{Addr: addr, Handler: mux, ReadTimeout: 30 * time.Second},
+		&http.Server{Addr: debugAddr, Handler: debug, ReadTimeout: 30 * time.Second},
 	)
 }

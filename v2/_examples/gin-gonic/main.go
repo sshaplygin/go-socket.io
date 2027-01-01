@@ -9,6 +9,7 @@ import (
 	"os"
 	"os/signal"
 	"syscall"
+	"time"
 
 	"github.com/gin-gonic/gin"
 
@@ -38,5 +39,5 @@ func run(ctx context.Context, addr string) error {
 	router.GET("/socket.io/*any", gin.WrapH(srv))
 	router.POST("/socket.io/*any", gin.WrapH(srv))
 	router.StaticFS("/public", http.Dir("../asset"))
-	return serve(ctx, srv, &http.Server{Addr: addr, Handler: router})
+	return serve(ctx, srv, &http.Server{Addr: addr, Handler: router, ReadTimeout: 30 * time.Second})
 }

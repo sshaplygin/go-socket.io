@@ -100,22 +100,23 @@ func TestServerKeepsTransportCopies(t *testing.T) {
 }
 
 // TestOptionsKeepSharedTransports: the Options overrides reach the server's private
-// transport copies only. After NewServer with WriteTimeout, MaxPayload and DisableCORS
-// set, polling.Default, websocket.Default and configured transport structs keep their
-// values. The Go client ignores DisableCORS: a polling transport with it set dials.
+// transport copies only. After NewServer with WriteTimeout, RequestBodyTimeout,
+// MaxPayload and DisableCORS set, polling.Default, websocket.Default and configured
+// transport structs keep their values. The Go client ignores DisableCORS: a polling
+// transport with it set dials.
 func TestOptionsKeepSharedTransports(t *testing.T) {
 	type fields struct {
-		pollWrite, wsWrite time.Duration
-		pollMax, wsMax     int
-		cors               bool
+		pollWrite, wsWrite, pollBody time.Duration
+		pollMax, wsMax               int
+		cors                         bool
 	}
 	read := func(p *polling.Transport, w *websocket.Transport) fields {
-		return fields{p.WriteTimeout, w.WriteTimeout, p.MaxPayload, w.MaxPayload, p.DisableCORS}
+		return fields{p.WriteTimeout, w.WriteTimeout, p.RequestBodyTimeout, p.MaxPayload, w.MaxPayload, p.DisableCORS}
 	}
-	pt, wt := &polling.Transport{WriteTimeout: time.Second}, &websocket.Transport{WriteTimeout: -1}
+	pt, wt := &polling.Transport{WriteTimeout: time.Second, RequestBodyTimeout: -1}, &websocket.Transport{WriteTimeout: -1}
 	defaults, configured := read(polling.Default, websocket.Default), read(pt, wt)
 	for _, trs := range [][]transport.Transport{nil, {pt, wt}} {
-		srv := engineio.NewServer(&engineio.Options{WriteTimeout: time.Minute, MaxPayload: 77, DisableCORS: true, Transports: trs})
+		srv := engineio.NewServer(&engineio.Options{WriteTimeout: time.Minute, RequestBodyTimeout: time.Minute, MaxPayload: 77, DisableCORS: true, Transports: trs})
 		require.NoError(t, srv.Close())
 	}
 	require.Equal(t, defaults, read(polling.Default, websocket.Default))
@@ -194,15 +195,20 @@ func TestOptionsMaxPayload(t *testing.T) {
 	}
 }
 
-// TestLimitOptionsNormalize: Normalize rejects a negative MaxPayload or WriteTimeout and
-// returns valid options unchanged. NewServer treats a negative value as zero, which
-// TestOptionsMaxPayload and TestWriteTimeoutStalledPeer check.
+// TestLimitOptionsNormalize: Normalize rejects a negative MaxPayload, WriteTimeout or
+// RequestBodyTimeout with an error that names the field and returns valid options unchanged.
+// NewServer treats a negative value as zero, which TestOptionsMaxPayload,
+// TestWriteTimeoutStalledPeer and TestOptionsRequestBodyTimeout check.
 func TestLimitOptionsNormalize(t *testing.T) {
-	for _, o := range []engineio.Options{{MaxPayload: -1}, {WriteTimeout: -time.Second}} {
+	for field, o := range map[string]engineio.Options{
+		"MaxPayload":         {MaxPayload: -1},
+		"WriteTimeout":       {WriteTimeout: -time.Second},
+		"RequestBodyTimeout": {RequestBodyTimeout: -time.Second},
+	} {
 		_, err := o.Normalize()
-		require.Error(t, err)
+		require.ErrorContains(t, err, "negative "+field)
 	}
-	valid := engineio.Options{MaxPayload: 1, WriteTimeout: time.Second}
+	valid := engineio.Options{MaxPayload: 1, WriteTimeout: time.Second, RequestBodyTimeout: time.Second}
 	got, err := valid.Normalize()
 	require.NoError(t, err)
 	require.Equal(t, valid, got)

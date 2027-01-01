@@ -312,20 +312,24 @@ func TestSessionRejectsClientPing(t *testing.T) {
 // second close logs nothing), so a timer left armed is not visible from outside; the
 // Stop calls release the timers early and are not what keeps the session quiet.
 func TestSessionCloseStopsHeartbeat(t *testing.T) {
+	// The PING is due an hour after the open, so Close comes before it however slow the machine is.
+	// The test then plays a ping timer that had already fired: its callback sends no PING and starts
+	// no ping timeout, so nothing is left that could write or close again later.
 	t.Run("before the first PING", func(t *testing.T) {
-		const interval = 5 * time.Millisecond
 		rec := logtest.NewRecorder()
 		conn := newPeerConn()
-		s := openSession(t, conn, interval, interval, rec)
+		s := openSession(t, conn, time.Hour, time.Hour, rec)
 		require.NoError(t, s.Close())
-		// A negative check needs a wait: a PING the heartbeat still sent would arrive
-		// one interval after the close; ten intervals leave room for scheduling.
-		time.Sleep(10 * interval)
+		s.ping()
 		select {
 		case p := <-conn.out:
 			t.Fatalf("closed session wrote %v", p)
 		default:
 		}
+		s.upgradeLocker.RLock()
+		timeout := s.pongTimer
+		s.upgradeLocker.RUnlock()
+		require.Nil(t, timeout, "the ping timeout of a closed session runs")
 		require.Equal(t, "forced close", closeRecord(t, rec)["reason"])
 	})
 

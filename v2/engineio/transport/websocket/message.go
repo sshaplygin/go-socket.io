@@ -179,15 +179,16 @@ func (c *messageConn) write(op ws.OpCode, data []byte, from *packetWriter) error
 		size = len(data) + ws.MaxHeaderSize
 	}
 	w := wsutil.GetWriter(c.raw, c.state, op, size)
-	defer wsutil.PutWriter(w)
 	_, err := w.Write(data)
 	if err == nil {
 		err = w.Flush()
 	}
 	if err != nil {
+		// w stays out of the pool, which all connections share: it holds the error.
 		c.cut = true
 		return c.fail(err)
 	}
+	wsutil.PutWriter(w)
 	return nil
 }
 

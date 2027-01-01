@@ -3,7 +3,7 @@ module github.com/sshaplygin/go-socket.io/v2
 go 1.26
 
 require (
-	github.com/gobwas/ws v1.5.0
+	github.com/gobwas/ws v1.6.1
 	github.com/stretchr/testify v1.12.1
 	github.com/vmihailenco/msgpack/v5 v5.4.1
 )

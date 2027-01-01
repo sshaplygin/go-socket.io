@@ -242,7 +242,9 @@ described in [PROTOCOL.md](PROTOCOL.md#engineio-protocol-v3).
   connection is half-closed, drained for at most one second and closed (a `Close` by the consumer in between marks the connection closed but leaves the socket to the drain): status 1009 for an oversized message, 1007 for invalid UTF-8 and
   1002 for a framing violation (unmasked client frame, reserved bits or opcode, a stray
   continuation) or an invalid Engine.IO packet (empty text, unknown type byte, malformed
-  base64). A received close frame is answered with its status and closes the connection. Ping
+  base64). A valid close frame of the peer is answered with its status, or without one when it has
+  none, and closes the connection. An invalid one, such as one with a status that is reserved
+  (1005, 1006, 1015), not registered (1016) or above 4999, is answered with 1002. Ping
   and pong control frames, also between fragments, are answered by the transport and are
   not Engine.IO packets. A handshake rejected by the origin check (`CheckOrigin`, by default
   same origin) is HTTP 403. The WebSocket `Proxy` hook supports `http` proxies through

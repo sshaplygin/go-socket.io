@@ -158,7 +158,8 @@ described in [PROTOCOL.md](PROTOCOL.md#engineio-protocol-v3).
   answered with HTTP 200 and one last packet, `NOOP` when the client sent `CLOSE` and `CLOSE`
   otherwise (a close by the application, a ping timeout, a malformed POST, an overlapping
   poll). When a deadline set through `SetWriteDeadline` has passed, that poll gets HTTP 500
-  instead. A later poll or POST gets HTTP 400 with code 1. A client that cancels its waiting
+  instead. A later poll or POST gets HTTP 400 with code 1, but a poll that arrives while the session
+  ends can still get that last packet. A client that cancels its waiting
   poll ends the session with reason `transport error` (`poll connection closed prematurely`),
   as does any other cancellation of the request context. A POST received in full before such a
   failure is still delivered, also during an upgrade, unless the session closes before the

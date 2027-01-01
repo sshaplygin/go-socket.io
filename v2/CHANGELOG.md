@@ -10,6 +10,11 @@ are recorded in Git commits and PRs; see the [contribution policy](../CONTRIBUTI
 
 ### Added
 
+- `engineio.Options.RequestBodyTimeout` (roadmap 2.4): when positive, it replaces the `RequestBodyTimeout` of
+  the server's polling transport, so a longer or shorter limit for the body of a polling POST needs no list
+  of transports. Zero keeps the transport value, 30 s by default; `Normalize` rejects a negative value and
+  `NewServer` treats it as zero. Only a negative value of the transport's field, with zero here, turns the
+  limit off. The ping timeout still ends the session of an upload that takes longer than it allows.
 - The Go client decodes the events of a server with connection state recovery (roadmap 2.3C, *Offset argument*):
   Node's `connectionStateRecovery` appends an offset string to the events it stores. When the CONNECT ack of a
   namespace had a `pid`, an event without an acknowledgement ID that has another number of arguments than its

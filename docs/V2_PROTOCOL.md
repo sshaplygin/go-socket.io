@@ -262,6 +262,8 @@ described in [PROTOCOL.md](PROTOCOL.md#engineio-protocol-v3).
   a middleware whose wrapper has no `Unwrap` method, `http.Server.ReadTimeout` stays in force and is the
   only bound, also of an upload that the session would have time for; without it nothing bounds the read.
 
+  `Options.Engine.RequestBodyTimeout`, when positive, changes the limit and needs no list of transports; it
+  replaces the value of the transport. Only a negative value of the transport's field turns the limit off.
   A server without the limit, with the other values of `Options.Transports` as they are when it is empty:
 
   ```go

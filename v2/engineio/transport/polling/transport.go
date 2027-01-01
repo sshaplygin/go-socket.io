@@ -92,7 +92,8 @@ type Transport struct {
 	// ReadTimeout does not end a poll that waits and has no body.
 	//
 	// engineio.NewServer copies the value with the transport, so a later change does not reach
-	// the server. A server without the bound, whose other values are those of an empty
+	// the server. A positive engineio.Options.RequestBodyTimeout replaces it in the copy, also when it
+	// is negative. A server without the bound, whose other values are those of an empty
 	// Options.Transports:
 	//
 	//	engineio.Options{Transports: []transport.Transport{

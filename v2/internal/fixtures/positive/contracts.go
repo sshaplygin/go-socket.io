@@ -71,6 +71,7 @@ func ComposeContracts(l, audit *slog.Logger) sio.Options {
 		Engine: engineio.Options{
 			Logger: l, Hooks: engineio.ChainHooks(EngineHooks, engineio.LoggingHooks(audit)),
 			PayloadPreviewBytes: 128, PayloadRedactor: RedactMessages,
+			RequestBodyTimeout: time.Minute,
 		},
 	}
 }

@@ -32,8 +32,8 @@ import (
 // guardFixture is an engineio.Server with a recording logger behind an HTTP server whose
 // listener tracks the connections it accepts. Its cleanup runs after the test's own: it
 // closes the server, then requires that every accepted connection, hijacked ones
-// included, has been closed and that no goroutine started during the test still runs
-// code of an engineio package.
+// included, has been closed and that no goroutine started after the fixture still
+// runs code of an engineio package.
 type guardFixture struct {
 	srv *engineio.Server
 	url string
@@ -84,27 +84,42 @@ func (l *trackingListener) open() (n int) {
 // engineCode matches a stack frame of an engineio package, not of this test package.
 var engineCode = regexp.MustCompile(`go-socket\.io/v2/engineio[./]`)
 
-// engineGoroutines returns the stacks that run engineio code, keyed by goroutine,
+// goroutines returns the stacks of all goroutines, keyed by goroutine ID. It mirrors the
+// helper of the same name in the tests of the v2 root package.
+func goroutines() map[string]string {
+	buffer := make([]byte, 1<<20)
+	for {
+		n := runtime.Stack(buffer, true)
+		if n < len(buffer) {
+			buffer = buffer[:n]
+			break
+		}
+		buffer = make([]byte, len(buffer)*2)
+	}
+	stacks := map[string]string{}
+	for _, stack := range strings.Split(string(buffer), "\n\n") {
+		stacks[strings.Fields(stack)[1]] = stack
+	}
+	return stacks
+}
+
+// engineGoroutines returns the stacks that run engineio code, keyed by goroutine ID,
 // except the goroutines of skip.
 func engineGoroutines(skip map[string]string) map[string]string {
-	buf := make([]byte, 1<<16)
-	n := runtime.Stack(buf, true)
-	for ; n == len(buf); n = runtime.Stack(buf, true) {
-		buf = make([]byte, 2*len(buf))
-	}
-	gs := map[string]string{}
-	for _, g := range strings.Split(string(buf[:n]), "\n\n") {
-		id, _, _ := strings.Cut(g, " [")
-		if _, ok := skip[id]; !ok && engineCode.MatchString(g) {
-			gs[id] = g
+	selected := map[string]string{}
+	for id, stack := range goroutines() {
+		if _, ok := skip[id]; !ok && engineCode.MatchString(stack) {
+			selected[id] = stack
 		}
 	}
-	return gs
+	return selected
 }
 
 // newGuardFixture serves the server through the middlewares of wrap.
 func newGuardFixture(t *testing.T, opts *engineio.Options, wrap ...func(http.Handler) http.Handler) *guardFixture {
-	before := engineGoroutines(nil)
+	// All of them, because one that the fixture did not start can be outside the engine now and
+	// inside it at the end: the read loop of a client of another fixture, between two packets.
+	before := goroutines()
 	f := &guardFixture{rec: logtest.NewRecorder()}
 	if opts.Logger == nil {
 		opts.Logger = slog.New(f.rec)

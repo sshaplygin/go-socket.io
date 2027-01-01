@@ -12,6 +12,7 @@ import (
 	"net/http/httptest"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"testing/synctest"
 	"time"
@@ -534,8 +535,9 @@ func (b lateEnd) Read(p []byte) (int, error) {
 
 // TestServerBodyEndsAtBound: when net/http has the whole body it reads the connection, and a deadline that
 // passes then cancels the context of the connection, so of its next request, which can be the poll of
-// another session behind a proxy. A POST whose bound passes at that moment therefore does not get
-// 200, and its answer ends the connection, as does one that comes just before the bound.
+// another session behind a proxy. A POST whose bound passes at that moment is therefore refused: its
+// message is not delivered, the session closes, and the answer ends the connection, as does one that
+// comes just before the bound.
 func TestServerBodyEndsAtBound(t *testing.T) {
 	for _, tc := range []struct {
 		name     string
@@ -564,8 +566,14 @@ func TestServerBodyEndsAtBound(t *testing.T) {
 					conn.ServeHTTP(w, r)
 				}), tc.readTime)
 				require.NoError(t, conn.SetReadDeadline(time.Now().Add(tc.deadline)))
+				var delivered atomic.Int32
 				go func() {
-					if _, _, r, err := conn.NextReader(); err == nil {
+					for {
+						_, _, r, err := conn.NextReader()
+						if err != nil {
+							return
+						}
+						delivered.Add(1)
 						_ = r.Close()
 					}
 				}()
@@ -581,6 +589,14 @@ func TestServerBodyEndsAtBound(t *testing.T) {
 				require.NoError(t, err)
 				require.Equal(t, tc.status, resp.StatusCode)
 				require.Equal(t, tc.ends, resp.Close)
+				synctest.Wait()
+				if tc.status != http.StatusOK {
+					require.Zero(t, delivered.Load(), "the message of a refused POST")
+					require.True(t, conn.Closed(), "the session")
+					return
+				}
+				require.EqualValues(t, 1, delivered.Load(), "the message")
+				require.False(t, conn.Closed(), "the session")
 				if tc.ends {
 					return
 				}

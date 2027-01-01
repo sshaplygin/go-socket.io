@@ -9,7 +9,7 @@ require (
 
 require (
 	github.com/gobwas/httphead v0.1.0 // indirect
-	github.com/gobwas/ws v1.5.0 // indirect
+	github.com/gobwas/ws v1.6.1 // indirect
 )
 
 replace github.com/sshaplygin/go-socket.io/v2 => ../../

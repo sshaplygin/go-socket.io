@@ -84,7 +84,7 @@ func (q *outbound) hold(size int) error {
 	switch {
 	case q.sealed || q.closed:
 		return ErrSocketClosed
-	case q.count+q.kept >= q.maxGroups || size > q.maxBytes-q.bytes: // as in admit
+	case !q.fits(size):
 		return ErrWriteBufferFull
 	}
 	q.kept++

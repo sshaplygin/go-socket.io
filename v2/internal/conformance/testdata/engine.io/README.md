@@ -22,6 +22,9 @@ of this directory, too.
   where the Node server completes the handshake and closes the connection.
 - The `CLOSE` that a suite sends together with a poll, on another TCP connection, leaves
   5 ms later: the test expects the poll to arrive first.
+- A request that a suite sends after `UPGRADE`, on another TCP connection, leaves once the server has
+  answered a ping frame sent behind `UPGRADE`, which it reads only after it has switched the session:
+  the test expects the session to be on the websocket. It leaves after 400 ms without that answer.
 - Three tests of each suite may run up to six times, because their outcome depends on time or order the
   server does not control: a poll within a millisecond or two of the ping timeout, a
   poll on another TCP connection just after the `UPGRADE`, and that `CLOSE`, which can overtake

@@ -14,7 +14,15 @@ const rebase = (url) => url.replace("localhost:3000", process.env.ENGINE_IO_HOST
 // arrive first. A concurrent server does not keep that order, so CLOSE leaves 5 ms later, the
 // delay the Engine.IO suite itself puts between two such polls. On a loaded machine that can be
 // too short, so the test is among the retried ones below.
+//
+// A request that follows UPGRADE ("5") on another connection is meant to find the session on the
+// websocket. It waits for the pong of a ping frame that leaves behind UPGRADE: the server reads that
+// frame only after it has switched the session. It waits 400 ms at most, so a server that is later than
+// that fails the test.
+const upgrades = new Map(); // sid to the promise of the pong
+const sidOf = (url) => new URL(url).searchParams.get("sid");
 globalThis.fetch = async (url, options) => {
+  await upgrades.get(sidOf(url));
   if (options?.body === "1") await new Promise((resolve) => setTimeout(resolve, 5));
   return nodeFetch(rebase(url), options);
 };
@@ -27,6 +35,15 @@ globalThis.WebSocket = class extends NodeWebSocket {
     this.on("error", (error) => {
       if (!error.message.startsWith("Unexpected server response")) throw error;
     });
+  }
+  send(data) {
+    super.send(data);
+    if (data !== "5") return;
+    upgrades.set(sidOf(this.url), new Promise((resolve) => {
+      this.once("pong", resolve);
+      setTimeout(resolve, 400);
+    }));
+    this.ping();
   }
 };
 globalThis.chai = chai;

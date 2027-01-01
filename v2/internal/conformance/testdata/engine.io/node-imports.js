@@ -48,8 +48,14 @@ globalThis.WebSocket = class extends NodeWebSocket {
 };
 globalThis.chai = chai;
 
+// The suites poll PING_INTERVAL + PING_TIMEOUT after the handshake and expect the session to have
+// ended. That is the millisecond in which it ends, on the Node server too, so either can be first.
+// They wait 50 ms longer here.
+const { setTimeout: later } = globalThis;
+globalThis.setTimeout = (callback, delay, ...args) => later(callback, delay === 500 ? 550 : delay, ...args);
+
 // The outcome of these tests depends on time or order the server does not control: a poll
-// sent within a millisecond or two of the ping timeout, a poll sent on another TCP connection
+// sent 50 ms after the ping timeout, a poll sent on another TCP connection
 // just after the UPGRADE, and a CLOSE that has to arrive after a poll. Each suite has its own title for them. Every other test
 // runs once.
 const retried = new Set([

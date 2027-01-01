@@ -25,8 +25,10 @@ of this directory, too.
 - A request that a suite sends after `UPGRADE`, on another TCP connection, leaves once the server has
   answered a ping frame sent behind `UPGRADE`, which it reads only after it has switched the session:
   the test expects the session to be on the websocket. It leaves after 400 ms without that answer.
+- The test of the ping timeout polls 550 ms after the handshake, not 500: after 500 ms, `pingInterval`
+  plus `pingTimeout`, the session ends in the same millisecond, on the Node server too.
 - Three tests of each suite may run up to six times, because their outcome depends on time or order the
-  server does not control: a poll within a millisecond or two of the ping timeout, a
+  server does not control: a poll 50 ms after the ping timeout, a
   poll on another TCP connection just after the `UPGRADE`, and that `CLOSE`, which can overtake
   the poll on a loaded machine in spite of the 5 ms. The output has a `retry` line with
   the error of each failed attempt. Every other test runs once.

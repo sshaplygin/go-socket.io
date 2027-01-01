@@ -63,7 +63,7 @@ type Session struct {
 	isOpen    atomic.Bool
 	openTaken atomic.Bool // the connection has given open the writer of the OPEN packet
 
-	upgradeLocker sync.RWMutex  // guards conn, transport, closed, opened, the step, upgrade and heartbeat fields
+	upgradeLocker sync.RWMutex  // guards conn, transport, deadline, closed, opened, the step, upgrade and heartbeat fields
 	closed        bool          // set by Close; a closed session is never upgraded
 	opened        time.Time     // set by open; a session never opened logs no close
 	lasted        time.Duration // set by Close: how long the session was open
@@ -101,8 +101,10 @@ type Session struct {
 	upgradeReserved bool
 	upgradeTimeout  time.Duration // bounds the probe and UPGRADE of the reserved upgrade
 
-	cause    atomic.Pointer[closeCause] // the first close cause observed
-	deadline atomic.Int64               // UnixNano of the read deadline setDeadline set on conn
+	cause atomic.Pointer[closeCause] // the first close cause observed
+	// The read deadline that setDeadline set on conn. It keeps the monotonic reading, as conn does, so that
+	// a step of the system clock does not move it.
+	deadline time.Time
 }
 
 // The reasons of the "engineio: session close" record.
@@ -259,12 +261,27 @@ func (s *Session) lost(err error) {
 // fail observes a non-nil err of a transport read as "ping timeout" once the read
 // deadline of setDeadline has passed, as lost does before, and returns it.
 func (s *Session) fail(err error) error {
-	if err != nil && time.Now().UnixNano() >= s.deadline.Load() {
-		s.observe(reasonPingTimeout, nil)
-	} else if err != nil {
-		s.lost(err)
+	if err != nil {
+		s.failed(err)
 	}
 	return err
+}
+
+// failed is the part of fail that a message does not need: without it fail, which runs for each message,
+// is small enough for the compiler to inline.
+func (s *Session) failed(err error) {
+	if !time.Now().Before(s.readDeadline()) {
+		s.observe(reasonPingTimeout, nil)
+	} else {
+		s.lost(err)
+	}
+}
+
+// readDeadline returns the deadline of setDeadline.
+func (s *Session) readDeadline() time.Time {
+	s.upgradeLocker.RLock()
+	defer s.upgradeLocker.RUnlock()
+	return s.deadline
 }
 
 // failWrite observes a non-nil err of a transport write as lost does, which makes an expired
@@ -759,7 +776,7 @@ func (s *Session) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	if _, ok := conn.(Pauser); !ok && r.Method == http.MethodPost {
 		// An upgrade has switched the session since the server chose this transport for r, so
 		// nothing reads the body.
-		_ = internal.BoundBody(w, r, time.Time{}, time.Unix(0, s.deadline.Load()))
+		_ = internal.BoundBody(w, r, time.Time{}, s.readDeadline())
 	}
 
 	if h, ok := conn.(http.Handler); ok {
@@ -836,10 +853,9 @@ func (s *Session) setDeadline() error {
 	s.upgradeLocker.Lock()
 	defer s.upgradeLocker.Unlock()
 
-	deadline := time.Now().Add(s.params.PingInterval + s.params.PingTimeout)
-	s.deadline.Store(deadline.UnixNano())
+	s.deadline = time.Now().Add(s.params.PingInterval + s.params.PingTimeout)
 
-	return s.conn.SetReadDeadline(deadline)
+	return s.conn.SetReadDeadline(s.deadline)
 }
 
 // upgrading runs an upgrade between its hooks.

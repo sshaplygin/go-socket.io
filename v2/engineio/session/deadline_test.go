@@ -3,6 +3,10 @@ package session
 import (
 	"io"
 	"log/slog"
+	"net/http"
+	"net/http/httptest"
+	"strings"
+	"sync/atomic"
 	"testing"
 	"testing/synctest"
 	"time"
@@ -11,6 +15,7 @@ import (
 
 	"github.com/sshaplygin/go-socket.io/v2/engineio/frame"
 	"github.com/sshaplygin/go-socket.io/v2/engineio/internal/logtest"
+	"github.com/sshaplygin/go-socket.io/v2/engineio/internal/wallstep"
 	"github.com/sshaplygin/go-socket.io/v2/engineio/packet"
 	"github.com/sshaplygin/go-socket.io/v2/engineio/transport"
 )
@@ -159,4 +164,118 @@ func TestSessionDeadlineClassification(t *testing.T) {
 			require.Equal(t, tc.reason, closeRecord(t, rec)["reason"])
 		})
 	}
+}
+
+// TestSessionDeadlineClockStep: a step of the system clock does not move the read deadline of the session:
+// neither the reason of a session whose read fails nor the bound of a POST that comes when an upgrade
+// has replaced the polling connection.
+func TestSessionDeadlineClockStep(t *testing.T) {
+	const passed, ahead = -time.Second, time.Hour
+	for _, tc := range []struct {
+		name       string
+		left, step time.Duration
+		gone       bool // the peer has closed the connection
+		reason     string
+	}{
+		{"ahead, the clock steps forward", ahead, 3 * time.Hour, false, "transport error"},
+		{"ahead, the clock steps forward, peer gone", ahead, 3 * time.Hour, true, "transport close"},
+		{"ahead, the clock steps back", ahead, -3 * time.Hour, false, "transport error"},
+		{"passed, the clock steps forward", passed, 3 * time.Hour, false, "ping timeout"},
+		{"passed, the clock steps back", passed, -3 * time.Hour, false, "ping timeout"},
+	} {
+		// The deadline of s, set when the clock had not stepped yet.
+		set := func(t *testing.T, s *Session) {
+			s.upgradeLocker.Lock()
+			defer s.upgradeLocker.Unlock()
+			s.deadline = wallstep.Before(t, time.Now().Add(tc.left), tc.step)
+		}
+		t.Run(tc.name+"/reason", func(t *testing.T) {
+			rec := logtest.NewRecorder()
+			conn := newPeerConn()
+			s := openSession(t, conn, time.Hour, time.Hour, rec)
+			set(t, s)
+			if tc.gone {
+				s.upgradeLocker.Lock()
+				s.conn = gonePeer{conn}
+				s.upgradeLocker.Unlock()
+			}
+			require.NoError(t, conn.Close())
+			_, _, err := s.NextReader()
+			require.Error(t, err)
+			require.Equal(t, tc.reason, closeRecord(t, rec)["reason"])
+		})
+		t.Run(tc.name+"/POST after an upgrade", func(t *testing.T) {
+			s := newTestSession(t, &handlerConn{}, "websocket")
+			set(t, s)
+			w := &deadlineRecorder{ResponseRecorder: httptest.NewRecorder()}
+			s.ServeHTTP(w, httptest.NewRequest(http.MethodPost, "/", strings.NewReader("4a")))
+			require.InDelta(t, tc.left, time.Until(w.deadline), float64(time.Minute))
+		})
+	}
+}
+
+// givenDeadline is a connection that keeps the read deadline as the session has given it.
+type givenDeadline struct {
+	*peerConn
+	given atomic.Pointer[time.Time]
+}
+
+func (c *givenDeadline) SetReadDeadline(d time.Time) error {
+	c.given.Store(&d)
+	return c.peerConn.SetReadDeadline(d)
+}
+
+// TestSessionDeadlineWritten: the read deadline that the session writes, for itself and for its connection,
+// has a monotonic reading, without which a step of the system clock would move it: when the session
+// opens, and after a PONG. Not in a synctest bubble, whose clock has no such reading.
+func TestSessionDeadlineWritten(t *testing.T) {
+	for _, pong := range []bool{false, true} {
+		t.Run(map[bool]string{false: "open", true: "PONG"}[pong], func(t *testing.T) {
+			rec := logtest.NewRecorder()
+			conn := &givenDeadline{peerConn: newPeerConn()}
+			s, err := New(conn, "sid1", "websocket", transport.ConnParameters{PingInterval: time.Hour, PingTimeout: time.Hour}, slog.New(rec))
+			require.NoError(t, err)
+			logged(s, rec)
+			t.Cleanup(func() { _ = s.Close() })
+			require.NoError(t, s.InitSession())
+			errs := readUntilError(s)
+			set := func(change func(time.Time) time.Time) {
+				s.upgradeLocker.Lock()
+				defer s.upgradeLocker.Unlock() // also when change fails the test
+				s.deadline = change(s.deadline)
+			}
+			if pong {
+				s.ping()
+				set(func(time.Time) time.Time { return time.Time{} })
+				conn.given.Store(&time.Time{})
+				conn.send(t, packet.PONG)
+				conn.send(t, packet.NOOP) // the reader has finished the PONG
+			}
+
+			const step = 3 * time.Hour // past the deadline
+			given := wallstep.Before(t, *conn.given.Load(), step)
+			require.InDelta(t, 2*time.Hour, time.Until(given), float64(time.Minute))
+			set(func(d time.Time) time.Time { return wallstep.Before(t, d, step) })
+			require.NoError(t, conn.Close())
+			require.Error(t, waitErr(t, errs))
+			require.Equal(t, "transport error", closeRecord(t, rec)["reason"])
+		})
+	}
+}
+
+// TestSessionDeadlineRace: the reader looks at the read deadline while the goroutine of the heartbeat moves
+// it. Each deadline is an hour in the past, so it has passed whichever of the two comes first, also when
+// the deadline moves after fail has read the clock. Then fail takes no lock but that of the deadline, and
+// the race detector sees the two accesses in any order when that lock is missing.
+func TestSessionDeadlineRace(t *testing.T) {
+	s := openSession(t, newPeerConn(), time.Hour, time.Hour, logtest.NewRecorder())
+	s.upgradeLocker.Lock()
+	s.params.PingInterval, s.params.PingTimeout = -time.Hour, 0
+	s.upgradeLocker.Unlock()
+	require.NoError(t, s.setDeadline())
+	moved := make(chan error, 1)
+	go func() { moved <- s.setDeadline() }()
+	require.Equal(t, io.EOF, s.fail(io.EOF))
+	require.NoError(t, <-moved)
+	require.Equal(t, "ping timeout", s.cause.Load().reason)
 }

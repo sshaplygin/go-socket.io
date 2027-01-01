@@ -306,8 +306,7 @@ func (d *decision) path(status, name string, before, after []byte) {
 		// malformed +build line, must fail there and not only in the skipped example build)
 		// and scans every _examples/*/ module with govulncheck (make vuln, whose result
 		// depends on the code that reaches a vulnerable symbol, not only on the module files).
-		// make vuln of lint-v2 scans the v2 examples that build; what they reach depends on
-		// the code.
+		// make vuln of lint-v2 scans the v2 examples; what they reach depends on the code.
 		if mod == v1 && isGo || mod == v2 && isGo && !same || vulnInput(rel) {
 			d.lint(mod, name)
 		}
@@ -441,6 +440,7 @@ func (d *decision) attribute(mod, root string) error {
 // result is the job input of one module.
 type result struct {
 	run, examples, experiments, contrib, gates, conformance, browser bool
+	examplesV2                                                       bool // the job that reads both modules
 	packages, bench                                                  []string
 }
 
@@ -487,6 +487,7 @@ func (d *decision) result(mod, root string) (result, error) {
 		examples:    m.full || m.examples,
 		experiments: m.full || m.experiments,
 		contrib:     m.contrib || (m.full && mod == v2),
+		examplesV2:  m.full || (m.examples && mod == v2),
 		gates:       m.full || m.gates,
 		conformance: m.full || m.conformance,
 		browser:     m.full || m.admin,
@@ -518,9 +519,9 @@ func (d *decision) result(mod, root string) (result, error) {
 		tested[path] = p
 	}
 	// The examples and the Node runs of the v1 conformance job build against the module through
-	// a replace directive.
+	// a replace directive. _examples/gradual-migration of v2 requires both modules.
 	if len(code) > 0 {
-		r.examples = true
+		r.examples, r.examplesV2 = true, true
 	}
 	if len(code) > 0 && mod == v1 {
 		r.conformance = true

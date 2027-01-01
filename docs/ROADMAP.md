@@ -202,8 +202,8 @@ with the first 2.2 PR, which created `adapter/codec`, `sio5-codec` was absorbed 
 
 The v2 API contract is independent of v1. Carry applicable regression scenarios
 into v2 fixtures. Engine.IO/parser packages remain buildable during runtime work.
-The v2 application examples are built once migrated in 2.5D; Redis examples are
-covered by 4b.
+The v2 application examples are built and tested by `make examples` (2.5D); the Redis examples,
+which are written against the v1 API and do not build, are covered by 4b.
 
 Implement the v2 generic API skeleton on Go 1.26, the v2 minimum, before runtime dispatch.
 Positive compile fixtures cover server and client registration,
@@ -1680,7 +1680,7 @@ nsp.OnRaw(func(ctx context.Context, s *socketio.Socket, e socketio.RawEvent) err
   | C3 | `go test -race -run '^(TestReconnectDelay\|TestReconnectRestart\|TestReconnectConnect\|TestReconnectBudget\|TestReconnectRejected\|TestReconnectFailed\|TestClientEnded\|TestReconnectClose\|TestReconnectLost\|TestReconnectAcks\|TestReconnectExit)$' ./client/` | the other client sentences of the acceptance above; a session lost before its ack, during `OnReconnect` and during `OnConnect` is reconnected; an emit with the `ctx` of an ended connection is not sent on the next one; while a reconnect callback blocks, `Close` followed by `Connect` connects, and no callback of a later loop overlaps it; `Connect` in `OnReconnectFailed` connects; IDs of acknowledgements go on across connections and a late ack completes no other request (2.0) |
   | C4 | `make conformance` and `go test -race -run '^(TestInstanceLoggerGoClient\|TestClientRecords)$' . ./client/` | against a Node server, on polling and websocket: connect with auth, a rejection with data, the descriptor table in both directions and conventions with binary, an event that the server sends before its CONNECT ack, 500 emits made before `Connect`, which arrive once and in order, heartbeats, both kinds of `disconnect`, `Close` and a restart of the server; the logger gate of 2.4 with two Go clients, a failed dial included; the levels of the records with and without `OnError`, and no credential or payload value in any of them |
 
-- Example migration is owned by 2.5D after runtime and observability gates pass.
+- The examples are owned by 2.5D.
 
 ### 2.3F V1 features required by M3
 
@@ -2583,9 +2583,10 @@ after the owner's declaration and after `v1.5.0`, as specified in the
 (`_examples/gradual-migration` requires v1 as well), and that
 the `v2/README.md` badge and links target v2 (the grep below and the Acceptance).
 Update the links in `engineio/README.md` and the import paths of `contrib/otel` and
-`adapters/*`. Task 2.5D migrates all non-Redis examples to
-`socket.io-client@4` and the generic API, pinning maintained framework versions
-compatible with Go 1.26, the v2 minimum; Redis examples remain deferred to 4b.
+`adapters/*`. The examples use `socket.io-client@4` and the
+generic API, with pinned maintained framework versions compatible with Go 1.26, the v2 minimum.
+`make examples` starts each chat example, uses it with that client under Node and ends it with SIGTERM.
+`_examples/client` joins their chat with the Go client. The Redis examples wait for 4b.
 
 `docs/MIGRATION.md` owns the v1-to-v2 facts; 2.5M diagnostics and the v2 godoc link to
 its anchors. Besides the two items above it covers:
@@ -2672,7 +2673,7 @@ recorded; `docs/V2_PROTOCOL.md` lists every unimplemented item; the stage 2.4 Do
 the commit to be tagged. Router integration: the `examples` CI job starts `_examples/default-http`,
 `gin-gonic`, `go-echo`, `iris` and `gf`, and `TestFrameworkSmoke` in `_examples/smoke`
 (own `go.mod`) completes a websocket handshake and an `add user` event answered by `login` through
-each with the Go client, after 2.3C; a test in `engineio` with a `ResponseWriter` that hides `http.Hijacker`
+each with the Go client; a test in `engineio` with a `ResponseWriter` that hides `http.Hijacker`
 gets HTTP 501. Links: `pkg.go.dev/github.com/sshaplygin/go-socket.io/v2` renders the
 module (the tagged version at tag time), and the grep below has no active v2 code/module imports of the old
 path; historical v1 decisions, migration examples and changelog entries are allowed:
@@ -3299,9 +3300,7 @@ session-store interface; item 3 in full; item 4 for local sockets, with commands
 acting through the memory adapter's implementation of the optional command
 capability; item 5 in full. For item 6, 5L writes `docs/ADMIN_UI.md` (single-server
 behaviour), `contrib/admin/README.md`, the `CLAUDE.md` rows and the README link, and
-adds `_examples/admin` (own module, built and vetted by the v2 `examples` CI job, whose
-target names the examples that build: 2.4O-B adds `_examples/observability`, 5L this one,
-2.5D the others): one server with the memory
+adds `_examples/admin` (own module, built and tested by the v2 `examples` CI job): one server with the memory
 adapter, a minimal page on `socket.io-client@4` with emit, join-room and leave-room
 controls, and a compose service with the pinned static UI.
 

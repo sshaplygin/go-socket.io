@@ -1,132 +1,123 @@
-// Chat server logic shared by every example. It ports index.js of the Socket.IO chat example,
+// Chat server logic shared by the chat examples. It ports index.js of the Socket.IO chat example,
 // https://github.com/socketio/socket.io/blob/7a70f63499e2be66b072543db8ebf928b6923633/examples/chat/index.js
 // (MIT license, see asset/LICENSE-socket.io-chat), to this library.
 //
-// This file is byte-identical in every example module; "make examples" fails when a copy differs.
+// This file is byte-identical in every example that has it; "make examples" fails when a copy differs.
 package main
 
 import (
-	"log"
+	"context"
+	"errors"
+	"log/slog"
 	"sync"
 
 	socketio "github.com/sshaplygin/go-socket.io/v2"
 )
 
-const chatRoom = "chat"
-
-// chatUser is the connection context. Its fields are guarded by the mutex of registerChat.
-type chatUser struct {
-	name  *string // nil until "add user"; like upstream, "" is a defined name
-	added bool    // the connection sent "add user"
+// user is the data of a socket that has sent "add user".
+type user struct {
+	Name string `json:"name"`
 }
 
-// userPayload is the payload of "typing" and "stop typing". Like upstream, where JSON.stringify
-// drops only an undefined username, a connection that has not added a user name sends no
-// username, while an empty name is sent as "".
-type userPayload struct {
+// typist is the payload of "typing" and "stop typing". As in upstream, where JSON.stringify drops an
+// undefined username, that of a socket without a user has none, while an empty name is sent as "".
+type typist struct {
 	Username *string `json:"username,omitempty"`
 }
 
-// countPayload is the payload of "login", "user joined" and "user left".
-type countPayload struct {
+// count is the payload of "login", "user joined" and "user left".
+type count struct {
 	Username *string `json:"username,omitempty"`
 	NumUsers int     `json:"numUsers"`
 }
 
-// messagePayload is the payload of "new message".
-type messagePayload struct {
+// message is the payload of "new message" to the clients.
+type message struct {
 	Username *string `json:"username,omitempty"`
 	Message  string  `json:"message"`
 }
 
-// registerChat registers the chat handlers on namespace "/".
-//
-// Server.ForEach reaches only the connections of this instance, so with the Redis adapter users
-// on different instances do not see each other's events and each instance counts its own users.
-func registerChat(server *socketio.Server) {
+// The events that a client sends.
+var (
+	addUser    = socketio.NewEvent[string]("add user")
+	newMessage = socketio.NewEvent[string]("new message")
+	typing     = socketio.NewEvent[struct{}]("typing")
+	stopTyping = socketio.NewEvent[struct{}]("stop typing")
+)
+
+// The events that the server sends.
+var (
+	loggedIn      = socketio.NewEvent[count]("login")
+	userJoined    = socketio.NewEvent[count]("user joined")
+	userLeft      = socketio.NewEvent[count]("user left")
+	userMessage   = socketio.NewEvent[message]("new message")
+	userTyping    = socketio.NewEvent[typist]("typing")
+	userNotTyping = socketio.NewEvent[typist]("stop typing")
+)
+
+// registerChat creates the namespace "/" with the chat.
+func registerChat(ctx context.Context, srv *socketio.Server) error {
+	chat, err := srv.Namespace(ctx, "/")
+	if err != nil {
+		return err
+	}
+
+	// The handlers of one socket run one after another, those of different sockets at the same time.
+	// The lock is held while the count is sent, so that every client gets the counts in their order.
 	var (
-		mu       sync.Mutex // guards numUsers and every chatUser
+		mu       sync.Mutex
 		numUsers int
 	)
 
-	userOf := func(s socketio.Conn) *chatUser {
-		if u, ok := s.Context().(*chatUser); ok {
-			return u
-		}
-		return &chatUser{}
-	}
-
-	// others sends the event to every connection of the chat room except s: the library has no
-	// broadcast that skips the sender.
-	others := func(s socketio.Conn, event string, payload interface{}) {
-		server.ForEach("/", chatRoom, func(c socketio.Conn) {
-			if c.ID() != s.ID() {
-				c.Emit(event, payload)
+	return errors.Join(
+		// "add user" announces the socket under a name; a second one is ignored.
+		addUser.Handle(chat, func(ctx context.Context, s *socketio.Socket, name string) error {
+			if _, added := socketio.Data[user](s); added {
+				return nil
 			}
-		})
+			socketio.SetData(s, user{Name: name})
+
+			mu.Lock()
+			defer mu.Unlock()
+			numUsers++
+			toOthers(ctx, s, userJoined, count{Username: &name, NumUsers: numUsers})
+			return loggedIn.Emit(ctx, s, count{NumUsers: numUsers})
+		}),
+		newMessage.Handle(chat, func(ctx context.Context, s *socketio.Socket, text string) error {
+			toOthers(ctx, s, userMessage, message{Username: username(s), Message: text})
+			return nil
+		}),
+		typing.Handle(chat, func(ctx context.Context, s *socketio.Socket, _ struct{}) error {
+			toOthers(ctx, s, userTyping, typist{Username: username(s)})
+			return nil
+		}),
+		stopTyping.Handle(chat, func(ctx context.Context, s *socketio.Socket, _ struct{}) error {
+			toOthers(ctx, s, userNotTyping, typist{Username: username(s)})
+			return nil
+		}),
+		chat.OnDisconnect(func(ctx context.Context, s *socketio.Socket, reason string) {
+			slog.InfoContext(ctx, "chat: disconnected", "socket", s.ID(), "reason", reason)
+			if name := username(s); name != nil {
+				mu.Lock()
+				defer mu.Unlock()
+				numUsers--
+				toOthers(ctx, s, userLeft, count{Username: name, NumUsers: numUsers})
+			}
+		}),
+	)
+}
+
+// username returns the name of the user of s, or nil before "add user".
+func username(s *socketio.Socket) *string {
+	if u, added := socketio.Data[user](s); added {
+		return &u.Name
 	}
+	return nil
+}
 
-	server.OnConnect("/", func(s socketio.Conn) error {
-		// A Go client session runs OnConnect for "/" twice; keep the user of the first run.
-		if _, ok := s.Context().(*chatUser); !ok {
-			s.SetContext(&chatUser{})
-		}
-		s.Join(chatRoom)
-		return nil
-	})
-
-	// "add user" announces the connection under a user name; a second one is ignored.
-	server.OnEvent("/", "add user", func(s socketio.Conn, name string) {
-		mu.Lock()
-		defer mu.Unlock()
-
-		u := userOf(s)
-		if u.added {
-			return
-		}
-		u.name, u.added = &name, true
-		numUsers++
-
-		s.Emit("login", countPayload{NumUsers: numUsers})
-		others(s, "user joined", countPayload{Username: &name, NumUsers: numUsers})
-	})
-
-	server.OnEvent("/", "new message", func(s socketio.Conn, message string) {
-		mu.Lock()
-		defer mu.Unlock()
-
-		others(s, "new message", messagePayload{Username: userOf(s).name, Message: message})
-	})
-
-	server.OnEvent("/", "typing", func(s socketio.Conn) {
-		mu.Lock()
-		defer mu.Unlock()
-
-		others(s, "typing", userPayload{Username: userOf(s).name})
-	})
-
-	server.OnEvent("/", "stop typing", func(s socketio.Conn) {
-		mu.Lock()
-		defer mu.Unlock()
-
-		others(s, "stop typing", userPayload{Username: userOf(s).name})
-	})
-
-	server.OnDisconnect("/", func(s socketio.Conn, reason string) {
-		mu.Lock()
-		defer mu.Unlock()
-
-		u := userOf(s)
-		if !u.added {
-			return
-		}
-		u.added = false
-		numUsers--
-
-		others(s, "user left", countPayload{Username: u.name, NumUsers: numUsers})
-	})
-
-	server.OnError("/", func(s socketio.Conn, err error) {
-		log.Println("chat error:", err)
-	})
+// toOthers sends an event to every client but s. The context of a handler ends when its client leaves, and
+// the others get the event all the same. The error names the recipients that have left or read too slowly;
+// the server ends those by itself.
+func toOthers[T any](ctx context.Context, s *socketio.Socket, event socketio.Event[T], v T) {
+	_, _ = event.EmitTo(context.WithoutCancel(ctx), s.To(), v)
 }

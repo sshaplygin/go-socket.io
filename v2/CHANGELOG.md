@@ -24,6 +24,9 @@ are recorded in Git commits and PRs; see the [contribution policy](../CONTRIBUTI
 - `Volatile` of `Client` and `client.Socket` (roadmap 2.3F, stage F4): a message is dropped unless its
   namespace is connected and nothing waits for the transport, and `EmitWithAck` then returns
   `ErrVolatileDropped`.
+- `_examples/client` (roadmap 2.5D) joins the chat of another example with package `client`: it reconnects,
+  prints a rejection and ends on SIGINT and SIGTERM. `TestFrameworkSmoke` in `_examples/smoke` logs in to
+  the chat on `net/http`, gin, echo, iris and GoFrame with the Go client over websocket, in `make examples`.
 - `TestGoClientNodeServer`, the Go client against `socket.io` 4.8.4 over polling and websocket, in `make
   conformance` (roadmap 2.3C, stage C4); a runnable example of package `client`; the records of the client
   in docs/OBSERVABILITY.md, with tests of their level, their logger and their content.
@@ -57,6 +60,12 @@ are recorded in Git commits and PRs; see the [contribution policy](../CONTRIBUTI
   and takes a transport that ends its goroutine for a failed one.
 - `client.SessionState` (roadmap 2.3C, stage C1), an optional interface that the connections of
   `client.Dialer` implement: the first cause of the end of the session and the `pingTimeout` of the server.
+- The examples of v2 (roadmap 2.5D): `_examples/default-http`, `dockerize-default-http`, `gf`, `gin-cors`,
+  `gin-gonic`, `go-echo`, `graceful-shutdown`, `iris` and `pprof` use the v2 API, and their page
+  `socket.io-client` 4.8.4. `_examples/gradual-migration` serves the clients of v1 and v2 on one URL.
+  Each `http.Server` in them has a `ReadTimeout` of 30 s.
+  `make examples` tests them with `socket.io-client` 4, the last one also with 2.5.0; it needs Node and
+  `make examples-deps`. The two Redis examples do not build: they wait for the Redis adapter.
 - `polling.Transport.RequestBodyTimeout` (roadmap 2.4) limits how long the body of a polling POST can take
   to arrive, as `httpRequestBodyTimeout` of the Node server. **It is on by default, with 30 s**: a body that
   is not complete then is answered with HTTP 408, and its session closes with reason `transport error`.
@@ -590,10 +599,7 @@ are recorded in Git commits and PRs; see the [contribution policy](../CONTRIBUTI
   The standalone `_experiments/eio4-websocket` (the framing prototype, its Go tests and its Node
   `ws@8.18.3` peer, now `engineio/transport/websocket/testdata/reference` with `TestNodeOracle`)
   and `_experiments/ws-bench` are deleted, with their Unreleased entries.
-- CI: `make examples` only checks that every `_examples/*/chat.go` is identical, and
-  `make vuln` no longer scans the `_examples` modules: the legacy examples build against
-  the removed v1 runtime until stage 2.5D migrates them. The `lint` job runs
-  `make graph`.
+- CI: the `lint` job runs `make graph`.
 - CI: `make experiments` vets, format-checks, lints and race-tests every standalone
   `_experiments/*/go.mod` module in a new `experiments` job; `make vuln` and Dependabot
   (`gomod`, weekly) cover those modules too.

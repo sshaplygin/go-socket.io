@@ -73,7 +73,7 @@ func serve(ctx context.Context, logs io.Writer, l net.Listener) error {
 
 	mux := http.NewServeMux()
 	mux.Handle("/engine.io/", eio)
-	h := &http.Server{Handler: mux, ReadHeaderTimeout: 5 * time.Second, ErrorLog: slog.NewLogLogger(log.Handler(), slog.LevelWarn)}
+	h := &http.Server{Handler: mux, ReadHeaderTimeout: 5 * time.Second, ReadTimeout: 30 * time.Second, ErrorLog: slog.NewLogLogger(log.Handler(), slog.LevelWarn)}
 	served := make(chan error, 1)
 	go func() {
 		served <- h.Serve(l)

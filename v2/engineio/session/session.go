@@ -584,6 +584,10 @@ func (s *Session) open(hs internal.Handshake) error {
 	}
 	s.upgradeLocker.Unlock()
 
+	if !closed {
+		_ = s.setDeadline() // again, because the write of OPEN can take long
+	}
+
 	if c := s.cause.Load(); closed && c.err != nil {
 		// An abort, such as the panic of a ConnInitor, that came when OPEN was written.
 		s.hooks.InitFailed(hs, s.info(), c.reason, c.err)
@@ -625,6 +629,9 @@ func (s *Session) writeOpen() (closeWriter, err error) {
 		return nil, err
 	}
 	s.openTaken.Store(true)
+	// On polling the ConnInitor of the server has run since New set the deadline. The client can send
+	// a POST as soon as it has OPEN, so the new one comes before it.
+	_ = s.setDeadline()
 	if _, err := s.params.WriteTo(w); err != nil {
 		return w.Close(), err
 	}
@@ -748,9 +755,12 @@ func (s *Session) stopPongTimer() {
 }
 
 func (s *Session) ServeHTTP(w http.ResponseWriter, r *http.Request) {
-	s.upgradeLocker.RLock()
-	conn := s.conn
-	s.upgradeLocker.RUnlock()
+	conn, _ := s.current()
+	if _, ok := conn.(Pauser); !ok && r.Method == http.MethodPost {
+		// An upgrade has switched the session since the server chose this transport for r, so
+		// nothing reads the body.
+		_ = internal.BoundBody(w, r, time.Time{}, time.Unix(0, s.deadline.Load()))
+	}
 
 	if h, ok := conn.(http.Handler); ok {
 		h.ServeHTTP(w, r)
@@ -815,14 +825,13 @@ func (s *Session) nextWriter(ft frame.Type, pt packet.Type) (io.WriteCloser, err
 }
 
 // setDeadline sets the read deadline of the connection to PingInterval plus
-// PingTimeout from now. It runs when the session is created, when a PING is sent, when
-// the ping timeout starts again, after each PONG and after an upgrade, so the deadline
-// expires no earlier than PingInterval after the ping timeout of the outstanding PING,
-// however late pingTimer fired. The lock is that of a writer: of two calls at the same
+// PingTimeout from now. It runs when the session is created and when it opens, when a PING
+// is sent, when the ping timeout starts again, after each PONG and after an upgrade, so the
+// deadline expires no earlier than PingInterval after the ping timeout of the outstanding
+// PING, however late pingTimer fired. The lock is that of a writer: of two calls at the same
 // time the later deadline stays. The deadline is a backstop for reads the ping timeout
-// cannot interrupt, such as the body read of a polling POST. The polling transport takes
-// it once for each body, when the POST begins, so a body in progress does not follow it.
-// Writes are bounded by the transport's WriteTimeout; the session sets no write deadline.
+// cannot interrupt, such as the body read of a polling POST. Writes are bounded by the
+// transport's WriteTimeout; the session sets no write deadline.
 func (s *Session) setDeadline() error {
 	s.upgradeLocker.Lock()
 	defer s.upgradeLocker.Unlock()

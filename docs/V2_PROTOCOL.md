@@ -68,18 +68,13 @@ described in [PROTOCOL.md](PROTOCOL.md#engineio-protocol-v3).
   application keeps reading; the contract is the godoc of
   `engineio.Conn.NextReader` and [ROADMAP.md](ROADMAP.md#20-generic-api-and-lifecycle-contract)
   (2.0). The transport read deadline is a backstop for reads the ping timeout cannot
-  interrupt, such as a polling POST body read: the creation of the session, each `PING`, each new
-  start of the timeout, each `PONG` and the switch of an upgrade set it to
+  interrupt, such as a polling POST body read: the creation of the session, its opening, each `PING`,
+  each new start of the timeout, each `PONG` and the switch of an upgrade set it to
   `pingInterval + pingTimeout` from then, so while a `PONG` is due it expires no earlier than
-  `pingInterval` after the ping timeout, however late the `PING` was sent. A read that
-  fails after it closes the session with reason `ping timeout`. The body of a polling POST is the
-  exception: it keeps the deadline that the session had when the POST began. For a body that began
-  before a `PING` that is the deadline of the last `PONG` or, before the first `PING`, of the creation
-  of the session, which on polling comes before `ConnInitor` runs. When such a body is not complete by
-  then, it ends the session at the ping timeout itself, or earlier by the time that the `PING` was late
-  or that `ConnInitor` took, with reason `transport error` or `ping timeout`. For the same reason a
-  polling session whose `ConnInitor` runs longer than `pingTimeout` ends with `ping timeout` before its
-  first `PING`. Writes are bounded by the write timeout below. A `PONG` counts only as the answer to a `PING` that has been written, and
+  `pingInterval` after the ping timeout, however late the `PING` was sent. The first one of a session
+  counts from `OPEN`, so the time that `ConnInitor` takes does not shorten it. The body of a polling POST
+  that is being received follows the deadline when it moves. A read that fails after it closes the
+  session with reason `ping timeout`. Writes are bounded by the write timeout below. A `PONG` counts only as the answer to a `PING` that has been written, and
   once; any other one is ignored. A polling client that sends `PONG`s and never polls gets no
   `PING`, so its session ends with `ping timeout`, where the Node server lets each `PONG`
   extend it: there a `PONG` ends the wait also for a `PING` that the client has not got, and one that
@@ -195,7 +190,7 @@ described in [PROTOCOL.md](PROTOCOL.md#engineio-protocol-v3).
   body is UTF-8, whatever charset the header names. A POST body is read up to the transport's `MaxPayload` (default 1 MiB,
   `polling.Transport.MaxPayload`) before it is decoded: an announced or actual size over it is
   HTTP 413 and delivers nothing; a malformed body is HTTP 400, delivers nothing and ends
-  the session. A POST refused for its content type or its size does not end the session: the server goes
+  the session. The next item says how long a body can take. A POST refused for its content type or its size does not end the session: the server goes
   on until the client sends `CLOSE` or the ping timeout, where the Node server ends it at once with
   `transport error`. The server does not limit its responses: a response carries every packet the
   session writers hand over at once. The Go client reads a response (and the open
@@ -203,6 +198,67 @@ described in [PROTOCOL.md](PROTOCOL.md#engineio-protocol-v3).
   `payload.ErrTooLarge`, which readers see, and a longer poll response also with `CLOSE`. The client batches its POSTs up to the
   `maxPayload` of the open packet, and up to its `MaxPayload` (default 1 MiB) when the
   open packet carries none, as an older server's does. Sessions are looked up by `sid`; an unknown `sid` is HTTP 400.
+- Time of a polling POST body: a body must be complete within `polling.Transport.RequestBodyTimeout` of
+  the moment when the server begins to read it, after the head of the request: 30 s by default, the
+  `httpRequestBodyTimeout` of the Node server; a negative value means no limit. Otherwise its packets are
+  dropped, the POST gets HTTP 408, the server ends the connection, and the session closes with reason
+  `transport error` (`http request timeout`), as on the Node server. The differences: the body of the 408
+  is that text, where the one of the Node server is empty; on the Node server a value of 0 is a timeout
+  of 0 ms and not the default; and a body that an upgrade has overtaken, or whose session has closed, is
+  read on here, and gets HTTP 408 when the limit comes first and HTTP 400 when it is complete or the read
+  deadline of the session comes first, where the Node server destroys the request at once.
+
+  The heartbeat bounds an upload too: the client cannot send its `PONG` beside it, because a second POST
+  ends the session, so the body must be complete before the ping timeout, however steadily it arrives,
+  as on the Node server. `MaxPayload` bounds its size. With the limit turned off these two are all that
+  bounds a slow upload. The ping timeout ends the session, not the request: the end of a session, for
+  whatever reason, does not end the read of a body. The handler of an unfinished body returns after
+  `RequestBodyTimeout` or at the read deadline of the session, whichever is first. That deadline does not
+  move any more when the session has ended, and is at most `pingInterval` after the ping timeout.
+  `http.Server.Shutdown` waits for such a request until then; `http.Server.Close` does not.
+
+  These two bounds replace that of `http.Server.ReadTimeout` while the server reads a body, so a shorter
+  `ReadTimeout` does not cut an upload. A POST that is answered before the end of its body, because
+  another one is in progress, it is too large, its content type is refused, its session has closed, or
+  `UPGRADE` has paused polling, has the earliest of the three: over HTTP/1.1 `net/http` reads up to 256 KiB
+  of the rest before the answer leaves, and the connection ends when that is not there in time. A POST that
+  no polling session gets, for example with an unknown `sid` or one that has been upgraded, has
+  `ReadTimeout` for it, or `pingInterval + pingTimeout` from its refusal when there is no `ReadTimeout`;
+  `RequestBodyTimeout` is not for it. `net/http` counts `ReadTimeout` from the start of a request, which a
+  session cannot tell: when its own bound and `ReadTimeout` come close together, a POST that a polling
+  session refuses can end later than `ReadTimeout` by the time that its head took. Over HTTP/2 the answer
+  leaves at once, and a bound ends its own stream only.
+
+  A middleware can replace `Request.Body` with one that ends before the request does. The POST is then
+  accepted, and the rest of the request has `RequestBodyTimeout` and the read deadline of the session.
+
+  The server cannot tell whether the request is complete behind any middleware that replaces
+  `Request.Body`, such as one with `http.MaxBytesReader` or a reader that logs, and for a request with
+  `Expect: 100-continue`, to which `net/http` itself gives another body. Such a POST that ends less than a
+  second before the earlier of these two bounds gets its answer with `Connection: close` over HTTP/1.1,
+  also when it was complete. Its message is delivered and the session goes on; the cost is a new
+  connection. Further from the bound nothing changes: with a `RequestBodyTimeout` of 1.5 s a whole POST that
+  ends after 0, 300 or 450 ms keeps the connection, and one that ends after 550 or 1400 ms gets HTTP 200
+  with `Connection: close`. A `RequestBodyTimeout` or a `pingInterval + pingTimeout` of one second or less puts
+  every such POST into that second.
+
+  A GET or OPTIONS request that the server does not refuse has none of these bounds. When it announces a
+  body, as a handshake, a poll or a preflight, its answer waits for that body over HTTP/1.1, and only
+  `http.Server.ReadTimeout` bounds this. An application that serves untrusted peers should set it. It does
+  not end a waiting poll that has no body and, except as the next paragraph says, does not cut an upload.
+
+  All this needs a `ResponseWriter` that supports `SetReadDeadline` through `http.ResponseController`. Behind
+  a middleware whose wrapper has no `Unwrap` method, `http.Server.ReadTimeout` stays in force and is the
+  only bound, also of an upload that the session would have time for; without it nothing bounds the read.
+
+  A server without the limit, with the other values of `Options.Transports` as they are when it is empty:
+
+  ```go
+  socketio.Options{Engine: engineio.Options{Transports: []transport.Transport{
+  	&polling.Transport{RequestBodyTimeout: -1},
+  	&websocket.Transport{ReadBufferSize: 4 << 10},
+  }}}
+  ```
 - Polling CORS: the polling transport writes `Access-Control-Allow-Origin` only when its
   `CheckOrigin`, or the `polling.Default.CheckOrigin` fallback resolved at `NewServer`, allows
   the request; a nil check allows none. The value is the request's `Origin`, with
@@ -274,7 +330,8 @@ server->>server: close old conn
   full and a poll response in progress is written. If the session closes meanwhile, the upgrade ends
   with it; the ping timeout bounds an application that does not read. A POST whose body is not
   complete when `UPGRADE` arrives is not waited for: its packets are dropped and it gets HTTP 400
-  when it ends, where the Node server destroys the request. `engine.io-client` sends `UPGRADE` only
+  when it ends, or HTTP 408 (*Time of a polling POST body*, above), where the Node server destroys the
+  request. `engine.io-client` sends `UPGRADE` only
   after the answers to its POSTs.
 
   If the session closes during the upgrade (for example on a ping timeout), it ends at once with its
@@ -324,7 +381,7 @@ server->>server: close old conn
   A handshake with a server that has been closed (`engineio.Server.Close`; `Shutdown` or `Close` of a
   Socket.IO server from its beginning) gets HTTP 503 with the plain text `server shutting down`, before
   any other check. A failed transport accept (HTTP 502), a writer without `http.Hijacker` (HTTP 501), a
-  rejected polling POST (HTTP 400 or 413, above) and a poll whose write deadline has passed
+  rejected polling POST (HTTP 400, 408 or 413, above) and a poll whose write deadline has passed
   (HTTP 500) are plain text.
   So are the WebSocket transport's own handshake answers: HTTP 403 when `CheckOrigin` refuses
   the origin, and the answer `gobwas/ws` writes when it rejects the upgrade request, with its

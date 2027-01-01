@@ -146,6 +146,7 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		defer func() { hs.end(hs.stage, errPanicked) }() // no effect unless something panics
 
 		if closed {
+			s.boundBody(w, r)
 			http.Error(w, "server shutting down", http.StatusServiceUnavailable)
 			s.refuse(hs, r, RejectServerClosed, nil)
 			return
@@ -153,21 +154,21 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	}
 
 	if query.Get("EIO") != protocolVersion {
-		internal.WriteError(w, http.StatusBadRequest, internal.CodeUnsupportedProto)
+		s.writeError(w, r, http.StatusBadRequest, internal.CodeUnsupportedProto)
 		s.refuse(hs, r, RejectBadEIO, nil)
 		return
 	}
 
 	srvTransport, ok := s.transports.Get(reqTransport)
 	if !ok {
-		internal.WriteError(w, http.StatusBadRequest, internal.CodeUnknownTransport)
+		s.writeError(w, r, http.StatusBadRequest, internal.CodeUnknownTransport)
 		s.refuse(hs, r, RejectBadTransport, nil)
 		return
 	}
 
 	header, err := s.requestChecker(r)
 	if err != nil {
-		internal.WriteError(w, http.StatusForbidden, internal.CodeForbidden)
+		s.writeError(w, r, http.StatusForbidden, internal.CodeForbidden)
 		s.refuse(hs, r, RejectChecker, err)
 		return
 	}
@@ -206,7 +207,7 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	// upgrade is reserved or done, is rejected without the hijack.
 	if current == reqTransport || !s.canUpgrade(current, reqTransport) ||
 		!internal.ReserveUpgrade(reqSession, s.upgradeTimeout) {
-		internal.WriteError(w, http.StatusBadRequest, internal.CodeBadRequest)
+		s.writeError(w, r, http.StatusBadRequest, internal.CodeBadRequest)
 		s.refuse(nil, r, RejectBadUpgrade, nil)
 		return
 	}
@@ -229,7 +230,7 @@ func (s *Server) serveNew(w http.ResponseWriter, r *http.Request, hs *handshake,
 	// A handshake is a GET. An OPTIONS preflight reaches the transport, which answers it
 	// with the CORS headers, and opens no session.
 	if hs != nil && r.Method != http.MethodGet {
-		internal.WriteError(w, http.StatusBadRequest, internal.CodeBadHandshake)
+		s.writeError(w, r, http.StatusBadRequest, internal.CodeBadHandshake)
 		s.refuse(hs, r, RejectBadHandshakeMethod, nil)
 		return
 	}
@@ -255,7 +256,7 @@ func (s *Server) serveNew(w http.ResponseWriter, r *http.Request, hs *handshake,
 	inited := make(chan bool, 1) // whether ConnInitor has returned
 	newSession, err := s.newSession(hs, conn, t.Name(), inited)
 	if err != nil {
-		internal.WriteError(w, http.StatusBadRequest, internal.CodeBadRequest)
+		s.writeError(w, r, http.StatusBadRequest, internal.CodeBadRequest)
 		s.refuse(hs, r, RejectInit, err)
 		return
 	}
@@ -294,8 +295,24 @@ func (s *Server) own(conn transport.Conn) {
 
 // refuseUnknown answers a request for a session that does not exist, or no longer.
 func (s *Server) refuseUnknown(w http.ResponseWriter, r *http.Request) {
-	internal.WriteError(w, http.StatusBadRequest, internal.CodeUnknownSID)
+	s.writeError(w, r, http.StatusBadRequest, internal.CodeUnknownSID)
 	s.refuse(nil, r, RejectUnknownSID, nil)
+}
+
+// writeError answers a request that no session gets.
+func (s *Server) writeError(w http.ResponseWriter, r *http.Request, status, code int) {
+	s.boundBody(w, r)
+	internal.WriteError(w, status, code)
+}
+
+// boundBody bounds what net/http reads of the body of a request that no session gets: as a session
+// that opens now would, unless http.Server.ReadTimeout does it.
+func (s *Server) boundBody(w http.ResponseWriter, r *http.Request) {
+	if internal.ReadTimeout(r) > 0 {
+		return
+	}
+	// It fails only on a connection that has ended.
+	_ = internal.BoundBody(w, r, time.Time{}, time.Now().Add(s.pingInterval+s.pingTimeout))
 }
 
 // Count counts connected
@@ -449,6 +466,7 @@ func orDefault(limit int) int {
 // writer that cannot be hijacked is answered 501, logged with reason "no hijacker";
 // anything else is a 502 whose body starts with prefix. hs is nil for an upgrade.
 func (s *Server) acceptFailed(w http.ResponseWriter, r *http.Request, hs *handshake, err error, prefix string) {
+	s.boundBody(w, r) // net/http reads the rest of the body after the short answer of the transport, too
 	var handshake websocket.HandshakeError
 	switch {
 	case errors.As(err, &handshake):

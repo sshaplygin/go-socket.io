@@ -6,6 +6,7 @@ import (
 	"io"
 	"net"
 	"net/http"
+	"net/http/httptest"
 	"net/url"
 	"strings"
 	"sync"
@@ -325,11 +326,35 @@ func (c *handlerConn) ServeHTTP(http.ResponseWriter, *http.Request) {
 func TestSessionServeHTTPDelegatesToConn(t *testing.T) {
 	conn := &handlerConn{}
 	s := newTestSession(t, conn, "polling")
-	s.ServeHTTP(nil, nil)
+	r := httptest.NewRequest(http.MethodGet, "/", nil)
+	s.ServeHTTP(httptest.NewRecorder(), r)
 	require.Equal(t, 1, conn.served)
 
 	// A connection that is not an http.Handler is ignored.
-	newTestSession(t, &scriptConn{}, "websocket").ServeHTTP(nil, nil)
+	newTestSession(t, &scriptConn{}, "websocket").ServeHTTP(httptest.NewRecorder(), r)
+}
+
+// deadlineRecorder keeps the read deadline that is set on it.
+type deadlineRecorder struct {
+	*httptest.ResponseRecorder
+	deadline time.Time
+}
+
+func (w *deadlineRecorder) SetReadDeadline(d time.Time) error { w.deadline = d; return nil }
+
+// TestSessionServeHTTPAfterUpgrade: a POST that reaches the session when an upgrade has just replaced its
+// polling connection is read by nobody, so it gets the read deadline of the session. The request of
+// the handshake has a connection of its own and is left alone.
+func TestSessionServeHTTPAfterUpgrade(t *testing.T) {
+	s := newTestSession(t, &handlerConn{}, "websocket")
+	for method, want := range map[string]time.Time{
+		http.MethodPost: time.Unix(0, s.deadline.Load()),
+		http.MethodGet:  {},
+	} {
+		w := &deadlineRecorder{ResponseRecorder: httptest.NewRecorder()}
+		s.ServeHTTP(w, httptest.NewRequest(method, "/", strings.NewReader("4a")))
+		require.True(t, want.Equal(w.deadline), "%s: %v, not %v", method, w.deadline, want)
+	}
 }
 
 func TestSessionUpgradeRunsAsync(t *testing.T) {

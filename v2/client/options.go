@@ -129,8 +129,9 @@ func WithWriteBufferSize(value int) Option {
 }
 
 // WithCloseTimeout bounds the time in which a client that has ended still writes what is queued,
-// its DISCONNECT included (Client.Close). The ping timeout of the server, 20 s by default, bounds
-// it too, and is the only bound for a value that is not positive, the default.
+// its DISCONNECT included (Client.Close). The ping timeout of the server bounds it too, by default
+// 60 s for a server of this module and 20 s for one of Node, and is the only bound for a value that
+// is not positive, the default.
 func WithCloseTimeout(value time.Duration) Option {
 	return func(o *options) { o.closeTimeout = value }
 }

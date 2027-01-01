@@ -369,10 +369,9 @@ func TestClientFailedPost(t *testing.T) {
 	t.Run("answered", func(t *testing.T) {
 		c, posts, answer, polls := start(t)
 		answer <- "4one\x1e4two"
-		for _, want := range []string{"one", "two"} {
-			assert.Equal(t, want, read(t, c))
-			assert.False(t, c.Closed())
-		}
+		assert.Equal(t, "one", read(t, c))
+		assert.False(t, c.Closed(), "before the last packet")
+		assert.Equal(t, "two", read(t, c)) // the connection ends with it, at any time from now on
 		_, _, _, err := c.NextReader()
 		require.ErrorContains(t, err, "400")
 		_, err = c.NextWriter(frame.String, packet.MESSAGE)

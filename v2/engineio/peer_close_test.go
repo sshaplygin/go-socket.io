@@ -114,6 +114,7 @@ func TestPeerClose(t *testing.T) {
 		{"close frame", closed, engineio.Options{}, send(ws.NewCloseFrame(normal))},
 		{"close frame without a status", closed, engineio.Options{}, send(ws.NewCloseFrame(nil))},
 		{"close frame with an application status", closed, engineio.Options{}, send(ws.NewCloseFrame(ws.NewCloseFrameBody(4000, "bye")))},
+		{"close frame with a status registered after RFC 6455", closed, engineio.Options{}, send(ws.NewCloseFrame(ws.NewCloseFrameBody(1012, "")))},
 		{"close frame between fragments", closed, engineio.Options{}, send(fragment, ws.NewCloseFrame(normal))},
 		{"close frame, then a reset", closed, engineio.Options{}, func(t *testing.T, p wsPeer, _ engineio.Conn) {
 			p.send(t, ws.NewCloseFrame(bytes.Clone(normal)))
@@ -160,6 +161,7 @@ func TestPeerClose(t *testing.T) {
 		{"reserved opcode", failed, engineio.Options{}, send(ws.NewFrame(3, true, []byte("4a")))},
 		{"invalid UTF-8", failed, engineio.Options{}, send(ws.NewTextFrame([]byte{'4', 0xff}))},
 		{"close frame with an invalid status", failed, engineio.Options{}, send(ws.NewCloseFrame(ws.NewCloseFrameBody(1005, "")))},
+		{"close frame with a status above 4999", failed, engineio.Options{}, send(ws.NewCloseFrame(ws.NewCloseFrameBody(5000, "")))},
 		{"message above MaxPayload", failed, engineio.Options{MaxPayload: 200}, send(ws.NewTextFrame(bytes.Repeat([]byte("4"), 201)))},
 		{"unknown packet type", failed, engineio.Options{}, send(ws.NewTextFrame([]byte("x")))},
 		{"Engine.IO PING of the client", failed, engineio.Options{}, send(ws.NewTextFrame([]byte("2")))},

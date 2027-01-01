@@ -906,7 +906,7 @@ Every queue has a bound. A client that exceeds one loses its connection and conn
 | Messages to a client that wait to be written | 1024 packets for each connection | `OutboundQueueGroups`, 1024 messages, and `OutboundQueueBytes`, 8 MiB |
 | Events that wait for a handler | none: the connection was not read meanwhile | `HandlerQueueEvents`, 1024, and `HandlerQueueBytes`, 8 MiB, for each socket |
 | Size of one HTTP body or websocket message | 1,000,000 bytes received | `engineio.Options.MaxPayload`, 1 MiB, received and sent |
-| Time in which the body of a polling POST must arrive | the ping timeout | `polling.Transport.RequestBodyTimeout`, 30 s, and the ping timeout |
+| Time in which the body of a polling POST must arrive | the ping timeout | `engineio.Options.RequestBodyTimeout`, 30 s, and the ping timeout |
 | Size of one event | 10 attachments | `MaxEventBytes`, 1 MiB; `MaxAttachments`, 64; JSON 64 levels deep |
 | Time of the middleware and `OnConnect` | none | `ConnectTimeout`, 10 s; the client then gets a `connect_error` |
 | Parallel CONNECTs of one connection | one | `MaxConcurrentConnects`, 4 |
@@ -918,10 +918,13 @@ Every queue has a bound. A client that exceeds one loses its connection and conn
   reason `write buffer full`, and `OnError` nothing.
 - An emit that is too large returns `ErrMessageTooLarge` to its caller, and the session goes on.
 - A polling POST whose body is not complete in time gets HTTP 408, and the session closes with the reason
-  `transport error`. A negative `RequestBodyTimeout` turns this limit off. Set it in
-  `Options.Engine.Transports`, which replaces the default list, so name the websocket transport there too:
-  a list with polling only gives a server without websocket.
-  [V2_PROTOCOL.md](V2_PROTOCOL.md#implemented-engineio-protocol-v4) has the complete value (*Time of a polling POST body*).
+  `transport error`. To change the limit, set `Options.Engine.RequestBodyTimeout`. A limit longer than the
+  heartbeat allows does not keep the session: a client cannot send a `PONG` beside its upload, so the ping
+  timeout ends a session whose body is not complete by then. To turn the limit off, leave that field zero and
+  set a negative `RequestBodyTimeout` on the polling transport in `Options.Engine.Transports`; that list
+  replaces the default one, so name the websocket transport there too: a list with polling only gives a server
+  without websocket. [V2_PROTOCOL.md](V2_PROTOCOL.md#implemented-engineio-protocol-v4) has the complete value
+  (*Time of a polling POST body*).
 - `socket.io-client` 4.x takes at most 10 attachments of one event and closes its connection for one more, with
   the reason `parse error`. V1 did not send such an event; v2 sends up to `MaxAttachments`, so keep to 10 for
   these clients, or set it to 10.

@@ -8,7 +8,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"net/url"
-	"regexp"
+	"path"
 	"runtime"
 	"strings"
 	"sync"
@@ -34,6 +34,11 @@ import (
 // closes the server, then requires that every accepted connection, hijacked ones
 // included, has been closed and that no goroutine started after the fixture still
 // runs code of an engineio package.
+//
+// A test whose subject is that the server ends a session keeps a reference to the client
+// connection, or closes it in a cleanup: the net package closes a connection that nothing
+// refers to when it is collected, which ends the session without the server and lets the
+// check pass.
 type guardFixture struct {
 	srv *engineio.Server
 	url string
@@ -81,9 +86,6 @@ func (l *trackingListener) open() (n int) {
 	return n
 }
 
-// engineCode matches a stack frame of an engineio package, not of this test package.
-var engineCode = regexp.MustCompile(`go-socket\.io/v2/engineio[./]`)
-
 // goroutines returns the stacks of all goroutines, keyed by goroutine ID. It mirrors the
 // helper of the same name in the tests of the v2 root package.
 func goroutines() map[string]string {
@@ -103,12 +105,29 @@ func goroutines() map[string]string {
 	return stacks
 }
 
-// engineGoroutines returns the stacks that run engineio code, keyed by goroutine ID,
+// inEngine tells whether a stack has a frame in a non-test file of the engineio package or of
+// a package below it, or whether such a file started the goroutine. It compares the file lines
+// with the directory of this file, both with forward slashes on every system, so the name of the
+// checkout does not matter. A goroutine with no other file of these packages than test files is
+// outside the engine.
+func inEngine(stack string) bool {
+	_, source, _, _ := runtime.Caller(0)
+	prefix := "\t" + path.Dir(source) + "/"
+	for _, line := range strings.Split(stack, "\n") {
+		file, _, found := strings.Cut(line, ".go:")
+		if found && strings.HasPrefix(file, prefix) && !strings.HasSuffix(file, "_test") {
+			return true
+		}
+	}
+	return false
+}
+
+// engineGoroutines returns the stacks that are in the engine, keyed by goroutine ID,
 // except the goroutines of skip.
 func engineGoroutines(skip map[string]string) map[string]string {
 	selected := map[string]string{}
 	for id, stack := range goroutines() {
-		if _, ok := skip[id]; !ok && engineCode.MatchString(stack) {
+		if _, ok := skip[id]; !ok && inEngine(stack) {
 			selected[id] = stack
 		}
 	}

@@ -14,7 +14,8 @@ import (
 
 // serve runs the endpoints until ctx is done or one of them fails, and then shuts everything down.
 //
-// This file is byte-identical in every example that has it; "make examples" fails when a copy differs.
+// This file is byte-identical in every example that has it and builds; "make examples" fails when a
+// copy differs.
 func serve(ctx context.Context, srv *socketio.Server, endpoints ...*http.Server) (err error) {
 	defer func() {
 		// Socket.IO first: http.Server neither closes websocket connections nor ends a long poll.

@@ -131,6 +131,34 @@ func TestRun(t *testing.T) {
 	}
 }
 
+// TestEndsWhileReconnecting: the end of its context ends the program without an error also while the
+// client waits for its next attempt.
+func TestEndsWhileReconnecting(t *testing.T) {
+	srv, out := chat(t, make(queue, 1024)), make(queue, 1024)
+	ts := httptest.NewServer(srv)
+	defer ts.Close()
+	ctx, stop := context.WithCancel(t.Context())
+	defer stop()
+	ended := make(chan error, 1)
+	go func() {
+		ended <- run(ctx, out, ts.URL, "gopher", "", client.WithReconnectionDelay(time.Hour), client.WithReconnectionDelayMax(time.Hour))
+	}()
+	out.until(t, "user joined")
+	if err := srv.Close(); err != nil {
+		t.Error(err)
+	}
+	out.until(t, "disconnected: transport close")
+	stop()
+	select {
+	case err := <-ended:
+		if err != nil {
+			t.Errorf("run: %v", err)
+		}
+	case <-time.After(deadline):
+		t.Fatal("the program does not end")
+	}
+}
+
 // TestRejected: the program prints the rejection of the server and returns it.
 func TestRejected(t *testing.T) {
 	ts := httptest.NewServer(chat(t, make(queue, 1024)))

@@ -43,7 +43,7 @@ and `gf`.
 - `asset/` has the page (license: `asset/LICENSE-socket.io-chat`). It loads jQuery and `socket.io-client`
   4.8.4, the latter from jsDelivr with an integrity hash, so it needs network access.
 
-Every module has its own copy of `chat.go` and `lifecycle.go`. `make examples` fails when a copy differs
+Every module that builds has its own copy of `chat.go` and `lifecycle.go`. `make examples` fails when a copy differs
 from that in `default-http`, so change all of them together.
 
 `-addr` sets the address, `:8000` by default; with port 0 the system chooses the port. The first line of

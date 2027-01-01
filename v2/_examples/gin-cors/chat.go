@@ -2,7 +2,8 @@
 // https://github.com/socketio/socket.io/blob/7a70f63499e2be66b072543db8ebf928b6923633/examples/chat/index.js
 // (MIT license, see asset/LICENSE-socket.io-chat), to this library.
 //
-// This file is byte-identical in every example that has it; "make examples" fails when a copy differs.
+// This file is byte-identical in every example that has it and builds; "make examples" fails when a
+// copy differs.
 package main
 
 import (

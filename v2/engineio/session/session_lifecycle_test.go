@@ -348,7 +348,7 @@ func (w *deadlineRecorder) SetReadDeadline(d time.Time) error { w.deadline = d; 
 func TestSessionServeHTTPAfterUpgrade(t *testing.T) {
 	s := newTestSession(t, &handlerConn{}, "websocket")
 	for method, want := range map[string]time.Time{
-		http.MethodPost: time.Unix(0, s.deadline.Load()),
+		http.MethodPost: s.readDeadline(),
 		http.MethodGet:  {},
 	} {
 		w := &deadlineRecorder{ResponseRecorder: httptest.NewRecorder()}

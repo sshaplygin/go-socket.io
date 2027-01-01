@@ -1,66 +1,54 @@
+// Command pprof is the chat on net/http, with the profiles of the process on an address of their own.
 package main
 
 import (
-	"log"
+	"context"
+	"errors"
+	"flag"
 	"net/http"
 	"net/http/pprof"
-	_ "net/http/pprof"
+	"os"
+	"os/signal"
+	"syscall"
+	"time"
 
 	socketio "github.com/sshaplygin/go-socket.io/v2"
-	"github.com/sshaplygin/go-socket.io/v2/engineio"
-	"github.com/sshaplygin/go-socket.io/v2/engineio/transport"
-	"github.com/sshaplygin/go-socket.io/v2/engineio/transport/polling"
-	"github.com/sshaplygin/go-socket.io/v2/engineio/transport/websocket"
 )
 
-var allowOriginFunc = func(r *http.Request) bool {
-	return true
+func main() {
+	addr := flag.String("addr", ":8000", "address of the server")
+	debugAddr := flag.String("debug-addr", "127.0.0.1:8001", "address of the profiles")
+	flag.Parse()
+	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+	defer stop()
+	if err := run(ctx, *addr, *debugAddr); err != nil {
+		panic(err)
+	}
 }
 
-func main() {
-	opts := &engineio.Options{
-		Transports: []transport.Transport{
-			&polling.Transport{
-				CheckOrigin: allowOriginFunc,
-			},
-			&websocket.Transport{
-				CheckOrigin: allowOriginFunc,
-			},
-		},
+func run(ctx context.Context, addr, debugAddr string) error {
+	srv, err := socketio.NewServer(socketio.Options{})
+	if err != nil {
+		return err
+	}
+	if err := registerChat(ctx, srv); err != nil {
+		return errors.Join(err, srv.Close())
 	}
 
-	server := socketio.NewServer(opts)
+	mux := http.NewServeMux()
+	mux.Handle("/socket.io/", srv)
+	mux.Handle("/", http.FileServer(http.Dir("../asset")))
 
-	registerChat(server)
+	// The profiles show the inside of the process, so they are not on the public address.
+	debug := http.NewServeMux()
+	debug.HandleFunc("/debug/pprof/", pprof.Index)
+	debug.HandleFunc("/debug/pprof/cmdline", pprof.Cmdline)
+	debug.HandleFunc("/debug/pprof/profile", pprof.Profile)
+	debug.HandleFunc("/debug/pprof/symbol", pprof.Symbol)
+	debug.HandleFunc("/debug/pprof/trace", pprof.Trace)
 
-	debugMux := http.NewServeMux()
-
-	debugMux.HandleFunc("/pprof/*", pprof.Index)
-	debugMux.HandleFunc("/pprof/cmdline", pprof.Cmdline)
-	debugMux.HandleFunc("/pprof/profile", pprof.Profile)
-	debugMux.HandleFunc("/pprof/symbol", pprof.Symbol)
-	debugMux.HandleFunc("/pprof/trace", pprof.Trace)
-
-	go func() {
-		log.Println("Serving debug at :8001...")
-
-		if err := http.ListenAndServe(":8001", debugMux); err != nil {
-			log.Fatalf("debug serve error: %s\n", err)
-		}
-	}()
-
-	go func() {
-		log.Println("Serving socketio...")
-
-		if err := server.Serve(); err != nil {
-			log.Fatalf("socketio serve error: %s\n", err)
-		}
-	}()
-	defer server.Close()
-
-	http.Handle("/socket.io/", server)
-	http.Handle("/", http.FileServer(http.Dir("../asset")))
-
-	log.Println("Serving at :8000...")
-	log.Fatal(http.ListenAndServe(":8000", nil))
+	return serve(ctx, srv,
+		&http.Server{Addr: addr, Handler: mux, ReadTimeout: 30 * time.Second},
+		&http.Server{Addr: debugAddr, Handler: debug, ReadTimeout: 30 * time.Second},
+	)
 }

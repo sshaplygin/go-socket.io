@@ -25,6 +25,8 @@ internal tests live beside the implementation they verify.
 | `v2/` | Independent API and runtime work; contracts in `docs/API.md` |
 | `v2/contrib/otel/` | OpenTelemetry traces and metrics of a v2 server; its own module |
 | `v2/contrib/admin/` | The Socket.IO Admin UI on a v2 server; its own module. `testdata/` has the recorded packets and pins the npm packages, `browsertest/` the tests with the UI in headless Chrome (tag `browsertest`) |
+| `v2/_examples/` | Applications on the v2 API, each a module of its own, listed in its `README.md`; the two Redis examples are written against the v1 API and do not build |
+| `v2/engineio/_examples/` | Engine.IO echo application in the v2 module |
 | `v2/_examples/admin/` | A server and the pinned Admin UI in Docker Compose; its own module |
 | `v2/_examples/observability/` | Chat on the v2 API with a collector, Jaeger and `/metrics`; its own module |
 
@@ -83,12 +85,15 @@ official Engine.IO v4 and Socket.IO v5 test suites and cases of `socket.io-clien
 v2 server under Node, compares the handshake of a socket with that of `socket.io` 4, and runs the
 v2 Go client against `socket.io` 4, after
 `conformance-deps` has installed the pinned npm packages. `examples`
-lints and tests `v2/_examples/admin` and `v2/_examples/observability` and compares the shared files of the other v2 examples,
-which do not build. `admin-browser` runs `v2/contrib/admin/browsertest`: the official Admin UI in a
-headless Chrome against a server of the test, after `admin-browser-deps` has installed the npm packages
-that `v2/contrib/admin/testdata/package-lock.json` pins. It needs no network then. `CHROME` is the path of
-the browser when it is not on `PATH`; `ADMIN_BROWSER_COUNT` (1) sets `-count`, and
-`ADMIN_BROWSER_SHOTS=<directory>`, an absolute path, keeps pictures of the pages, whose icons need a network.
+lints and tests the v2 examples except the two for Redis, which do not build, and compares their shared
+files. `TestFrameworkSmoke` of `v2/_examples/smoke` starts the chat on each HTTP framework and uses it with
+the Go client, and `v2/_examples/chat-test.mjs` does so for each chat example with `socket.io-client` 4
+under Node, after `examples-deps` has installed the pinned npm packages. `admin-browser` runs
+`v2/contrib/admin/browsertest`: the official Admin UI in a headless Chrome against a server of the test,
+after `admin-browser-deps` has installed the npm packages that `v2/contrib/admin/testdata/package-lock.json`
+pins. It needs no network then. `CHROME` is the path of the browser when it is not on `PATH`;
+`ADMIN_BROWSER_COUNT` (1) sets `-count`, and `ADMIN_BROWSER_SHOTS=<directory>`, an absolute path, keeps
+pictures of the pages, whose icons need a network.
 
 ### Interoperability
 
@@ -118,7 +123,8 @@ packages for `GOOS=js GOARCH=wasm` and with the `browsertest` tag; those listing
 never add a package to the native test jobs. `contrib_v2` selects the `contrib-v2` job
 (`make -C v2 contrib` on Linux, part of `ci-ok`) on a full run, for every change under
 `v2/contrib/` except Markdown and for a change of the code of a v2 package, against which these modules
-build. The same changes, and those of `v2/_examples/`, set `examples_v2` for the `examples-v2` job
+build. The same changes, those of `v2/_examples/` and a change of the code of a v1 package, which
+`v2/_examples/gradual-migration` requires too, set `examples_v2` for the `examples-v2` job
 (`make -C v2 examples`). `browser_v2` selects the `test-v2-browser` job (`make -C v2 admin-browser` on
 Linux, part of `ci-ok`) on a full run, for every change under `v2/contrib/admin/` except Markdown and for a
 change of the code of a v2 package. `conformance_v2` selects the `conformance-v2`
@@ -152,6 +158,7 @@ macOS and Windows for scheduled and manual runs. It also includes race
 tests, Go 1.22, repeated concurrency tests on every event, JSONv2 on stable,
 oldstable and Go 1.25, coverage, examples and Node clients
 1.7.4/2.5.0. Vulnerability checks use the newest Go release available to CI.
+Every job that uses Node takes the major version `NODE_VERSION` of `ci.yaml`.
 `.github/sync-manifest` is the complete list of files deliberately shared across
 modules; other implementations evolve independently.
 
@@ -191,8 +198,8 @@ workflow exercises the report action with the collected benchmark samples.
   examples and README snippets never terminate the process: no `log.Fatal*`,
   `log.Panic*` or `os.Exit`; a failing example `main` panics with the error
   (`panic(err)`). golangci-lint (forbidigo) enforces this in the default-build files of
-  the packages that `make lint`, `make -C v2 lint` and `make -C v2 examples` lint; the v2
-  examples written against the v1 API, `v2/engineio/_examples` and the other gaps listed in W73 of
+  the packages that `make lint`, `make -C v2 lint` and `make -C v2 examples` lint; the two
+  Redis examples of v2 and the other gaps listed in W73 of
   [docs/V1_RELEASE_REVIEW.md](docs/V1_RELEASE_REVIEW.md#w73-forbid-fatal-exits-by-lint)
   are not covered. The exceptions are the `.github` CI tools, which report through
   their exit status, and `os.Exit` in the `TestMain` functions that set a test binary's

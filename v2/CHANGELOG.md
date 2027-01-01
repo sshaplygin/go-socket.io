@@ -692,6 +692,14 @@ are recorded in Git commits and PRs; see the [contribution policy](../CONTRIBUTI
 
 ### Fixed
 
+- A step of the system clock, by NTP or after a sleep of the machine, no longer moves the deadlines that the
+  Engine.IO server keeps. After a step forward past the read deadline of a session, a lost connection was
+  recorded as `ping timeout` in place of `transport error` or `transport close`; after a step back, a read
+  that had reached that deadline was recorded as `transport error`. The same step moved the bound of a POST
+  that arrived when an upgrade had just replaced the polling connection, and, for code that calls
+  `SetWriteDeadline` on a connection of the polling transport itself, the end of a response body, which
+  failed early or went on until `WriteTimeout`. A deadline whose `time.Time` has no monotonic reading, such
+  as one that was built from a date, is still an instant of the system clock.
 - A POST that the server answers before the end of its body no longer holds its connection when the
   client stops sending. `net/http` reads the rest of the body over HTTP/1.1, which had no bound without
   `http.Server.ReadTimeout` when the POST had the content type `application/octet-stream`, announced more

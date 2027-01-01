@@ -1251,6 +1251,10 @@ func TestConnectReplaced(t *testing.T) {
 		left := f.onDisconnect(n)
 		p := f.dial(nil)
 		s := f.connect(p, "/")
+		// The CONNECT task runs on the reader and takes the lock of the socket once more after
+		// the ack (startWorker). Disconnect holds that lock below, so without this wait the
+		// reader could stop there, before it has read the second CONNECT.
+		f.settled(s.ses)
 		done := make(chan struct{})
 		go func() { defer close(done); _ = s.Disconnect() }()
 		receive(t, held)

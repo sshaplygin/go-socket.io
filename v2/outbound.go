@@ -114,9 +114,10 @@ func messages(groups []group) []payload.Packet {
 }
 
 // outbound is the bounded queue of the message groups of one session. A group counts
-// towards both budgets from its push until it is written. A CONNECT task reserves budget for
-// its answer and for the packets that wait behind it, and settle turns that into groups, so
-// neither can exceed a budget.
+// towards the budget of groups from its push until the writer takes it, and towards that of
+// bytes until it is written (fits). A CONNECT task reserves budget for its answer and for the
+// packets that wait behind it, and settle turns that into groups, so neither can exceed a
+// budget.
 //
 // The queue is open, then sealed, finished and closed, or closed directly. Sealed, it takes no
 // group of a sender, and settle still queues a DISCONNECT; finished, it takes nothing more, and
@@ -207,9 +208,11 @@ func (q *outbound) admit(size int) error {
 	return nil
 }
 
-// fits reports whether a group of size bytes is within the budgets; mu is held.
+// fits reports whether a group of size bytes is within the budgets; mu is held. The groups
+// being written count with their bytes only: the client can have read them, and what it sends
+// then can need room in the queue, before the writer calls done.
 func (q *outbound) fits(size int) bool {
-	return q.count+q.kept < q.maxGroups && size <= q.maxBytes-q.bytes
+	return len(q.groups)+q.kept < q.maxGroups && size <= q.maxBytes-q.bytes
 }
 
 // settle returns the budget of kept reserved groups of size bytes and queues groups behind
@@ -347,7 +350,7 @@ func (q *outbound) close() {
 	q.discard()
 }
 
-// discard closes the queue; mu is held. The groups being written keep their budget until
+// discard closes the queue; mu is held. The groups being written keep their bytes until
 // done.
 func (q *outbound) discard() {
 	for i := range q.groups {

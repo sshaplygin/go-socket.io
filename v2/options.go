@@ -41,11 +41,23 @@ import (
 // only. Server.Namespace calls the factory for each namespace it creates, and the server
 // closes the adapter that the factory returned without an error (AdapterFactory).
 //
-// OutboundQueueGroups bounds what a session has queued and not yet written. Over polling
-// everything emitted within one poll round trip has to fit, or the session is closed; the
-// memory bound is OutboundQueueBytes. Each CONNECT that runs reserves one group and 8 KiB
-// plus the length of the namespace name for its answer, so both budgets have to hold that for
-// MaxConcurrentConnects of them: a CONNECT whose answer does not fit closes the session.
+// OutboundQueueGroups bounds the messages of a session that wait to be written. Over polling
+// everything emitted within one poll round trip has to fit, or the session is closed. The messages
+// being written take no place, so what a client sends when it has read them does not find their
+// places taken. A session thus holds at most OutboundQueueGroups messages that wait and, being
+// written, one more over websocket, or up to OutboundQueueGroups more over polling. The bytes of both
+// count towards OutboundQueueBytes. Only a DISCONNECT passes these limits.
+//
+// OutboundQueueBytes is the memory bound: a message counts until its write has returned, which can be
+// after the client has read it. What is being written is at most one polling response (1 MiB) or one
+// message of MaxEventBytes, and with the defaults of both options it does not fill the queue. An
+// OutboundQueueBytes near that size, as is the default with a MaxEventBytes raised to about 8 MiB, can
+// be full when the client has read everything and sends a CONNECT or an event that is answered; the
+// session then closes.
+//
+// Each CONNECT that runs reserves one group and 8 KiB plus the length of the namespace name for its
+// answer, so both budgets have to hold that for MaxConcurrentConnects of them: a CONNECT whose answer
+// does not fit closes the session.
 //
 // MaxConcurrentConnects bounds the CONNECTs of one client connection whose middleware or
 // OnConnect runs. A CONNECT keeps its place until these functions have returned, also when it

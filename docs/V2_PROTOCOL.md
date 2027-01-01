@@ -456,7 +456,9 @@ is in [its README](../v2/internal/conformance/testdata/socket.io-protocol/README
 - `Socket.Disconnect` in `OnConnect` gives the client the CONNECT ack, the events sent before
   and then the DISCONNECT, as `disconnect()` in the `connection` handler of Node does.
 - `Socket.Disconnect` sends a DISCONNECT behind the packets already sent. A client that
-  sends a CONNECT when it reads the DISCONNECT is connected again.
+  sends a CONNECT when it reads the DISCONNECT is connected again, also when the packets before
+  it had filled `Options.OutboundQueueGroups`; the godoc of `Options` has the exception for an
+  `OutboundQueueBytes` near the size of one response or of `MaxEventBytes`.
 - `Socket.Close` sends every connected namespace of the client a DISCONNECT behind the packets
   already sent and then closes the connection, as `disconnect(true)` of Node does. The client
   gets `io server disconnect` in each and does not connect again by itself. From the call on, a
@@ -603,8 +605,9 @@ Differences from the Node server:
   room, and `To` without rooms selects the whole namespace. In Node the socket is still in its rooms
   and is found in them while that handler runs, and `socket.rooms` is empty in the `disconnect`
   handler. Here nothing of the application runs before the socket is out of them.
-- The outbound queue is limited: `Options.OutboundQueueGroups` (1024 messages) and
-  `OutboundQueueBytes` (8 MiB, attachments included), counted until a message is written. A
+- The outbound queue is limited. `Options.OutboundQueueGroups` (1024) counts a message until the
+  server begins to write it: over polling when a poll takes it, so before the client can read it.
+  `OutboundQueueBytes` (8 MiB, attachments included) counts it until it is written. A
   message over a limit closes the session, whose client sees `transport close`, or
   `transport error` over polling when no poll was waiting, and reconnects. Node has no limit.
 - A volatile message, `socket.volatile`, `io.volatile` and `io.to(room).volatile` in Node, is dropped

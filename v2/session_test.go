@@ -22,6 +22,7 @@ import (
 
 	"github.com/sshaplygin/go-socket.io/v2/engineio"
 	"github.com/sshaplygin/go-socket.io/v2/engineio/frame"
+	"github.com/sshaplygin/go-socket.io/v2/engineio/packet"
 	"github.com/sshaplygin/go-socket.io/v2/engineio/transport"
 	"github.com/sshaplygin/go-socket.io/v2/engineio/transport/polling"
 	"github.com/sshaplygin/go-socket.io/v2/engineio/transport/websocket"
@@ -490,21 +491,35 @@ func TestOutboundLimits(t *testing.T) {
 		taken := q.take(pollingBody)
 		require.Len(t, taken, 2)
 		require.Equal(t, [2]int{2, 10}, [2]int{q.count, q.bytes})
+		require.ErrorIs(t, q.push(group{volatile: true}), ErrVolatileDropped, "messages are being written")
+		require.NoError(t, q.push(group{}))
+		require.NoError(t, q.reserve(0), "the messages being written take no place")
+		require.ErrorIs(t, q.push(group{}), ErrWriteBufferFull, "two more are the limit")
+		require.Equal(t, [3]int{2, 1, 10}, [3]int{q.count, q.kept, q.bytes}, "those being written, and a reservation")
+		q.settle(1, 0)
+		q.done(taken, false)
+		require.Equal(t, [3]int{}, [3]int{q.count, q.kept, q.bytes})
+
+		q = newOutbound(2, 10)
+		require.NoError(t, q.push(group{size: 4}))
+		require.NoError(t, q.push(group{size: 6}))
+		taken = q.take(pollingBody)
 		q.done(taken, true)
 		require.Equal(t, [2]int{0, 0}, [2]int{q.count, q.bytes})
 		require.NoError(t, q.push(group{size: 10}))
 		require.True(t, q.unsent())
 		q.take(0)
 		require.True(t, q.unsent(), "a message being written")
-		require.ErrorIs(t, q.push(group{size: 1}), ErrWriteBufferFull)
+		require.ErrorIs(t, q.push(group{size: 1}), ErrWriteBufferFull, "its bytes count")
 		require.False(t, q.unsent(), "closed")
 
 		q = newOutbound(2, 10)
 		require.NoError(t, q.push(group{size: 1}))
 		q.seal()
-		q.finish()
+		taken = q.take(0)
+		require.False(t, q.finish(), "a message being written")
 		require.True(t, q.unsent())
-		q.done(q.take(0), true)
+		q.done(taken, true)
 		require.False(t, q.unsent(), "written")
 	})
 
@@ -668,6 +683,230 @@ func TestOutboundLimits(t *testing.T) {
 		for range 3 {
 			require.Equal(t, `2["x"]`, p.next())
 		}
+	})
+}
+
+// TestOutboundInFlight: the writer has taken all that was queued, the client has read it, and the
+// write has not returned. The messages of that write take no place in the queue any more, so what
+// the client sends on reading them is answered, but their bytes still count.
+func TestOutboundInFlight(t *testing.T) {
+	type client struct {
+		s    *Socket
+		send func(text string)
+		next func() string
+		read func(n int) // returns when the client has read n messages of the write that is held
+	}
+	const sent = `2["sent"]`
+	clients := map[string]struct {
+		taken int // the most messages that one write has
+		open  func(f *fixture) client
+	}{
+		"polling": {4, func(f *fixture) client {
+			p, s := f.connectPoller()
+			var got []string
+			return client{s, func(text string) { require.Equal(f.t, http.StatusOK, p.post("4"+text)) }, func() string {
+				if len(got) == 0 {
+					got = p.poll()
+				}
+				next := got[0][1:]
+				got = got[1:]
+				return next
+			}, func(n int) {
+				// The server reads no other request from the connection whose response is held.
+				own := &http.Client{Transport: &http.Transport{DisableKeepAlives: true}}
+				resp, err := own.Get(p.url)
+				require.NoError(f.t, err)
+				body, err := io.ReadAll(resp.Body)
+				require.NoError(f.t, err)
+				require.NoError(f.t, resp.Body.Close())
+				require.Equal(f.t, strings.TrimSuffix(strings.Repeat("4"+sent+"\x1e", n), "\x1e"), string(body))
+			}}
+		}},
+		"websocket": {1, func(f *fixture) client {
+			p := f.dial(nil)
+			s := f.connect(p, "/")
+			f.queued(s.ses, 0)
+			return client{s, func(text string) { p.send(text) }, p.next, func(n int) {
+				for range n {
+					require.Equal(f.t, sent, p.next())
+				}
+			}}
+		}},
+	}
+	// state is what counts in the queue: the messages being written, those that wait, the
+	// reservations and the bytes.
+	state := func(ses *session) [4]int {
+		q := ses.out
+		q.mu.Lock()
+		defer q.mu.Unlock()
+		return [4]int{q.count - len(q.groups), len(q.groups), q.kept, q.bytes}
+	}
+	for name, tt := range clients {
+		for _, answer := range []string{"CONNECT", "acknowledgement", "OnConnect"} {
+			for _, over := range []bool{false, true} {
+				t.Run(fmt.Sprintf("%s/%s/over=%t", name, answer, over), func(t *testing.T) {
+					limit, reserved := tt.taken, 0
+					if answer == "OnConnect" {
+						limit, reserved = limit+1, 1
+					}
+					f, g := startGated(t, Options{OutboundQueueGroups: limit, ConnectTimeout: time.Hour})
+					root, other := f.namespace("/"), f.namespace("/b")
+					require.NoError(t, ask.Handle(root, func(_ context.Context, _ *Socket, v string) (string, error) { return v, nil }))
+					c := tt.open(f)
+					ses := c.s.ses
+					var pending *Socket
+					h := newHold(t)
+					if reserved > 0 {
+						f.onConnect(other, h.run)
+						c.send("0/b,")
+						pending = h.next()
+					}
+					before := state(ses)[3]
+					reached, release := g.hold(t, nil)
+					for range tt.taken {
+						require.NoError(t, c.s.SendPacket(bg, event(sent[1:])))
+					}
+					bytes := before + tt.taken*len(sent)
+					c.read(tt.taken)
+					receive(t, reached)
+					require.Equal(t, [4]int{tt.taken, 0, reserved, bytes}, state(ses), "the queue was full until the write")
+
+					require.NoError(t, news.Emit(bg, c.s.Volatile(), "dropped"))
+					require.Equal(t, [4]int{tt.taken, 0, reserved, bytes}, state(ses), "a volatile message behind a write")
+					written := make(chan struct{})
+					ses.out.flush(written)
+					select {
+					case <-written:
+						t.Fatal("Flush does not wait for the write")
+					default:
+					}
+
+					var want []string
+					switch answer {
+					case "CONNECT":
+						c.send("0/b,")
+						want = []string{`0/b,{"sid":`}
+					case "acknowledgement":
+						c.send(`21["ask","q"]`)
+						want = []string{`31[null,"q"]`}
+					default:
+						want = []string{`0/b,{"sid":`}
+						for range limit - reserved {
+							require.NoError(t, pending.SendPacket(bg, event(`["held"]`)))
+							want = append(want, `2/b,["held"]`)
+						}
+						h.let(nil)
+					}
+					require.Eventually(t, func() bool {
+						now := state(ses)
+						return now[1] == len(want) && now[2] == 0
+					}, waitFor, time.Millisecond, "the answer is not queued")
+					for len(want) < limit {
+						require.NoError(t, c.s.SendPacket(bg, event(`["more"]`)))
+						want = append(want, `2["more"]`)
+					}
+					waits := 0
+					ses.out.mu.Lock()
+					for _, g := range ses.out.groups {
+						waits += g.size
+					}
+					ses.out.mu.Unlock()
+					require.Equal(t, [4]int{tt.taken, limit, 0, tt.taken*len(sent) + waits}, state(ses), "the bytes of the write count")
+
+					if over {
+						require.ErrorIs(t, c.s.SendPacket(bg, event(`["over"]`)), ErrWriteBufferFull)
+						f.endedFor(c.s, "write buffer full")
+						release()
+						f.returned(ses)
+						return
+					}
+					release()
+					receive(t, written)
+					for _, w := range want {
+						require.Contains(t, c.next(), w)
+					}
+					f.returned(ses)
+					require.True(t, c.s.Connected())
+					require.Empty(t, f.log.all())
+				})
+			}
+		}
+
+		// A write that fails returns what it has taken, too.
+		t.Run(name+"/failed write", func(t *testing.T) {
+			f, g := startGated(t, Options{OutboundQueueGroups: tt.taken})
+			f.namespace("/")
+			c := tt.open(f)
+			reached, release := g.hold(t, errors.New("lost"))
+			for range tt.taken {
+				require.NoError(t, c.s.SendPacket(bg, event(sent[1:])))
+			}
+			polled := make(chan struct{})
+			go func() {
+				defer close(polled)
+				if name == "polling" {
+					if resp, err := http.Get(f.url + "?EIO=4&transport=polling&sid=" + c.s.ses.conn.ID()); err == nil {
+						_ = resp.Body.Close()
+					}
+				}
+			}()
+			receive(t, reached)
+			require.Equal(t, [4]int{tt.taken, 0, 0, tt.taken * len(sent)}, state(c.s.ses))
+			release()
+			receive(t, polled)
+			f.endedFor(c.s, "transport error")
+			f.returned(c.s.ses)
+		})
+	}
+
+	// An upgrade begins during the write of a polling body and waits for it. What is queued
+	// meanwhile goes over the new connection.
+	t.Run("upgrade", func(t *testing.T) {
+		const taken = 4
+		f, g := startGated(t, Options{OutboundQueueGroups: taken})
+		f.namespace("/")
+		c := clients["polling"].open(f)
+		ses := c.s.ses
+		reached, release := g.hold(t, nil)
+		for range taken {
+			require.NoError(t, c.s.SendPacket(bg, event(sent[1:])))
+		}
+		c.read(taken)
+		receive(t, reached)
+		p := &poller{t: t, url: f.url, sid: ses.conn.ID()}
+		ws := p.websocket(f)
+		control := func(pt packet.Type, data string) {
+			w, err := ws.NextWriter(frame.String, pt)
+			require.NoError(t, err)
+			_, err = io.WriteString(w, data)
+			require.NoError(t, err)
+			require.NoError(t, w.Close())
+		}
+		read := func() (packet.Type, string) {
+			_, pt, r, err := ws.NextReader()
+			require.NoError(t, err)
+			b, err := io.ReadAll(r)
+			require.NoError(t, err)
+			require.NoError(t, r.Close())
+			return pt, string(b)
+		}
+		control(packet.PING, "probe")
+		pt, _ := read()
+		require.Equal(t, packet.PONG, pt)
+		control(packet.UPGRADE, "")
+		for i := range taken {
+			require.NoError(t, c.s.SendPacket(bg, event(fmt.Sprintf(`["after",%d]`, i))))
+		}
+		now := state(ses)
+		require.Equal(t, []int{taken, taken}, now[:2])
+		release()
+		for i := range taken {
+			pt, text := read()
+			require.Equal(t, packet.MESSAGE, pt)
+			require.Equal(t, fmt.Sprintf(`2["after",%d]`, i), text)
+		}
+		f.returned(ses)
+		require.True(t, c.s.Connected())
 	})
 }
 

@@ -153,6 +153,7 @@ func serve(t testing.TB, opts Options, g *gate, wrap ...func(http.Handler) http.
 // has read.
 type gate struct {
 	open atomic.Pointer[chan struct{}] // closed while the gate is open
+	next atomic.Pointer[heldWrite]
 	read atomic.Int64
 }
 
@@ -160,6 +161,23 @@ func (g *gate) shut() (reopen func()) {
 	c := make(chan struct{})
 	g.open.Store(&c)
 	return sync.OnceFunc(func() { close(c) })
+}
+
+// heldWrite is one write that has reached the connection and has not returned to the server.
+type heldWrite struct {
+	err     error         // of the write, which then sends nothing
+	reached chan struct{} // closed when the write has sent its bytes, or has failed
+	release chan struct{}
+}
+
+// hold holds the next write of the server, on whichever connection, after its bytes have left,
+// so that the client can read them and answer. With an err the write sends nothing and fails.
+func (g *gate) hold(t testing.TB, err error) (reached <-chan struct{}, release func()) {
+	h := &heldWrite{err, make(chan struct{}), make(chan struct{})}
+	g.next.Store(h)
+	release = sync.OnceFunc(func() { close(h.release) })
+	t.Cleanup(release)
+	return h.reached, release
 }
 
 type gatedListener struct {
@@ -179,7 +197,17 @@ type gatedConn struct {
 
 func (c gatedConn) Write(b []byte) (int, error) {
 	<-*c.g.open.Load()
-	return c.Conn.Write(b)
+	h := c.g.next.Swap(nil)
+	if h == nil {
+		return c.Conn.Write(b)
+	}
+	n, err := 0, h.err
+	if err == nil {
+		n, err = c.Conn.Write(b)
+	}
+	close(h.reached)
+	<-h.release
+	return n, err
 }
 
 func (c gatedConn) Read(b []byte) (int, error) {
@@ -492,6 +520,17 @@ func (f *fixture) writing(ses *session, n int) {
 		defer ses.out.mu.Unlock()
 		return len(ses.out.groups) == n && ses.out.count == n+1
 	}, waitFor, time.Millisecond)
+}
+
+// returned waits until nothing counts in the queue of ses, which has written everything or has
+// ended.
+func (f *fixture) returned(ses *session) {
+	f.t.Helper()
+	require.Eventually(f.t, func() bool {
+		ses.out.mu.Lock()
+		defer ses.out.mu.Unlock()
+		return len(ses.out.groups) == 0 && [3]int{ses.out.count, ses.out.kept, ses.out.bytes} == [3]int{}
+	}, waitFor, time.Millisecond, "messages, reservations or bytes still count")
 }
 
 func event(data string, attachments ...[]byte) parser.Packet {

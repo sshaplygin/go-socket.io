@@ -110,7 +110,9 @@ func startGated(t testing.TB, opts Options) (*fixture, *gate) {
 
 func serve(t testing.TB, opts Options, g *gate, wrap ...func(http.Handler) http.Handler) *fixture {
 	t.Helper()
-	before := moduleGoroutines()
+	// All of them, because one that the fixture did not start can be outside the library now and
+	// inside it at the end: the read loop of a peer of another fixture, between two packets.
+	before := goroutines()
 	f := &fixture{t: t, log: &records{}}
 	if opts.Logger == nil {
 		opts.Logger = slog.New(f.log)
@@ -135,16 +137,21 @@ func serve(t testing.TB, opts Options, g *gate, wrap ...func(http.Handler) http.
 		require.NoError(t, receive(t, closed))
 		ts.CloseClientConnections()
 		ts.Close()
-		var left []string
-		require.Eventually(t, func() bool {
-			left = nil
+		for deadline := time.Now().Add(waitFor); ; time.Sleep(5 * time.Millisecond) {
+			var left []string
 			for id, stack := range moduleGoroutines() {
 				if _, ok := before[id]; !ok {
 					left = append(left, stack)
 				}
 			}
-			return len(left) == 0
-		}, waitFor, 5*time.Millisecond, "goroutines remain: %v", &left)
+			if len(left) == 0 {
+				return
+			}
+			if time.Now().After(deadline) {
+				t.Errorf("goroutines remain: %v", left)
+				return
+			}
+		}
 	})
 	return f
 }

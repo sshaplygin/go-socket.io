@@ -65,7 +65,9 @@ type Options struct {
 	// RequestBodyTimeout, when positive, replaces the RequestBodyTimeout of the server's
 	// polling transport, also a negative one, as WriteTimeout does: how long the body of a
 	// polling POST can take to arrive. A body that is not complete then is answered with
-	// HTTP 408 and closes the session with reason "transport error". It bounds no request
+	// HTTP 408 and closes the session with reason "transport error". A longer limit does not
+	// keep a session whose client sends no PONG while the body arrives: the ping timeout ends
+	// it first, as polling.Transport.RequestBodyTimeout says. It bounds no request
 	// with another method, for which polling.Transport.RequestBodyTimeout names
 	// http.Server.ReadTimeout, and nothing on websocket. Zero keeps the transport value, 30 s
 	// by default as on the Node server; Normalize rejects a negative value and NewServer

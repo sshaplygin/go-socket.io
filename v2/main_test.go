@@ -11,6 +11,24 @@ import (
 	"time"
 )
 
+// goroutines returns the stacks of all goroutines, keyed by goroutine ID.
+func goroutines() map[string]string {
+	buffer := make([]byte, 1<<20)
+	for {
+		n := runtime.Stack(buffer, true)
+		if n < len(buffer) {
+			buffer = buffer[:n]
+			break
+		}
+		buffer = make([]byte, len(buffer)*2)
+	}
+	stacks := map[string]string{}
+	for _, stack := range strings.Split(string(buffer), "\n\n") {
+		stacks[strings.Fields(stack)[1]] = stack
+	}
+	return stacks
+}
+
 // moduleGoroutines returns the stacks, keyed by goroutine ID, of the goroutines
 // with a frame in a non-test file of this module, including a callback reached
 // from the library. Test-only helpers and net/http's own idle workers are
@@ -29,31 +47,26 @@ func moduleGoroutines() map[string]string {
 		root = parent
 	}
 	prefix := "\t" + filepath.ToSlash(root) + "/"
-	buffer := make([]byte, 1<<20)
-	for {
-		n := runtime.Stack(buffer, true)
-		if n < len(buffer) {
-			buffer = buffer[:n]
-			break
-		}
-		buffer = make([]byte, len(buffer)*2)
-	}
-	if !strings.Contains(string(buffer), prefix) {
-		// This goroutine runs this file, so a dump that never names the module
-		// root cannot attribute any goroutine, for example under -trimpath.
-		panic("goroutine gate cannot match stack paths to " + root + "; is -trimpath set?")
-	}
-	goroutines := map[string]string{}
-	for _, stack := range strings.Split(string(buffer), "\n\n") {
+	selected, matched := map[string]string{}, false
+	for id, stack := range goroutines() {
 		for _, line := range strings.Split(stack, "\n") {
 			file, _, found := strings.Cut(line, ".go:")
-			if found && strings.HasPrefix(filepath.ToSlash(file), prefix) && !strings.HasSuffix(file, "_test") {
-				goroutines[strings.Fields(stack)[1]] = stack
+			if !found || !strings.HasPrefix(filepath.ToSlash(file), prefix) {
+				continue
+			}
+			matched = true
+			if !strings.HasSuffix(file, "_test") {
+				selected[id] = stack
 				break
 			}
 		}
 	}
-	return goroutines
+	if !matched {
+		// This goroutine runs this file, so a dump that never names the module
+		// root cannot attribute any goroutine, for example under -trimpath.
+		panic("goroutine gate cannot match stack paths to " + root + "; is -trimpath set?")
+	}
+	return selected
 }
 
 // leakedModuleStacks returns the stacks of moduleGoroutines in a stable order.

@@ -34,6 +34,11 @@ import (
 // closes the server, then requires that every accepted connection, hijacked ones
 // included, has been closed and that no goroutine started after the fixture still
 // runs code of an engineio package.
+//
+// A test whose subject is that the server ends a session keeps a reference to the client
+// connection, or closes it in a cleanup: the net package closes a connection that nothing
+// refers to when it is collected, which ends the session without the server and lets the
+// check pass.
 type guardFixture struct {
 	srv *engineio.Server
 	url string

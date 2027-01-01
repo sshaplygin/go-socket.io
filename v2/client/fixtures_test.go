@@ -89,18 +89,23 @@ func (r *records) all() []string {
 // remains.
 func noLeak(t *testing.T) {
 	t.Helper()
-	before := moduleGoroutines()
+	before := goroutines()
 	t.Cleanup(func() {
-		var left []string
-		require.Eventually(t, func() bool {
-			left = nil
+		for deadline := time.Now().Add(waitFor); ; time.Sleep(5 * time.Millisecond) {
+			var left []string
 			for id, stack := range moduleGoroutines() {
 				if _, ok := before[id]; !ok {
 					left = append(left, stack)
 				}
 			}
-			return len(left) == 0
-		}, waitFor, 5*time.Millisecond, "goroutines remain: %v", &left)
+			if len(left) == 0 {
+				return
+			}
+			if time.Now().After(deadline) {
+				t.Errorf("goroutines remain: %v", left)
+				return
+			}
+		}
 	})
 }
 

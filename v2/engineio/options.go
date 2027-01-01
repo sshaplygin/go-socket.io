@@ -24,6 +24,7 @@ type Options struct {
 	// OPEN packet gives the value to the client: engine.io-client and the Go client close
 	// PingInterval + PingTimeout after the last PING that they got, whatever they send.
 	// Conn.NextReader says what the reader of the application must do. Zero means 60 s.
+	// Normalize rejects a negative value and NewServer treats it as zero, also of PingInterval.
 	PingTimeout time.Duration
 
 	// PingInterval is the time from the handshake, and from each PONG that answers a PING, to
@@ -111,12 +112,18 @@ type Options struct {
 
 const maxPreviewBytes = 256
 
-// Normalize validates a copy of the options: the observer fields, and UpgradeTimeout,
-// MaxPayload and WriteTimeout, which must not be negative. It fills no default, does not invoke user
+// Normalize validates a copy of the options: the observer fields, and PingInterval, PingTimeout,
+// UpgradeTimeout, MaxPayload and WriteTimeout, which must not be negative. It fills no default, does not invoke user
 // callbacks, resolve loggers or change the application default logger.
 func (c Options) Normalize() (Options, error) {
 	if c.PayloadPreviewBytes < 0 || c.PayloadPreviewBytes > maxPreviewBytes {
 		return Options{}, fmt.Errorf("engineio: PayloadPreviewBytes %d outside 0..%d", c.PayloadPreviewBytes, maxPreviewBytes)
+	}
+	if c.PingInterval < 0 {
+		return Options{}, fmt.Errorf("engineio: negative PingInterval %v", c.PingInterval)
+	}
+	if c.PingTimeout < 0 {
+		return Options{}, fmt.Errorf("engineio: negative PingTimeout %v", c.PingTimeout)
 	}
 	if c.UpgradeTimeout < 0 {
 		return Options{}, fmt.Errorf("engineio: negative UpgradeTimeout %v", c.UpgradeTimeout)
@@ -163,14 +170,14 @@ func (c *Options) getConnInitor() ConnInitorFunc {
 }
 
 func (c *Options) getPingTimeout() time.Duration {
-	if c != nil && c.PingTimeout != 0 {
+	if c != nil && c.PingTimeout > 0 {
 		return c.PingTimeout
 	}
 	return time.Minute
 }
 
 func (c *Options) getPingInterval() time.Duration {
-	if c != nil && c.PingInterval != 0 {
+	if c != nil && c.PingInterval > 0 {
 		return c.PingInterval
 	}
 	return time.Second * 20

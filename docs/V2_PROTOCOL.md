@@ -1,6 +1,7 @@
 # V2 protocol implementation
 
-These notes concern the independent `v2/` module.
+These notes concern the independent `v2/` module. [Not implemented](#not-implemented) lists what the
+module leaves out.
 
 ## Implemented: Engine.IO protocol v4
 
@@ -14,7 +15,10 @@ described in [PROTOCOL.md](PROTOCOL.md#engineio-protocol-v3).
   `OPEN` packet. When it expires, the attempt fails with an error that wraps
   `os.ErrDeadlineExceeded`; a shorter bound of the transport, such as
   `websocket.Transport.HandshakeTimeout` or the polling `http.Client` timeout, fails it with
-  the transport's own error. The Node client has no handshake bound of its own: `engine.io-client`
+  the transport's own error. A context that ends during `Dialer.DialContext` ends the dial at once,
+  in whatever step it is, and no further transport is tried. A connection that opens nevertheless is
+  closed, on polling with a `CLOSE` packet when the client has read its `OPEN`; when the end comes
+  between the answer of the server and that, the session lives there until its ping timeout. The Node client has no handshake bound of its own: `engine.io-client`
   6.6.3, the version pinned in `v2/engineio/payload/testdata/reference`, passes no handshake
   timeout to `ws`, and its XHR polling sets `requestTimeout` on a request only when that
   option is given, which it is not by default.
@@ -84,7 +88,10 @@ described in [PROTOCOL.md](PROTOCOL.md#engineio-protocol-v3).
   sends no `PING`; its `NextReader` answers each `PING` with `PONG`, and when no `PING`
   arrives within `pingInterval + pingTimeout` of the `OPEN` packet or of the last `PING`, it
   closes the connection and `NextReader` fails with an error that starts with `ping timeout`,
-  as the Node client closes.
+  as the Node client closes. `client.SessionState` of its connection gives the first cause of the
+  end: `transport close` for a `CLOSE` packet and for a websocket connection that the server ends,
+  `ping timeout`, `forced close` for `Close`, and `transport error` for any other failure, a refused
+  or failed polling request included.
 - Write timeout: the `WriteTimeout` of the transports (default 10 s; a negative transport
   value disables it; `engineio.Options.WriteTimeout`, when positive, replaces it on the
   server) bounds each network write:
@@ -168,7 +175,9 @@ described in [PROTOCOL.md](PROTOCOL.md#engineio-protocol-v3).
   malformed ends the client with an error; the server still has the session, so the client sends
   it `CLOSE` at once. It sends no `CLOSE` before OPEN, once `NextReader` has read the server's
   `CLOSE`, when a request had failed before `Close`, or when the POST in flight fails: with a
-  transport error, a status other than 200 or, for a poll, a wrong content type. The Node client
+  transport error, a status other than 200 or, for a poll, a wrong content type. A POST that fails
+  ends the client after the answer to the poll in flight, for which it waits one second at most, and
+  sends nothing of what is written meanwhile; the Node client drops that poll. The Node client
   (`engine.io-client` 6.6.4) also sends `CLOSE` after a response with another status and after a
   dropped connection, and it ignores a wrong content type. A client that disappears without `CLOSE` while no poll
   waits is noticed at the ping timeout.
@@ -714,6 +723,108 @@ In the other direction `EmitWithAck` returns a failure of the client as an `*Ack
 `PlainAck` it takes one object whose only members are the strings `code` and `message` for a
 failure, and any other answer for the result.
 
+## Implemented in `v2/`: the Go client
+
+Package `v2/client`, stages C2 to C4 of 2.3C and F4 of 2.3F. Compared with the source of `socket.io-client` 4.8.4 on
+`engine.io-client` 6.6.9, and tested against `socket.io` 4.8.4 over polling and websocket
+(`TestGoClientNodeServer`, part of `make -C v2 conformance`).
+
+- The client dials with the last transport of its list, websocket by default, and with the one before it
+  when that fails. It has no upgrade. Then it sends the CONNECT of the namespace in the path of the
+  address, with the payload of `WithAuth`, `auth` in Node, and of each other namespace whose `Connect`
+  waits, with the payload of its `SetAuth`. `*client.Client` has the rules below for the first, and
+  `*client.Socket` for each.
+- `Connect` returns once the CONNECT ack has arrived. A CONNECT_ERROR ends the client and is returned
+  with its `message` and `data`; Node's client stays usable in both cases and tells with `connect` and
+  `connect_error`.
+- What is emitted before the ack waits and follows it in order, as in Node. A request for an
+  acknowledgement that has ended before is not sent.
+- `Close` sends DISCONNECT behind what is queued and closes the session once this is written, over
+  polling with the Engine.IO CLOSE. A CONNECT without an answer gets no DISCONNECT. A Node server drops an
+  event that it reads together with the DISCONNECT, from its own client too: an application that needs its
+  last event handled there waits for an acknowledgement before `Close`.
+- The outbound queue is limited, as that of the server. `WithWriteBufferSize` (1024) counts the messages that
+  wait to be written, those that wait for a CONNECT ack or for the next session included. The client writes one
+  message at a time, and that one takes no place: an application that sends when the server has answered it
+  finds the place free, also when the write has not returned yet. Its bytes count until then, in a bound of
+  8 MiB, or of `WithMaxMessageSize` when that is larger. A message over a limit returns `ErrWriteBufferFull`; on
+  a connected namespace whose session can send it also ends the session with `write buffer full`, and the
+  client reconnects. Node has no limit.
+- Acknowledgement IDs start at 0 and go on across the connections of a client.
+- A server with connection state recovery (`connectionStateRecovery` in Node) sends a `pid` in the CONNECT ack
+  and appends an offset, a string, to the arguments of the events that it stores. On a namespace connection with
+  a `pid` a typed handler gets the arguments without it: an EVENT or BINARY_EVENT without an acknowledgement ID
+  that has another number of arguments than the descriptor takes is decoded once more without its last argument,
+  if that is a string. A handler of `RegisterEvent` gets the offset as the last argument, as a listener of Node
+  does. The client sends no `pid` and no `offset`, so every connection is a new session.
+- Events that arrive in front of a DISCONNECT, or before the session is lost, are handled before
+  `OnDisconnect` runs, as in Node. `Close` discards those that wait.
+- A server that ends a session over polling answers an open POST with an error beside its last answer to a
+  poll. The client handles that answer first, also when it arrives up to 1 s after the error, and a DISCONNECT
+  in it decides the end: there is no reconnection. From the error on, the client sends nothing on that session.
+  An emit waits for the next one, as during a reconnection and as in Node, and a volatile one is dropped.
+- A DISCONNECT or a CONNECT_ERROR ends its namespace. The session goes on while another namespace is connected
+  or to be connected, and the client closes it after the last one, as Node's manager does.
+- `Socket.Disconnect` sends a DISCONNECT for a connected namespace and nothing for one whose CONNECT has no
+  answer, as in Node. A CONNECT ack that still arrives for it is answered with a DISCONNECT, and a
+  CONNECT_ERROR dropped. A `Connect` meanwhile sends its CONNECT after that, so the server never has two
+  CONNECTs of one namespace.
+- `Socket.Disconnect` followed by `Connect`, also when the first CONNECT had no answer, sends a DISCONNECT and a
+  CONNECT in a row. This server connects a new socket, and the session goes on. A Node server closes the
+  session over websocket when it reads both together, and every namespace of the client reconnects: in 100 of
+  100 runs for a connected namespace and in 93 of 100 for a pending one; over polling in none of 200. A program
+  that has to avoid it waits before the `Connect` until the server has handled the DISCONNECT.
+- After the loss of a session the client dials again, with the options, defaults and delays of Node: 1 s,
+  doubled for each failure up to 5 s, plus or minus up to a half, without a limit of attempts. The next
+  session gets a CONNECT with the same `auth` for each namespace that has not ended, an ack with another `sid`,
+  and then what was emitted meanwhile. What was queued on the lost session is lost, and its pending
+  acknowledgements end at once. An acknowledgement that comes on the next session for one of them completes
+  nothing.
+- A session that a reconnection opened and that is lost before the ack starts the attempts again at 1. A
+  CONNECT_ERROR in place of that ack ends the namespace, as in Node.
+
+Differences from `socket.io-client`:
+
+- A POST that fails: Node ends the session at once with `transport error` and reconnects. It has handled an
+  answer to a poll that arrived before that and loses one that arrives after it; here the poll in flight is
+  handled in both cases.
+- An event that arrives before the CONNECT ack is handled after `OnConnect`; Node emits it before
+  `connect`. An acknowledgement that arrives before the ack is dropped; Node completes an emit that waits
+  with that ID.
+- A second CONNECT ack and a CONNECT_ERROR on a connected namespace are dropped. Node emits `connect`
+  again for the first; for the second it emits `connect_error` and leaves the namespace.
+- `disconnect()` before the answer to the CONNECT: Node ignores an ack that arrives later, so the server keeps
+  a socket that nobody uses; here that ack is answered with a DISCONNECT. In Node a `connect()` before the answer
+  sends a second CONNECT; here it waits for the answer.
+- `Volatile` drops a message when another one waits for the transport or is being written, and always when the
+  namespace is not connected. Node's `volatile` looks only at the transport: when that can write, a message of a
+  namespace that is not connected waits for its CONNECT ack.
+- An error of `OnConnect` ends the namespace with a DISCONNECT, unless the connection has ended meanwhile or its
+  session can send nothing any more. The error then ends nothing: a client that reconnects after the loss of
+  its session does so here too, and one that the server has disconnected has ended. Node has no such callback.
+- A CONNECT ack without a `sid` ends the session with `parse error`; Node reports a server of an old
+  version and waits.
+- A DISCONNECT in place of the ack ends the namespace without `OnDisconnect`, and `Connect` returns an error;
+  Node emits `disconnect`.
+- A first dial that fails, and a session that is lost before any ack, end every namespace; Node dials again.
+- The limits: an event of 1 MiB with its attachments, 64 attachments, 10 s until the last attachment, 1024
+  events or 8 MiB that wait for a handler in one namespace, 1024 messages or 8 MiB of all namespaces that wait
+  for the transport, 128 pending acknowledgements of 30 s each in one namespace. Node's client has none of
+  them but its 10 attachments. A session that ends for one of these limits is a lost one: the client
+  reconnects.
+
+The client reconnects after every end of this table but the first two.
+
+| End of the connection | `OnDisconnect` gets | Node gives |
+| --- | --- | --- |
+| `Close`, `Socket.Disconnect` | `client namespace disconnect` | `io client disconnect` |
+| DISCONNECT of the server | `server namespace disconnect` | `io server disconnect` |
+| CLOSE of the server, end of the websocket connection | `transport close` | `transport close` |
+| no PING in time | `ping timeout` | `ping timeout` |
+| another failure of the transport, a refused poll, a message over `WithMaxMessageSize` in the transport, a message to send over the `maxPayload` of the server over polling | `transport error` | `transport error` |
+| malformed packet, limit of an event or its attachments | `parse error` | `parse error` |
+| full queues | `write buffer full`, `handler queue full` | no limit |
+
 ## Protocol changes from v1: Engine.IO v4 and Socket.IO v5
 
 Target of [ROADMAP.md](ROADMAP.md#stage-2-socketio-protocol-v5-over-engineio-protocol-v4-tag-v200).
@@ -741,9 +852,23 @@ Socket.IO v4 → v5:
 | Binary attachments | placeholder objects | unchanged |
 | Connection state recovery | none | `pid`/`offset` in CONNECT; not implemented, answered without recovery |
 
-Not planned: EIO=3 in v2, permessage-deflate. Connection state recovery on one server is
-planned in [ROADMAP.md](ROADMAP.md#23r-connection-state-recovery). WebTransport and
-WebSocket over HTTP/2 are not implemented; they are planned in
-[ROADMAP.md](ROADMAP.md#stage-7-additional-engineio-transports). Socket.IO packets use the
-JSON text envelope (with binary attachments); the opt-in MessagePack parser of Node's
-`socket.io-msgpack-parser` is planned in [ROADMAP.md](ROADMAP.md#23m-opt-in-messagepack-parser).
+## Not implemented
+
+Parts of the protocols and of the Node server 4.8.4 that the v2 module does not have.
+
+| Item | Here | State |
+| --- | --- | --- |
+| Engine.IO 3 (`EIO=3`, `allowEIO3`) | HTTP 400 with code 5 | out of scope; one process can run a v1 server beside a v2 one |
+| JSONP polling (the `j` parameter), `b64` | the parameters are ignored | out of scope |
+| Connection state recovery (`pid`, `offset`) | a CONNECT with them is answered without recovery | planned for one server: [ROADMAP.md](ROADMAP.md#23r-connection-state-recovery) |
+| WebSocket compression, `perMessageDeflate` | the server refuses the extension by leaving it out of its answer | no stage; not in `v2.0.0` |
+| HTTP compression of polling responses, `httpCompression` | responses are not compressed | no stage; not in `v2.0.0` |
+| The `compress` flag of one emit | none | no stage; not in `v2.0.0` |
+| The `io` cookie, `cookie` | no cookie is set | no stage; not in `v2.0.0` |
+| `allowUpgrades: false` | no option; a server with one transport in `engineio.Options.Transports` offers no upgrade | no stage |
+| WebTransport, WebSocket over HTTP/2 | `transport=webtransport` gets HTTP 400 with code 0 | planned: [ROADMAP.md](ROADMAP.md#stage-7-additional-engineio-transports) |
+| `socket.io-msgpack-parser` | packets use the JSON text envelope with binary attachments | planned, opt-in: [ROADMAP.md](ROADMAP.md#23m-opt-in-messagepack-parser) |
+| Adapters for several servers, `serverSideEmit` to them | the in-memory adapter reaches one server; `ServerSideEmit` has no peer | planned: [ROADMAP.md](ROADMAP.md#stage-4b-independent-adapters-redis-and-nats) |
+| Acknowledgements of a broadcast, `io.timeout(ms).emit(event, callback)` | none; ask each socket with `EmitWithAck` | no stage |
+| Middleware for each event, `socket.use` | none | no stage |
+| The client bundle at `/socket.io/socket.io.js`, `serveClient` | not served | no stage |

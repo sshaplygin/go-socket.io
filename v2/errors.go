@@ -5,8 +5,8 @@ import (
 	"errors"
 )
 
-// ErrNotImplemented is returned by every operation whose runtime has not landed yet: those
-// that need a client (roadmap 2.3C). An operation that returns it has no effect.
+// ErrNotImplemented marks an operation whose runtime does not exist, which then has no effect.
+// No operation of this package returns it.
 var ErrNotImplemented = errors.New("socketio: not implemented in the v2 API skeleton")
 
 // Sentinel errors of the runtime contract (roadmap 2.3), for errors.Is.
@@ -21,8 +21,11 @@ var (
 	// context, expired.
 	ErrAckTimeout = errors.New("socketio: ack timeout")
 
-	// ErrWriteBufferFull reports that a packet exceeded Options.OutboundQueueGroups or
-	// Options.OutboundQueueBytes. The session of the socket is then closed.
+	// ErrWriteBufferFull reports that a packet does not fit in the queue of messages to send. On a
+	// server the bounds are Options.OutboundQueueGroups and Options.OutboundQueueBytes, and the
+	// session of the socket is then closed. The client of package client has the bound of its
+	// WithWriteBufferSize: its session ends only when the namespace is connected and the session can
+	// still send, and otherwise the packet is not queued and nothing else changes.
 	ErrWriteBufferFull = errors.New("socketio: write buffer full")
 
 	// ErrSocketClosed is returned by an operation on a socket that has ended, and ends

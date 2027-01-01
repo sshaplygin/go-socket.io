@@ -71,11 +71,12 @@ func connectViaProxy(ctx context.Context, dial func(context.Context, string, str
 	if err != nil {
 		return nil, err
 	}
-	// Bound the exchange by the dial context.
+	// Bound the exchange by the dial context: its deadline, and its end.
 	if deadline, ok := ctx.Deadline(); ok {
 		_ = conn.SetDeadline(deadline)
-		defer func() { _ = conn.SetDeadline(time.Time{}) }()
 	}
+	stop := context.AfterFunc(ctx, func() { _ = conn.SetDeadline(time.Unix(1, 0)) })
+	defer stop()
 	req := &http.Request{
 		Method: http.MethodConnect,
 		URL:    &url.URL{Opaque: addr},
@@ -102,6 +103,11 @@ func connectViaProxy(ctx context.Context, dial func(context.Context, string, str
 		_ = conn.Close()
 		return nil, fmt.Errorf("websocket: proxy refused CONNECT to %s: %s", addr, resp.Status)
 	}
+	if !stop() { // the deadline in the past can come after any other
+		_ = conn.Close()
+		return nil, ctx.Err()
+	}
+	_ = conn.SetDeadline(time.Time{})
 	if br.Buffered() > 0 {
 		return bufferedConn{Conn: conn, r: br}, nil
 	}

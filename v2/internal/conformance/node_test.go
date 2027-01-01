@@ -99,12 +99,18 @@ func runNodeCases(t *testing.T, cases []nodeCase) {
 				if c.reference != "" {
 					t.Run(c.name+"/"+tr.name+"/node", func(t *testing.T) {
 						t.Parallel()
-						c.run(t, tr.name, tr.list, startReference(t, c))
+						c.run(t, tr.name, tr.list, startReference(t, c.reference, newJournal()))
 					})
 				}
 			}
 		}
 	})
+	noneLeft(t)
+}
+
+// noneLeft requires that every goroutine of goroutinesLeft ends.
+func noneLeft(t *testing.T) {
+	t.Helper()
 	var left []string
 	for deadline := time.Now().Add(5 * time.Second); time.Now().Before(deadline); time.Sleep(10 * time.Millisecond) {
 		if left = goroutinesLeft(); len(left) == 0 {
@@ -160,10 +166,6 @@ type server struct {
 }
 
 func (c nodeCase) run(t *testing.T, transport, list string, srv *server) {
-	lost := "transport close"
-	if transport == "polling" {
-		lost = "transport (close|error)"
-	}
 	ctx, stop := context.WithTimeoutCause(context.Background(), caseLimit, errLimit)
 	defer stop()
 	client := newJournal()
@@ -183,13 +185,22 @@ func (c nodeCase) run(t *testing.T, transport, list string, srv *server) {
 	if err := srv.end(); err != nil {
 		t.Errorf("server: %v", err)
 	}
-	if d := diff(client.sockets(), c.client, func(got []string, want string) bool {
-		return regexp.MustCompile("^(" + strings.ReplaceAll(want, "LOST", lost) + ")$").MatchString(strings.Join(got, "; "))
-	}); d != "" {
+	if d := diff(client.sockets(), c.client, sameClient(transport)); d != "" {
 		t.Errorf("events of the client:\n%s", d)
 	}
 	if d := diff(srv.events.sockets(), c.server, sameSockets); d != "" {
 		t.Errorf("events of the server:\n%s", d)
+	}
+}
+
+// sameClient compares the events of the socket of a client with their regular expression.
+func sameClient(transport string) func(got []string, want string) bool {
+	lost := "transport close"
+	if transport == "polling" {
+		lost = "transport (close|error)"
+	}
+	return func(got []string, want string) bool {
+		return regexp.MustCompile("^(" + strings.ReplaceAll(want, "LOST", lost) + ")$").MatchString(strings.Join(got, "; "))
 	}
 }
 
@@ -356,10 +367,11 @@ func (t *tail) Write(b []byte) (int, error) {
 	return len(b), nil
 }
 
-// startReference starts server.mjs, which has no steps.
-func startReference(t *testing.T, c nodeCase) *server {
+// startReference starts server.mjs, which has no steps, and records its events in events. The options
+// are those of its Server, in JSON.
+func startReference(t *testing.T, script string, events *journal, options ...string) *server {
 	t.Helper()
-	p, err := startNode("server.mjs", c.reference)
+	p, err := startNode(append([]string{"server.mjs", script}, options...)...)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -370,19 +382,18 @@ func startReference(t *testing.T, c nodeCase) *server {
 		_ = p.in.Close()
 		t.Fatalf("no port (%v): %v", err, p.explain(p.cmd.Wait()))
 	}
-	events := newJournal()
 	read := make(chan error, 1)
 	go func() {
 		read <- p.read(events, func(message) {})
 	}()
-	return &server{url: fmt.Sprintf("http://127.0.0.1:%d", m.Port), events: events, end: func() error {
+	return &server{url: fmt.Sprintf("http://127.0.0.1:%d", m.Port), events: events, end: sync.OnceValue(func() error {
 		_ = p.in.Close()
 		err := <-read
 		if err != nil {
 			p.kill()
 		}
 		return p.explain(errors.Join(err, p.cmd.Wait()))
-	}}
+	})}
 }
 
 // goServer is the Go server of a case. Its methods register callbacks that record what

@@ -41,24 +41,42 @@ func failsOnEvent(ctx context.Context, s *socketio.Socket, v string) error {
 	return err
 }
 
-// ackEvents registers, on "/", the event "event" without a result and "ack" with one, "swap"
-// with two of them and "none" with none, with the convention that plain tells.
-func ackEvents(s *goServer, plain bool) *socketio.Namespace {
-	type swapped = socketio.Args2[socketio.Binary, int]
-	event, ack := socketio.NewEvent[string]("event"), socketio.NewAckEvent[string, string]("ack")
-	swap := socketio.NewAckEvent[socketio.Args2[int, socketio.Binary], swapped]("swap")
-	nothing := socketio.NewAckEvent[none, none]("none")
-	if plain {
-		event, ack, swap, nothing = event.PlainAck(), ack.PlainAck(), swap.PlainAck(), nothing.PlainAck()
+type swapped = socketio.Args2[socketio.Binary, int]
+
+// descriptors are the event "event" without a result and "ack" with one, "swap" with two of them
+// and "none" with none.
+type descriptors struct {
+	event   socketio.Event[string]
+	ack     socketio.AckEvent[string, string]
+	swap    socketio.AckEvent[socketio.Args2[int, socketio.Binary], swapped]
+	nothing socketio.AckEvent[none, none]
+}
+
+// ackDescriptors returns them with the convention that plain tells.
+func ackDescriptors(plain bool) descriptors {
+	d := descriptors{
+		event:   socketio.NewEvent[string]("event"),
+		ack:     socketio.NewAckEvent[string, string]("ack"),
+		swap:    socketio.NewAckEvent[socketio.Args2[int, socketio.Binary], swapped]("swap"),
+		nothing: socketio.NewAckEvent[none, none]("none"),
 	}
+	if plain {
+		d = descriptors{d.event.PlainAck(), d.ack.PlainAck(), d.swap.PlainAck(), d.nothing.PlainAck()}
+	}
+	return d
+}
+
+// ackEvents registers them on "/".
+func ackEvents(s *goServer, plain bool) *socketio.Namespace {
+	d := ackDescriptors(plain)
 	n, _ := s.latest()
 	if err := errors.Join(
-		event.Handle(n, failsOnEvent),
-		ack.Handle(n, failsOn),
-		swap.Handle(n, func(_ context.Context, _ *socketio.Socket, v socketio.Args2[int, socketio.Binary]) (swapped, error) {
+		d.event.Handle(n, failsOnEvent),
+		d.ack.Handle(n, failsOn),
+		d.swap.Handle(n, func(_ context.Context, _ *socketio.Socket, v socketio.Args2[int, socketio.Binary]) (swapped, error) {
 			return swapped{First: v.Second, Second: v.First}, nil
 		}),
-		nothing.Handle(n, same[none]),
+		d.nothing.Handle(n, same[none]),
 	); err != nil {
 		s.t.Fatal(err)
 	}

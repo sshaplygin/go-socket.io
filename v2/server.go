@@ -9,9 +9,11 @@
 // and AckEvent handle the events of the clients, send events and wait for acknowledgements;
 // Namespace.OnRaw handles events without a schema and Namespace.OnError the failures.
 // Socket.Join puts a socket into a room, and Event.EmitTo sends to the rooms that Namespace.To
-// selects. Options.Hooks observes all of that. The operations on a client return
-// ErrNotImplemented. The v1 server, with the reflection based API, is the repository-root module
-// github.com/sshaplygin/go-socket.io.
+// selects. Options.Hooks observes all of that. The v1 server, with the reflection based API, is
+// the repository-root module github.com/sshaplygin/go-socket.io.
+//
+// Package client, github.com/sshaplygin/go-socket.io/v2/client, is the client. HandleClient of a
+// descriptor registers a handler on it: its Client and Socket implement ClientRegistration.
 package socketio
 
 import (

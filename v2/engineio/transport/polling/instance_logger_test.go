@@ -249,6 +249,7 @@ func TestInstanceLoggerCloseFailure(t *testing.T) {
 			conn, err := (&Transport{Client: client}).Dial(&url.URL{Scheme: "http", Host: "host"}, nil)
 			require.NoError(t, err)
 			c := conn.(*clientConn)
+			c.bound = time.Minute // the CLOSE has all the time it needs
 			rec := logtest.NewRecorder()
 			internal.SetLogger(c, slog.New(rec))
 			defer func() { _ = c.Close() }()

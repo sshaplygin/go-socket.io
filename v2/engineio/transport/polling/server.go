@@ -44,8 +44,9 @@ type serverConn struct {
 	maxPayload   int
 	writeTimeout time.Duration // zero means no bound
 	bodyTimeout  time.Duration // zero means no bound
-	// writeDeadline is the UnixNano of the deadline of SetWriteDeadline; zero means none.
-	writeDeadline atomic.Int64
+	// writeDeadline is the deadline of SetWriteDeadline; nil means none. It keeps the monotonic reading,
+	// so that a step of the system clock does not move it.
+	writeDeadline atomic.Pointer[time.Time]
 
 	closed       atomic.Bool               // Close was called: the session or the server ended it
 	peerClosed   atomic.Bool               // NextReader returned the CLOSE of the client
@@ -157,11 +158,11 @@ func (c *serverConn) SetHeaders(w http.ResponseWriter, r *http.Request) {
 // to it, as on the payload, and the write of each response body, where the earlier of it
 // and WriteTimeout applies.
 func (c *serverConn) SetWriteDeadline(t time.Time) error {
-	var n int64
-	if !t.IsZero() {
-		n = t.UnixNano()
+	if t.IsZero() {
+		c.writeDeadline.Store(nil)
+	} else {
+		c.writeDeadline.Store(&t)
 	}
-	c.writeDeadline.Store(n)
 	return c.Payload.SetWriteDeadline(t)
 }
 
@@ -172,8 +173,8 @@ func (c *serverConn) bodyDeadline() time.Time {
 	if c.writeTimeout > 0 {
 		d = time.Now().Add(c.writeTimeout)
 	}
-	if n := c.writeDeadline.Load(); n != 0 && (d.IsZero() || n < d.UnixNano()) {
-		d = time.Unix(0, n)
+	if t := c.writeDeadline.Load(); t != nil && (d.IsZero() || t.Before(d)) {
+		d = *t
 	}
 	return d
 }
@@ -545,8 +546,8 @@ func (c *serverConn) servePoll(w http.ResponseWriter, r *http.Request, opens boo
 
 // writeExpired reports whether the deadline of SetWriteDeadline has passed.
 func (c *serverConn) writeExpired() bool {
-	n := c.writeDeadline.Load()
-	return n != 0 && n <= time.Now().UnixNano()
+	t := c.writeDeadline.Load()
+	return t != nil && !time.Now().Before(*t)
 }
 
 // flushReason is the reason of a poll whose write deadline has passed: another one when an

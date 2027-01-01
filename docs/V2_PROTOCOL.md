@@ -107,7 +107,9 @@ described in [PROTOCOL.md](PROTOCOL.md#engineio-protocol-v3).
     and in both cases it covers the wait of a long poll.
 
   A deadline set through the connection's `SetWriteDeadline` also applies to these writes,
-  and the earliest wins. When it passes after a waiting poll accepted a packet and before
+  and the earliest wins. A step of the system clock does not move it, as on a `net.Conn`. On a polling
+  connection one whose `time.Time` has no monotonic reading, such as a date, stays an instant of the
+  system clock. When it passes after a waiting poll accepted a packet and before
   the body is written, the packet is not sent, the poll is answered with HTTP 500
   (`write: timeout`) and the session closes with reason `transport error`. The wait for the
   next poll is not a write and `WriteTimeout` does not bound it; the Go polling client's

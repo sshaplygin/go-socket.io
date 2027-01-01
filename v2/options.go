@@ -45,9 +45,8 @@ import (
 // everything emitted within one poll round trip has to fit, or the session is closed. The messages
 // being written take no place, so what a client sends when it has read them does not find their
 // places taken. A session thus holds at most OutboundQueueGroups messages that wait and, being
-// written, one more over websocket, or up to OutboundQueueGroups more over polling and while an
-// upgrade moves a polling response to websocket. The bytes of both count towards OutboundQueueBytes.
-// Only a DISCONNECT passes these limits.
+// written, one more over websocket, or up to OutboundQueueGroups more over polling. The bytes of both
+// count towards OutboundQueueBytes. Only a DISCONNECT passes these limits.
 //
 // OutboundQueueBytes is the memory bound: a message counts until its write has returned, which can be
 // after the client has read it. What is being written is at most one polling response (1 MiB) or one

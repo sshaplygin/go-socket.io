@@ -217,21 +217,27 @@ func TestSessionHeartbeat(t *testing.T) {
 }
 
 func testSessionHeartbeat(t *testing.T, interval, timeout time.Duration) {
+	// Take the start before the session exists: InitSession arms the ping timer
+	// during openSession, so a time taken after it may already be late.
+	start := time.Now()
 	rec := logtest.NewRecorder()
 	conn := newPeerConn()
 	s := openSession(t, conn, interval, timeout, rec)
 	errs := readUntilError(s)
 
-	start := time.Now()
+	var lastPong time.Time
 	for i := 0; i < 3; i++ {
 		ping := conn.receive(t)
 		require.Equal(t, writtenPacket{ft: frame.String, pt: packet.PING}, ping)
+		// Record the time before handing the last PONG to the unbuffered channel:
+		// send returns once the session's reader takes it, which may be after the
+		// session has handled the PONG and reset its ping timer.
+		lastPong = time.Now()
 		conn.send(t, packet.PONG)
 	}
 	require.GreaterOrEqual(t, time.Since(start), 2*interval, "a PING comes PingInterval after the previous PONG")
 	require.Empty(t, rec.Find("engineio: session close"), "answered PINGs keep the session open")
 
-	lastPong := time.Now()
 	require.Equal(t, packet.PING, conn.receive(t).pt)
 	conn.waitClosed(t)
 	require.GreaterOrEqual(t, time.Since(lastPong), interval+timeout)

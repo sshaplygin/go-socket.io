@@ -754,8 +754,9 @@ are recorded in Git commits and PRs; see the [contribution policy](../CONTRIBUTI
 ### Fixed
 
 - A polling request that the Engine.IO server had begun to serve when `UPGRADE` moved its session went to
-  the new connection. It got an empty HTTP 200, and the messages of a POST were lost. It is now refused
-  with HTTP 400 and code 3, as a request after the switch is. The same happened to the request of a
+  the new connection. It got an empty HTTP 200, and the messages of a POST were lost. One that still reached
+  the replaced polling connection before that was closed got a `NOOP`, or HTTP 400 with `payload: paused`
+  for a POST. Each is now refused with HTTP 400 and code 3, as a request after the switch is. The same happened to the request of a
   handshake whose `ConnInitor` ran until the client had upgraded the session. Both are reported to
   `Hooks.RequestRejected` and in the record `engineio: request rejected` with the reason `bad upgrade`. A poll
   that the replaced polling connection had begun to serve was answered with `CLOSE`, as if the session had

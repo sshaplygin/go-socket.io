@@ -30,7 +30,10 @@ go run ./cmd/cli -name gopher -room lobby
 ```
 
 What another user sends cannot control the terminal: each message is one line, and a control character in a
-nickname, a text, or the name of a room or an image is printed as `�`.
+nickname, a text, or the name of a room or an image is printed as U+FFFD, the replacement character.
+
+When the connection is lost, the client connects again and returns to the room that it has shown last. It refuses
+what you type meanwhile and does not send it later.
 
 **Load.** 500 clients in rooms of 10 send 10 messages a second each for 30 seconds. The report has the latency
 of the acknowledgements, the messages that were lost, and the overflows, the queue and the memory of the

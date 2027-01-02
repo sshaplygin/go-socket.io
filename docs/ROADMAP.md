@@ -2921,7 +2921,9 @@ the layout row of the module.
 - **Clients**: `index.html` with no build step on a pinned `socket.io-client@4` from
   CDN; Go CLI on `client/` and generic event descriptors; `cmd/load` (N Go clients,
   p50/p99 ack latency), with the documented error-first typed ack convention. The CLI prints a
-  message as one line, with U+FFFD for each control character of what the server sends.
+  message as one line, with U+FFFD for each control character of what the server sends. After a
+  reconnection it returns to the room that it has shown last; what is typed without a connection
+  is refused and not sent later.
 - **Deployment**: single server with the memory adapter, OTLP collector and Jaeger
   in `docker-compose.yml`; reuse the stage 2.4 observability configuration. The
   two-node Redis/NATS profile is implemented and accepted in stage 4b.

@@ -5,10 +5,12 @@ import (
 	"encoding/json"
 	"errors"
 	"io"
+	"net/http"
 	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 	"unicode"
@@ -63,23 +65,29 @@ func start(t *testing.T) (*socketio.Server, string) {
 	return srv, ts.URL
 }
 
-// TestCommands types the commands while another client is in the room.
-func TestCommands(t *testing.T) {
-	_, url := start(t)
+// newPeer connects another client, which is in the room lobby. got has the messages to it, and gone the users
+// that have left the room.
+func newPeer(t *testing.T, url string) (peer *client.Client, got <-chan event.Delivery, gone <-chan event.User) {
+	t.Helper()
 	ctx, cancel := context.WithTimeout(t.Context(), deadline)
 	defer cancel()
 	peer, err := client.New(url+event.Namespace, client.WithAuth(json.RawMessage(`{"nickname":"peer"}`)))
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer func() { _ = peer.Close() }()
-	got := make(chan event.Delivery, 16)
-	deliver := func(_ context.Context, _ socketio.Endpoint, d event.Delivery) error { got <- d; return nil }
+	t.Cleanup(func() { _ = peer.Close() })
+	messages, users := make(chan event.Delivery, 16), make(chan event.User, 16)
+	deliver := func(_ context.Context, _ socketio.Endpoint, d event.Delivery) error { messages <- d; return nil }
 	if err := errors.Join(
 		event.Delivered.HandleClient(peer, deliver),
 		event.Whispered.HandleClient(peer, deliver),
 		event.History.HandleClient(peer, func(context.Context, socketio.Endpoint, event.RoomHistory) error { return nil }),
-		event.Presence.HandleClient(peer, func(context.Context, socketio.Endpoint, event.RoomPresence) error { return nil }),
+		event.Presence.HandleClient(peer, func(_ context.Context, _ socketio.Endpoint, p event.RoomPresence) error {
+			if !p.Online {
+				users <- p.User
+			}
+			return nil
+		}),
 	); err != nil {
 		t.Fatal(err)
 	}
@@ -89,6 +97,15 @@ func TestCommands(t *testing.T) {
 	if _, err := event.Join.EmitWithAck(ctx, peer, "lobby"); err != nil {
 		t.Fatal(err)
 	}
+	return peer, messages, users
+}
+
+// TestCommands types the commands while another client is in the room.
+func TestCommands(t *testing.T) {
+	_, url := start(t)
+	ctx, cancel := context.WithTimeout(t.Context(), deadline)
+	defer cancel()
+	peer, got, gone := newPeer(t, url)
 	if _, err := event.Message.EmitWithAck(ctx, peer, event.Post{Room: "lobby", Text: "before"}); err != nil {
 		t.Fatal(err)
 	}
@@ -144,6 +161,14 @@ func TestCommands(t *testing.T) {
 	out.until(t, "peer (to you only): secret")
 	enter("/join other")
 	out.until(t, "* you are in other with 0 others")
+	select {
+	case u := <-gone: // the program has left the room lobby
+		if u.Nickname != "gopher" {
+			t.Errorf("%+v left", u)
+		}
+	case <-ctx.Done():
+		t.Fatal("the program is still in the room lobby")
+	}
 	enter("hello") // in the other room
 	out.until(t, "* sent at")
 	enter("/quit")
@@ -259,6 +284,195 @@ func TestControlCharacters(t *testing.T) {
 	if got := printable("* error: \xff" + hostile); got != "* error: \ufffd"+text {
 		t.Errorf("got %q", got)
 	}
+}
+
+// site has an address that outlives its servers.
+type site struct {
+	t   *testing.T
+	url string
+	srv atomic.Pointer[socketio.Server] // nil while there is none
+}
+
+func newSite(t *testing.T) *site {
+	s := &site{t: t}
+	ts := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if srv := s.srv.Load(); srv != nil {
+			srv.ServeHTTP(w, r)
+		} else {
+			http.Error(w, "no server", http.StatusServiceUnavailable)
+		}
+	}))
+	t.Cleanup(ts.Close)
+	t.Cleanup(s.stop)
+	s.url = ts.URL
+	return s
+}
+
+// start starts a server with the handlers that register sets.
+func (s *site) start(register func(context.Context, *socketio.Server) error) {
+	s.t.Helper()
+	srv, err := socketio.NewServer(socketio.Options{})
+	if err != nil {
+		s.t.Fatal(err)
+	}
+	s.srv.Store(srv) // for its end
+	if err := register(s.t.Context(), srv); err != nil {
+		s.t.Fatal(err)
+	}
+}
+
+// stop ends the server as the program does.
+func (s *site) stop() {
+	if srv := s.srv.Swap(nil); srv != nil {
+		ctx, cancel := context.WithTimeout(context.Background(), deadline)
+		defer cancel()
+		if err := srv.Shutdown(ctx); err != nil {
+			s.t.Errorf("shutdown: %v", err)
+		}
+	}
+}
+
+// begin runs the program in the room lobby. The result types a line.
+func begin(t *testing.T, url string) (out queue, enter func(line string)) {
+	t.Helper()
+	in, keyboard := io.Pipe()
+	out = make(queue, 1024)
+	ended := make(chan error, 1)
+	go func() { ended <- run(t.Context(), in, out, url, "gopher", "lobby") }()
+	t.Cleanup(func() {
+		_ = keyboard.Close()
+		if err := <-ended; err != nil {
+			t.Errorf("run: %v", err)
+		}
+	})
+	return out, func(line string) {
+		t.Helper()
+		if _, err := io.WriteString(keyboard, line+"\n"); err != nil {
+			t.Fatal(err)
+		}
+	}
+}
+
+// TestOffline: a line typed while there is no server is refused at once. After the reconnection the program is
+// in the room that it shows, and a message reaches that room.
+func TestOffline(t *testing.T) {
+	for _, line := range []string{"lost", "/join other", "/to gopher lost", "/who"} {
+		t.Run(line, func(t *testing.T) {
+			t.Parallel() // the client waits about a second before it dials again
+			site := newSite(t)
+			site.start(server.Register)
+			out, enter := begin(t, site.url)
+			out.until(t, "* you are in lobby")
+			site.stop()
+			out.until(t, "* disconnected")
+			enter(line)
+			out.until(t, "* there is no connection")
+
+			site.start(server.Register)
+			out.until(t, "* you are in lobby")
+			_, got, _ := newPeer(t, site.url)
+			enter("hello")
+			select {
+			case d := <-got:
+				if d.Text != "hello" {
+					t.Errorf("got %+v", d)
+				}
+			case <-time.After(deadline):
+				t.Fatal("no message")
+			}
+		})
+	}
+}
+
+// answers registers handlers of /chat that send what they get to seen. join decides on the nth Join.
+func answers(seen chan<- string, join func(n int, s *socketio.Socket) error) func(context.Context, *socketio.Server) error {
+	return func(ctx context.Context, srv *socketio.Server) error {
+		nsp, err := srv.Namespace(ctx, event.Namespace)
+		if err != nil {
+			return err
+		}
+		n := 0 // one client, whose events come one after another, also those of two connections
+		return errors.Join(
+			event.Join.Handle(nsp, func(ctx context.Context, s *socketio.Socket, room string) (struct{}, error) {
+				seen <- "join " + room
+				n++
+				return struct{}{}, join(n, s)
+			}),
+			event.Leave.Handle(nsp, func(_ context.Context, _ *socketio.Socket, room string) (struct{}, error) {
+				seen <- "leave " + room
+				return struct{}{}, nil
+			}),
+			event.Message.Handle(nsp, func(_ context.Context, _ *socketio.Socket, p event.Post) (event.Receipt, error) {
+				seen <- "message to " + p.Room
+				return event.Receipt{}, nil
+			}),
+		)
+	}
+}
+
+func history(s *socketio.Socket, room string) error {
+	return event.History.Emit(s.Context(), s, event.RoomHistory{Room: room, Members: []event.User{{ID: s.ID()}}})
+}
+
+func expect(t *testing.T, seen <-chan string, want ...string) {
+	t.Helper()
+	for _, want := range want {
+		select {
+		case got := <-seen:
+			if got != want {
+				t.Fatalf("the server got %q, want %q", got, want)
+			}
+		case <-time.After(deadline):
+			t.Fatalf("the server did not get %q", want)
+		}
+	}
+}
+
+// TestRefusedRoom: the program goes to the room that has refused it when the user asks for that.
+func TestRefusedRoom(t *testing.T) {
+	seen := make(chan string, 16)
+	site := newSite(t)
+	site.start(answers(seen, func(n int, s *socketio.Socket) error {
+		if n == 1 {
+			return &socketio.AckError{Code: event.CodeRoomFull, Message: "full"}
+		}
+		return history(s, "lobby")
+	}))
+	out, enter := begin(t, site.url)
+	out.until(t, "* not in lobby: full")
+	enter("/join lobby")
+	out.until(t, "* you are in lobby")
+	enter("/join lobby") // no effect
+	enter("hello")
+	out.until(t, "* sent at")
+	expect(t, seen, "join lobby", "join lobby", "message to lobby")
+}
+
+// TestJoinWithoutAnswer: the connection is lost after the program has shown the other room and before the
+// answer. The next connection begins with the Join of the room that is shown, and nothing of the command
+// reaches it.
+func TestJoinWithoutAnswer(t *testing.T) {
+	seen := make(chan string, 16)
+	site := newSite(t)
+	site.start(answers(seen, func(n int, s *socketio.Socket) error {
+		if n == 1 {
+			return history(s, "lobby")
+		}
+		err := history(s, "other")
+		<-s.Context().Done()
+		return err
+	}))
+	out, enter := begin(t, site.url)
+	out.until(t, "* you are in lobby")
+	enter("/join other")
+	out.until(t, "* you are in other")
+	site.stop()
+	out.until(t, "* the connection was lost before the answer")
+	site.start(answers(seen, func(_ int, s *socketio.Socket) error { return history(s, "other") }))
+	out.until(t, "* you are in other")
+	enter("hello")
+	out.until(t, "* sent at")
+	expect(t, seen, "join lobby", "join other", "join other", "message to other")
 }
 
 // ownID returns the socket ID of the program, which /who shows.

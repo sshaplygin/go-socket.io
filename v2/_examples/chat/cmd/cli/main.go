@@ -37,8 +37,14 @@ const help = `/join <room>         go to another room
 /image <file>        send an image to the room
 /quit                leave the chat`
 
-// errQuit is the result of /quit.
-var errQuit = errors.New("quit")
+// online are the commands that need a connection, as a message does.
+var online = []string{"/join", "/who", "/to", "/image"}
+
+var (
+	errQuit    = errors.New("quit") // the result of /quit
+	errOffline = errors.New("there is no connection to the server, so the line was not sent")
+	errLost    = errors.New("the connection was lost before the answer: the server may have the line or not")
+)
 
 func main() {
 	addr := flag.String("addr", "http://127.0.0.1:8090", "address of the server")
@@ -75,18 +81,23 @@ func (t terminal) Write(line []byte) (int, error) {
 
 type chat struct {
 	cl  *client.Client
-	out *log.Logger // of a terminal
+	out *log.Logger             // of a terminal
+	end context.CancelCauseFunc // ends the program
 
-	entered chan struct{} // closed when the server has answered the first Join
-	once    sync.Once
-
-	mu    sync.Mutex // the handlers of the events run beside the commands
-	room  string     // that of the last History
-	users map[socketio.SocketID]event.User
+	mu sync.Mutex // the handlers of the events run beside the commands
+	// conn is the context of the last connection whose Join was answered. It is done when the connection is
+	// lost, and the client refuses to send an event with it then. With another context the event would wait
+	// for the next connection and come before the Join of that one.
+	conn   context.Context
+	room   string // that of the last History: each connection begins with its Join
+	member bool   // the server has accepted the last Join of room
+	users  map[socketio.SocketID]event.User
+	moved  chan struct{} // closed at the next History, or when the first Join of a connection is refused
 }
 
 // run is in the chat until ctx is done, the input ends, or the server refuses or disconnects the client.
-// When the connection is lost, the client connects again and returns to the room.
+// When the connection is lost, the client connects again and returns to the room. What is typed meanwhile is
+// refused.
 func run(ctx context.Context, in io.Reader, out io.Writer, addr, nickname, room string) error {
 	auth, err := json.Marshal(event.Credentials{Nickname: nickname})
 	if err != nil {
@@ -99,8 +110,10 @@ func run(ctx context.Context, in io.Reader, out io.Writer, addr, nickname, room 
 	defer func() { _ = cl.Close() }()
 	ctx, end := context.WithCancelCause(ctx)
 	defer end(nil)
-	c := &chat{cl: cl, out: log.New(terminal{out}, "", 0), entered: make(chan struct{}), room: room}
-	if err := c.handle(end); err != nil {
+	defer context.AfterFunc(ctx, func() { _ = cl.Close() })() // so that no command waits for an answer
+	entered := make(chan struct{})
+	c := &chat{cl: cl, out: log.New(terminal{out}, "", 0), end: end, room: room, moved: entered}
+	if err := c.handle(); err != nil {
 		return err
 	}
 	// cause returns what has ended ctx, if that is an error of the program.
@@ -119,7 +132,7 @@ func run(ctx context.Context, in io.Reader, out io.Writer, addr, nickname, room 
 
 	// Connect returns before the function of OnConnect, and a message has to come after its Join.
 	select {
-	case <-c.entered:
+	case <-entered:
 	case <-ctx.Done():
 		return cause()
 	}
@@ -142,7 +155,7 @@ func run(ctx context.Context, in io.Reader, out io.Writer, addr, nickname, room 
 			if !more {
 				return nil
 			}
-			if err := c.command(ctx, line); errors.Is(err, errQuit) {
+			if err := c.command(line); errors.Is(err, errQuit) {
 				return nil
 			} else if err != nil && ctx.Err() == nil {
 				c.out.Printf("* %v", err)
@@ -153,58 +166,66 @@ func run(ctx context.Context, in io.Reader, out io.Writer, addr, nickname, room 
 	}
 }
 
-func (c *chat) current() string {
-	c.mu.Lock()
-	defer c.mu.Unlock()
-	return c.room
+// enter takes the room of the connection of ctx. mu is held.
+func (c *chat) enter(ctx context.Context, room string, member bool, users []event.User) {
+	c.conn, c.room, c.member, c.users = ctx, room, member, map[socketio.SocketID]event.User{}
+	for _, u := range users {
+		c.users[u.ID] = u
+	}
+	if c.moved != nil {
+		close(c.moved)
+		c.moved = nil
+	}
 }
 
-// handle registers the functions of the client. end ends the program.
-func (c *chat) handle(end context.CancelCauseFunc) error {
+// handle registers the functions of the client.
+func (c *chat) handle() error {
 	c.cl.OnConnect(func(ctx context.Context, cl *client.Client) error {
 		c.out.Printf("* connected as %s", cl.ID())
-		_, err := event.Join.EmitWithAck(ctx, cl, c.current())
-		if ctx.Err() == nil { // otherwise the client connects again
-			c.once.Do(func() { close(c.entered) })
-		}
+		c.mu.Lock()
+		room := c.room
+		c.mu.Unlock()
+		_, err := event.Join.EmitWithAck(ctx, cl, room)
 		if refused := new(socketio.AckError); errors.As(err, &refused) { // the user can go to another room
-			c.out.Printf("* not in %s: %s", c.current(), refused.Message)
+			c.mu.Lock()
+			defer c.mu.Unlock()
+			c.out.Printf("* not in %s: %s", room, refused.Message)
+			c.enter(ctx, room, false, nil)
 			return nil
 		}
-		return err
+		if err != nil && ctx.Err() == nil { // otherwise the client connects again
+			c.end(err)
+		}
+		return err // without one the History follows
 	})
 	c.cl.OnDisconnect(func(_ context.Context, _ *client.Client, reason string) {
 		c.out.Printf("* disconnected: %s", reason)
 		if reason == socketio.DisconnectReasonServerDisconnect { // the client does not connect again
-			end(errors.New("the server has disconnected the client"))
+			c.end(errors.New("the server has disconnected the client"))
 		}
 	})
 	c.cl.OnError(func(_ context.Context, _ *client.Client, err error) {
 		if errors.As(err, new(*socketio.ConnectError)) { // after a reconnection; Connect returns it too
-			end(err)
+			c.end(err)
 			return
 		}
 		c.out.Printf("* error: %v", err)
 	})
 	return errors.Join(
-		event.History.HandleClient(c.cl, func(_ context.Context, _ socketio.Endpoint, h event.RoomHistory) error {
+		event.History.HandleClient(c.cl, func(ctx context.Context, _ socketio.Endpoint, h event.RoomHistory) error {
 			c.mu.Lock()
-			c.room = h.Room
-			c.users = map[socketio.SocketID]event.User{}
-			for _, u := range h.Members {
-				c.users[u.ID] = u
-			}
-			c.mu.Unlock()
+			defer c.mu.Unlock()
 			for _, m := range h.Messages {
 				c.print("", m)
 			}
 			c.out.Printf("* you are in %s with %d others", h.Room, len(h.Members)-1)
+			c.enter(ctx, h.Room, true, h.Members)
 			return nil
 		}),
 		event.Presence.HandleClient(c.cl, func(_ context.Context, _ socketio.Endpoint, p event.RoomPresence) error {
 			c.mu.Lock()
 			defer c.mu.Unlock()
-			if p.Room != c.room { // the one that the client leaves
+			if !c.member || p.Room != c.room { // the one that the client leaves
 				return nil
 			}
 			verb := "joined"
@@ -218,7 +239,9 @@ func (c *chat) handle(end context.CancelCauseFunc) error {
 			return nil
 		}),
 		event.Delivered.HandleClient(c.cl, func(_ context.Context, _ socketio.Endpoint, m event.Delivery) error {
-			if m.Room == c.current() {
+			c.mu.Lock()
+			defer c.mu.Unlock()
+			if m.Room == c.room {
 				c.print("", m)
 			}
 			return nil
@@ -243,30 +266,51 @@ func (c *chat) print(to string, m event.Delivery) {
 
 // command executes a line of the input. The answers are error-first: a refusal of the server is an
 // *socketio.AckError.
-func (c *chat) command(ctx context.Context, line string) error {
+func (c *chat) command(line string) error {
 	line = strings.TrimSpace(line)
 	name, rest, _ := strings.Cut(line, " ")
-	rest = strings.TrimSpace(rest)
 	switch {
 	case line == "":
 		return nil
-	case !strings.HasPrefix(line, "/"):
-		return c.sent(event.Message.EmitWithAck(ctx, c.cl, event.Post{Room: c.current(), Text: line}))
-	case name == "/join":
+	case name == "/quit":
+		return errQuit
+	case strings.HasPrefix(line, "/") && !slices.Contains(online, name):
+		for line := range strings.Lines(help) {
+			c.out.Print(line)
+		}
+		return nil
+	}
+	c.mu.Lock()
+	ctx, room := c.conn, c.room
+	c.mu.Unlock()
+	if ctx.Err() != nil {
+		return errOffline
+	}
+	err := c.send(ctx, room, name, line, strings.TrimSpace(rest))
+	if errors.Is(err, socketio.ErrSocketClosed) || errors.Is(err, context.Canceled) {
+		return errLost
+	}
+	return err
+}
+
+// send executes a command of online, or sends line to the room, on the connection of ctx.
+func (c *chat) send(ctx context.Context, room, name, line, rest string) error {
+	switch name {
+	case "/join":
 		return c.join(ctx, rest)
-	case name == "/who":
+	case "/who":
 		for _, u := range c.members() {
 			c.out.Printf("* %s %s", u.ID, u.Nickname)
 		}
 		return nil
-	case name == "/to":
+	case "/to":
 		to, text, _ := strings.Cut(rest, " ")
 		u, err := c.find(to)
 		if err != nil {
 			return err
 		}
 		return c.sent(event.Direct.EmitWithAck(ctx, c.cl, event.DirectPost{To: u.ID, Text: text}))
-	case name == "/image":
+	case "/image":
 		data, err := os.ReadFile(rest)
 		if err != nil {
 			return err
@@ -275,14 +319,9 @@ func (c *chat) command(ctx context.Context, line string) error {
 			return errors.New("the image is larger than 512 KiB")
 		}
 		image := &event.Image{Name: filepath.Base(rest), Data: data}
-		return c.sent(event.Message.EmitWithAck(ctx, c.cl, event.Post{Room: c.current(), Image: image}))
-	case name == "/quit":
-		return errQuit
+		return c.sent(event.Message.EmitWithAck(ctx, c.cl, event.Post{Room: room, Image: image}))
 	default:
-		for line := range strings.Lines(help) {
-			c.out.Print(line)
-		}
-		return nil
+		return c.sent(event.Message.EmitWithAck(ctx, c.cl, event.Post{Room: room, Text: line}))
 	}
 }
 
@@ -293,17 +332,38 @@ func (c *chat) sent(r event.Receipt, err error) error {
 	return err
 }
 
+// join goes to another room and then leaves the old one. When the connection is lost meanwhile, the next one
+// begins with the room that the program shows, and the client is in no other.
 func (c *chat) join(ctx context.Context, room string) error {
-	old := c.current()
-	if room == old {
+	moved := make(chan struct{})
+	c.mu.Lock()
+	old, member := c.room, c.member
+	if member && room == old {
+		c.mu.Unlock()
 		return nil
 	}
-	if _, err := event.Join.EmitWithAck(ctx, c.cl, room); err != nil { // the History comes before the answer
-		return err
+	c.moved = moved
+	c.mu.Unlock()
+	if _, err := event.Join.EmitWithAck(ctx, c.cl, room); err != nil {
+		return c.answered(err)
+	}
+	select {
+	case <-moved: // the History came before the answer, but its handler runs beside this function
+	case <-ctx.Done():
+		return ctx.Err()
+	}
+	if !member {
+		return nil
 	}
 	_, err := event.Leave.EmitWithAck(ctx, c.cl, old)
-	if refused := new(socketio.AckError); errors.As(err, &refused) && refused.Code == event.CodeNotMember {
-		return nil // the server had refused the old room
+	return c.answered(err)
+}
+
+// answered returns err, the error of a Join or a Leave, and ends the program when there was no answer on a
+// connection that goes on: it could not tell then in which room the client is.
+func (c *chat) answered(err error) error {
+	if errors.Is(err, socketio.ErrAckTimeout) {
+		c.end(err)
 	}
 	return err
 }

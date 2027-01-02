@@ -276,7 +276,7 @@ func (r *result) print(w io.Writer) {
 			p.overflows, max(p.queued, 0), p.heap/(1<<20), p.rss/(1<<20), p.procs)
 	}
 	for failure, n := range r.failures {
-		line("failed: %d times %s", n, failure)
+		line("failed: %d times %q", n, failure) // quoted, because the server can have chosen the text
 	}
 	_, _ = io.WriteString(w, b.String())
 }

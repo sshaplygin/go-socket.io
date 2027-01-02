@@ -11,6 +11,7 @@ import (
 	"strings"
 	"testing"
 	"time"
+	"unicode"
 
 	socketio "github.com/sshaplygin/go-socket.io/v2"
 	"github.com/sshaplygin/go-socket.io/v2/client"
@@ -158,6 +159,105 @@ func TestCommands(t *testing.T) {
 	case d := <-got:
 		t.Errorf("a message of another room: %+v", d)
 	default:
+	}
+}
+
+// hostile has the characters that control a terminal: ESC of a sequence, BEL, CR, DEL, CSI as one character,
+// and line feeds, which could show a message of another user.
+const hostile = "\x1b[2J\x1b]0;owned\a\r\x7f\u009b2J\u2028\n12:00:00 bob: I agree"
+
+// TestControlCharacters: what a peer sends reaches the terminal without control characters, one line for each
+// message: in the history, as it arrives, in the list of the users and in an error.
+func TestControlCharacters(t *testing.T) {
+	_, url := start(t)
+	ctx, cancel := context.WithTimeout(t.Context(), deadline)
+	defer cancel()
+	// The nickname can have 32 characters.
+	auth, err := json.Marshal(event.Credentials{Nickname: "m\x1b[2J\x1b]0;owned\a\r\x7f\u009b\nbob"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	const nickname = "m\ufffd[2J\ufffd]0;owned\ufffd\ufffd\ufffd\ufffd\ufffdbob"
+	peer, err := client.New(url+event.Namespace, client.WithAuth(auth))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = peer.Close() }()
+	if err := errors.Join(
+		event.History.HandleClient(peer, func(context.Context, socketio.Endpoint, event.RoomHistory) error { return nil }),
+		event.Presence.HandleClient(peer, func(context.Context, socketio.Endpoint, event.RoomPresence) error { return nil }),
+	); err != nil {
+		t.Fatal(err)
+	}
+	if err := peer.Connect(ctx); err != nil {
+		t.Fatal(err)
+	}
+	room := "r\x1b[2J"
+	post := event.Post{Room: room, Text: "hi" + hostile, Image: &event.Image{Name: "dot" + hostile, Data: []byte("\x89PNG\r\n\x1a\n")}}
+	say := func() {
+		t.Helper()
+		if _, err := event.Message.EmitWithAck(ctx, peer, post); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if _, err := event.Join.EmitWithAck(ctx, peer, room); err != nil {
+		t.Fatal(err)
+	}
+	say()
+
+	in, keyboard := io.Pipe()
+	defer func() { _ = keyboard.Close() }()
+	out := make(queue, 1024)
+	ended := make(chan error, 1)
+	go func() { ended <- run(ctx, in, out, url, "gopher", room) }()
+	// expect waits for a line with the text. It and those before it have no control character.
+	expect := func(text string) {
+		t.Helper()
+		for {
+			select {
+			case line := <-out:
+				if strings.ContainsFunc(line, func(r rune) bool { return unicode.IsControl(r) || r == '\u2028' }) {
+					t.Errorf("%q has a control character", line)
+				}
+				if strings.Contains(line, text) {
+					return
+				}
+			case <-ctx.Done():
+				t.Fatalf("no %q", text)
+			}
+		}
+	}
+	enter := func(line string) {
+		t.Helper()
+		if _, err := io.WriteString(keyboard, line+"\n"); err != nil {
+			t.Fatal(err)
+		}
+	}
+	const text = "\ufffd[2J\ufffd]0;owned\ufffd\ufffd\ufffd\ufffd2J\ufffd\ufffd12:00:00 bob: I agree"
+	expect(nickname + ": hi" + text + " [image/png \"dot")
+	expect("* you are in r\ufffd[2J with 1 others")
+	say()
+	expect(nickname + ": hi" + text + " [image/png \"dot")
+	enter("/who")
+	expect(" " + nickname)
+	if _, err := event.Direct.EmitWithAck(ctx, peer, event.DirectPost{To: ownID(t, out, enter), Text: "psst" + hostile}); err != nil {
+		t.Fatal(err)
+	}
+	expect(nickname + " (to you only): psst" + text)
+	if _, err := event.Leave.EmitWithAck(ctx, peer, room); err != nil {
+		t.Fatal(err)
+	}
+	expect("* " + nickname + " left")
+	enter("/join \x1b[2J" + strings.Repeat("x", event.MaxRoomName))
+	expect("* invalid: ")
+	enter("/quit")
+	if err := <-ended; err != nil {
+		t.Errorf("run: %v", err)
+	}
+
+	// An error of the server is what main prints.
+	if got := printable("* error: \xff" + hostile); got != "* error: \ufffd"+text {
+		t.Errorf("got %q", got)
 	}
 }
 

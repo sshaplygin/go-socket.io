@@ -1,5 +1,8 @@
 // Command cli is a client of the chat for the terminal. Each line that it reads is a message to the room,
 // except the commands, which begin with a slash: /help lists them.
+//
+// Names and texts of other users cannot control the terminal: each message is one line of the output, and a
+// control character in it is printed as U+FFFD, the replacement character.
 package main
 
 import (
@@ -20,6 +23,7 @@ import (
 	"sync"
 	"syscall"
 	"time"
+	"unicode"
 
 	socketio "github.com/sshaplygin/go-socket.io/v2"
 	"github.com/sshaplygin/go-socket.io/v2/client"
@@ -44,13 +48,34 @@ func main() {
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
 	if err := run(ctx, os.Stdin, os.Stdout, *addr, *nickname, *room); err != nil {
-		panic(err)
+		panic(errors.New(printable(err.Error())))
 	}
+}
+
+// printable returns s with U+FFFD in place of each character that is for a terminal and not for a reader:
+// the control characters, ESC and the line feed among them, and the two line separators of Unicode.
+func printable(s string) string {
+	return strings.Map(func(r rune) rune {
+		if unicode.In(r, unicode.Cc, unicode.Zl, unicode.Zp) {
+			return unicode.ReplacementChar
+		}
+		return r // U+FFFD for a byte that is no UTF-8
+	}, s)
+}
+
+// terminal writes the lines of a log.Logger, all that the program prints. Each Write is one line.
+type terminal struct{ io.Writer }
+
+func (t terminal) Write(line []byte) (int, error) {
+	if _, err := io.WriteString(t.Writer, printable(strings.TrimSuffix(string(line), "\n"))+"\n"); err != nil {
+		return 0, err
+	}
+	return len(line), nil
 }
 
 type chat struct {
 	cl  *client.Client
-	out *log.Logger
+	out *log.Logger // of a terminal
 
 	entered chan struct{} // closed when the server has answered the first Join
 	once    sync.Once
@@ -74,7 +99,7 @@ func run(ctx context.Context, in io.Reader, out io.Writer, addr, nickname, room 
 	defer func() { _ = cl.Close() }()
 	ctx, end := context.WithCancelCause(ctx)
 	defer end(nil)
-	c := &chat{cl: cl, out: log.New(out, "", 0), entered: make(chan struct{}), room: room}
+	c := &chat{cl: cl, out: log.New(terminal{out}, "", 0), entered: make(chan struct{}), room: room}
 	if err := c.handle(end); err != nil {
 		return err
 	}
@@ -254,7 +279,9 @@ func (c *chat) command(ctx context.Context, line string) error {
 	case name == "/quit":
 		return errQuit
 	default:
-		c.out.Print(help)
+		for line := range strings.Lines(help) {
+			c.out.Print(line)
+		}
 		return nil
 	}
 }

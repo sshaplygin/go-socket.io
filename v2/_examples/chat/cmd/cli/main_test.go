@@ -57,12 +57,12 @@ func start(t *testing.T) (*socketio.Server, string) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	ts := httptest.NewServer(srv)
-	t.Cleanup(ts.Close)
-	t.Cleanup(func() { _ = srv.Close() })
 	if err := server.Register(t.Context(), srv); err != nil {
 		t.Fatal(err)
 	}
+	ts := httptest.NewServer(srv)
+	t.Cleanup(ts.Close)
+	t.Cleanup(func() { _ = srv.Close() })
 	return srv, ts.URL
 }
 
@@ -309,17 +309,19 @@ func newSite(t *testing.T) *site {
 	return s
 }
 
-// start starts a server with the handlers that register sets.
+// start starts a server with the handlers that register sets. A client that dials all the time reaches it only
+// then, because it would be refused by a server without the namespace.
 func (s *site) start(register func(context.Context, *socketio.Server) error) {
 	s.t.Helper()
 	srv, err := socketio.NewServer(socketio.Options{})
 	if err != nil {
 		s.t.Fatal(err)
 	}
-	s.srv.Store(srv) // for its end
 	if err := register(s.t.Context(), srv); err != nil {
+		_ = srv.Close()
 		s.t.Fatal(err)
 	}
+	s.srv.Store(srv)
 }
 
 // stop ends the server as the program does.

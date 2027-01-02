@@ -337,7 +337,8 @@ func (p *peaks) watch(ctx context.Context, addr string, first metrics) {
 }
 
 // queued returns the messages that the server has queued and not written: the events and the answers, one
-// for each event received. The counters are read one after another, so it is off by a few under load.
+// for each event received. The counters are read one after another, so it is off by a few under load. What a
+// session had in its queue when it ended counts to the end.
 func (m metrics) queued() float64 {
 	return m["socketio_events_sent_total"] + m["socketio_events_received_total"] - m["engineio_packets_total"]
 }

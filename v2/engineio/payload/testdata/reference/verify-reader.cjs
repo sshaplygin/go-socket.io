@@ -49,10 +49,16 @@ for (const fixture of fixtures) {
         maxHttpBufferSize: fixture.limit,
       });
       const messages = [];
-      engine.on("connection", (socket) => socket.on("message", (data) => messages.push(data ?? "")));
+      const closes = [];
+      let poll;
+      engine.on("connection", (socket) => {
+        socket.on("message", (data) => messages.push(data ?? ""));
+        socket.on("close", (reason) => closes.push(reason));
+      });
       engine.attach(httpServer);
       t.after(async () => {
         engine.close();
+        await poll?.catch(() => {});
         await new Promise((resolve, reject) => httpServer.close((err) => err ? reject(err) : resolve()));
       });
       httpServer.listen(0, "127.0.0.1");
@@ -65,7 +71,12 @@ for (const fixture of fixtures) {
       assert.equal(open.type, "open");
       const { sid, maxPayload } = JSON.parse(open.data);
       assert.equal(maxPayload, fixture.limit);
-      const result = await request(port, `${endpoint}&sid=${encodeURIComponent(sid)}`, fixture.wire, chunked);
+      const session = `${endpoint}&sid=${encodeURIComponent(sid)}`;
+      // A poll waits while the body arrives, as the poll of a client does. The server has it
+      // when its "request" listeners have run, and answers it when the session ends.
+      poll = request(port, session);
+      await once(httpServer, "request");
+      const result = await request(port, session, fixture.wire, chunked);
       assert.equal(result.status, fixture.status);
       if (fixture.status === 200) {
         assert.equal(result.body, "ok");
@@ -74,8 +85,11 @@ for (const fixture of fixtures) {
           return packet.data ?? "";
         });
         assert.deepEqual(messages, expected);
+        assert.deepEqual(closes, [], "an accepted body must not end the session");
       } else {
         assert.deepEqual(messages, [], "oversized body must not dispatch any packets");
+        assert.deepEqual(closes, ["transport error"], "oversized body ends the session");
+        assert.deepEqual(decodePayload((await poll).body).map((packet) => packet.type), ["close"]);
       }
     });
   }

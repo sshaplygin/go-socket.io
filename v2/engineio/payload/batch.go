@@ -10,7 +10,7 @@ import "errors"
 // does not impose that inbound server limit on server-to-client responses.
 //
 // If the first packet cannot fit, EncodeBatch returns ErrTooLarge. Unlike the JS
-// client's estimated batching, it never emits a body larger than maxBytes. An
+// client, which sends such a first packet, it never emits a body larger than maxBytes. An
 // invalid packet found while scanning fails the whole call with no body or count.
 // Scanning stops at the first size rejection; later packets are not examined.
 //

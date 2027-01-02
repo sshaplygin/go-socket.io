@@ -47,6 +47,7 @@ var (
 // not searched for attachments.
 func JSON[T any](limits Limits) ArgumentCodec[T] {
 	l, lerr := limits.normalized()
+	bytesOnly := decodesBytes(reflect.TypeFor[T]())
 	return ArgumentCodec[T]{
 		Encode: func(v T) (Arguments, error) {
 			if lerr != nil {
@@ -85,6 +86,14 @@ func JSON[T any](limits Limits) ArgumentCodec[T] {
 				if overflow {
 					return zero, ErrTooLarge
 				}
+				if attachment, ok := tree.([]byte); ok && bytesOnly && attachment != nil {
+					// The value is one placeholder and T takes its bytes: the copy below is
+					// what json.Unmarshal makes of their base64 text. A nil attachment is
+					// null in the tree.
+					var out T
+					reflect.ValueOf(&out).Elem().SetBytes(append([]byte{}, attachment...))
+					return out, nil
+				}
 				if raw, err = marshalTree(tree); err != nil {
 					return zero, err
 				}
@@ -96,6 +105,16 @@ func JSON[T any](limits Limits) ArgumentCodec[T] {
 			return out, nil
 		},
 	}
+}
+
+// decodesBytes reports whether encoding/json decodes base64 text into a t as its bytes and
+// nothing else: t is a slice of bytes without an unmarshalling method of its own.
+func decodesBytes(t reflect.Type) bool {
+	if t.Kind() != reflect.Slice || t.Elem() != reflect.TypeFor[byte]() {
+		return false
+	}
+	p := reflect.PointerTo(t)
+	return !p.Implements(reflect.TypeFor[json.Unmarshaler]()) && !p.Implements(reflect.TypeFor[encoding.TextUnmarshaler]())
 }
 
 // encodeJSON converts *v, which must be a pointer so that pointer-receiver

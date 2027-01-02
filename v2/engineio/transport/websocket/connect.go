@@ -64,7 +64,7 @@ func (c *conn) NextReader() (frame.Type, packet.Type, io.ReadCloser, error) {
 	if op == ws.OpBinary {
 		ft = frame.Binary
 	}
-	p, err := Decode(ft, body, c.maxBytes)
+	p, err := decode(ft, body, c.maxBytes, true) // readMessage has allocated body
 	if err != nil {
 		return 0, 0, nil, c.mc.fail(err)
 	}
@@ -132,7 +132,8 @@ func (w *packetWriter) Close() error {
 	if w.err != nil {
 		return w.err
 	}
-	ft, msg, err := Encode(Packet{Frame: w.ft, Type: w.pt, Data: w.buf.Bytes()}, true, w.c.maxBytes)
+	// The buffer is not written to again, so a binary message is sent from it.
+	ft, msg, err := encode(Packet{Frame: w.ft, Type: w.pt, Data: w.buf.Bytes()}, true, w.c.maxBytes, true)
 	if err != nil {
 		return err
 	}

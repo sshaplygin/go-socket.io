@@ -493,6 +493,16 @@ are recorded in Git commits and PRs; see the [contribution policy](../CONTRIBUTI
 
 ### Changed
 
+- A binary event costs the server less. A handler that takes one `Binary` or `[]byte` gets a copy of the
+  attachment: before, the JSON codec wrote the attachment as base64 text and `encoding/json` read it back.
+  The websocket transport reads a message of one frame into one buffer of the announced size, and the
+  session parses it from that buffer instead of reading it into a second one; the packet codec of the
+  connection copies neither a received message nor a binary one to send. `BenchmarkAckEcho/binary`, an event
+  of 64 KiB with its acknowledgement over a loopback websocket: 665 us, 1072 KiB and 325 allocations before,
+  126 us, 602 KiB and 282 allocations now (`benchstat`, 10 samples, Apple M1 Max, Go 1.26.0, GOMAXPROCS 10).
+  `BenchmarkAckEcho/text`, the same with a JSON string of 64 KiB, stays at 2.7 ms. The header of a websocket
+  frame now makes the reader allocate the announced size, up to 64 KiB, before the data arrives; past that
+  the buffer doubles as the data arrives, as far as the announced size.
 - A polling POST whose body is not complete within 30 s is refused with HTTP 408, and its session ends:
   `polling.Transport.RequestBodyTimeout` under *Added* is on by default.
 - The read of a polling POST body follows the read deadline of the session when that moves, and the first

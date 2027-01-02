@@ -380,7 +380,7 @@ func (ses *session) read() {
 		}
 	}()
 	for {
-		ft, data, err := ses.next()
+		ft, data, r, err := ses.next()
 		if err != nil {
 			ses.end(reasonTransportClose) // Engine.IO has recorded the actual reason
 			return
@@ -391,6 +391,11 @@ func (ses *session) read() {
 			p, complete, err = assembler.Binary(data)
 		} else {
 			p, complete, err = assembler.Text(data)
+		}
+		// The assembler has copied data, which may be that of the connection until now.
+		if r.Close() != nil {
+			ses.end(reasonTransportClose)
+			return
 		}
 		deadline, pending := assembler.Deadline()
 		if !pending && expiry != nil {
@@ -413,19 +418,37 @@ func (ses *session) read() {
 
 // next returns the next message, cut one byte above Options.MaxEventBytes, which is enough
 // for the parser to reject it. No message reaches the largest int64, so that limit needs no
-// byte above it.
-func (ses *session) next() (frame.Type, []byte, error) {
+// byte above it. The caller closes the reader of the message. Until then it may read the
+// data, which it must not change: a connection of package engineio that holds a message in
+// one piece lends it, so that it is not read into a second buffer.
+func (ses *session) next() (frame.Type, []byte, io.Closer, error) {
 	ft, r, err := ses.conn.NextReader()
 	if err != nil {
-		return 0, nil, err
+		return 0, nil, nil, err
 	}
 	limit := int64(ses.srv.opts.MaxEventBytes)
 	if limit < math.MaxInt64 {
 		limit++
 	}
+	if held, ok := r.(interface{ PacketData() []byte }); ok {
+		if data := held.PacketData(); data != nil {
+			if int64(len(data)) > limit {
+				data = data[:limit]
+			}
+			return ft, data, r, nil
+		}
+	}
 	data, err := io.ReadAll(io.LimitReader(r, limit))
-	return ft, data, errors.Join(err, r.Close())
+	if err = errors.Join(err, r.Close()); err != nil {
+		return 0, nil, nil, err
+	}
+	return ft, data, nopCloser{}, nil
 }
+
+// nopCloser is the reader of a message that is closed.
+type nopCloser struct{}
+
+func (nopCloser) Close() error { return nil }
 
 // handle does what the state of the namespace of p on this session demands. An error is a
 // violation of the protocol, which closes the session with a parse error.

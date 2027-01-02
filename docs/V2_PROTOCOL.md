@@ -437,7 +437,8 @@ Deliberate differences from the Node.js parser:
   written canonically.
 - Envelopes must be valid UTF-8 and valid JSON of at most `MaxDepth` levels, 64 by default. The attachment
   count, byte and depth limits are checked here; Node's decoder waits for missing
-  attachments instead of failing, so the `Assembler` adds a deadline.
+  attachments instead of failing, so the `Assembler` adds a deadline. Node reads data of a
+  CONNECT or DISCONNECT that is not JSON as no data and takes the packet.
 - The elements of an EVENT or ACK are not counted. Node rejects more than 100, and it has a
   depth limit of its own for a message with attachments; both are described with the
   [limits of a session](#implemented-in-v2-socketio-sessions-of-the-server).
@@ -685,8 +686,9 @@ Differences from the Node server:
   refused with `parser.ErrDepth`, after which the session goes on. Node has no limit for a message
   without attachments. `socket.io-parser` 4.2.8, and not 4.2.7, refuses a message with attachments
   in which a value other than `0`, `null`, `false` and `""` is inside more than 100 arrays and
-  objects, the array of the event or acknowledgement included. It takes 100 levels, and 101 when the
-  deepest array or object is empty or holds only those four values; both are above the 64 levels of
+  objects, the array of the event or acknowledgement included; it does not look inside the
+  placeholder of an attachment. It takes 100 levels, and 101 when the deepest array or object is
+  empty, holds only those four values or is such a placeholder; both are above the 64 levels of
   this server.
 - `Engine.MaxPayload` applies before these limits: over websocket to each message, the type
   byte included, and over polling to the body of a request, with attachments in base64. With

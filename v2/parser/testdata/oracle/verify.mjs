@@ -41,22 +41,28 @@ const invalid = [
 const stricter = [
  {envelope:'51.0-["x",{"_placeholder":true,"num":0}]',attachments:['AA==']},
  {envelope:'39007199254740992[]'},
+ {envelope:'0{bad'}, {envelope:'1garbage'}, // Node reads data that is not JSON as none
 ];
 // Node refuses these by the limits of its parser, which Go does not have: 100 elements of an
 // event or an acknowledgement, and, in a message with attachments, a value other than 0, null,
 // false and "" inside more than 100 arrays and objects, the array of the message included.
-const deep=(levels,leaf)=>'51-["x",{"_placeholder":true,"num":0},'+'['.repeat(levels-1)+leaf+']'.repeat(levels-1)+']';
+// Node does not look inside a placeholder. why is the message of Node's error.
+const placeholder='{"_placeholder":true,"num":0}';
+const deep=(levels,leaf)=>'51-["x",'+placeholder+','+'['.repeat(levels-1)+leaf+']'.repeat(levels-1)+']';
+const elements='invalid payload', depth='Maximum nesting depth exceeded';
 const looser = [
- {envelope:'2'+JSON.stringify(['x',...Array(100).fill(0)])},
- {envelope:'31'+JSON.stringify(Array(101).fill(0))},
- {envelope:deep(102,''),attachments:['AA=='],limits:{MaxDepth:102}},
- {envelope:deep(101,'1'),attachments:['AA=='],limits:{MaxDepth:101}},
+ {envelope:'2'+JSON.stringify(['x',...Array(100).fill(0)]),why:elements},
+ {envelope:'31'+JSON.stringify(Array(101).fill(0)),why:elements},
+ {envelope:deep(102,''),attachments:['AA=='],limits:{MaxDepth:102},why:depth},
+ {envelope:deep(101,'1'),attachments:['AA=='],limits:{MaxDepth:101},why:depth},
+ {envelope:deep(101,placeholder),attachments:['AA=='],limits:{MaxDepth:102},why:depth}, // the placeholder is level 102
 ];
 // Where that depth limit of Node ends: both take these with MaxDepth 101 in Go.
 const deepest = [
  {envelope:deep(100,'1'),attachments:['AA=='],limits:{MaxDepth:101}},
  {envelope:deep(101,''),attachments:['AA=='],limits:{MaxDepth:101}},
  {envelope:deep(101,'0,null,false,""'),attachments:['AA=='],limits:{MaxDepth:101}},
+ {envelope:deep(100,placeholder),attachments:['AA=='],limits:{MaxDepth:101}}, // the placeholder is level 101
 ];
 const noComma = [{envelope:'0/admin'}, {envelope:'1/admin'}, {envelope:'0/'}, {envelope:'0/admin{"a":1}'}];
 const limits = [
@@ -93,11 +99,11 @@ for(const r of invalid) assert.throws(()=>decode(r),JSON.stringify(r));
 // These are intentional policy differences, checked against the actual Node decoder.
 for(const r of stricter) assert.ok(decode(r),JSON.stringify(r));
 for (let i=0;i<looser.length;i++) {
- const r=results[looserAt+i];assert.equal(r.error,undefined,JSON.stringify(r));assert.equal(r.envelope,looser[i].envelope);
- assert.throws(()=>decode(looser[i]),looser[i].envelope.slice(0,40));
+ const r=results[looserAt+i];assert.equal(r.error,undefined,JSON.stringify(r));assert.equal(r.envelope,looser[i].envelope);assert.deepEqual(r.attachments,looser[i].attachments??[]);
+ assert.throws(()=>decode(looser[i]),{message:looser[i].why},looser[i].envelope.slice(0,40));
 }
 for (let i=0;i<deepest.length;i++) {
- const r=results[looserAt+looser.length+i];assert.equal(r.error,undefined,JSON.stringify(r));assert.equal(r.envelope,deepest[i].envelope);
+ const r=results[looserAt+looser.length+i];assert.equal(r.error,undefined,JSON.stringify(r));assert.equal(r.envelope,deepest[i].envelope);assert.deepEqual(r.attachments,deepest[i].attachments);
  assert.ok(decode(deepest[i]),deepest[i].envelope.slice(-120));
 }
 // Go writes the comma that these leave out.

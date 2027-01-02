@@ -236,6 +236,9 @@ func TestChat(t *testing.T) {
 	refused(carol, event.Message, event.Post{Room: "other"}, event.CodeInvalid)
 	refused(carol, event.Message, event.Post{Room: "other", Image: &event.Image{Type: "image/png", Data: []byte("<svg>")}}, event.CodeInvalid)
 	refused(carol, event.Message, event.Post{Room: "other", Image: &event.Image{Data: append(slices.Clone(png), make([]byte, event.MaxImageSize)...)}}, event.CodeInvalid)
+	refused(carol, event.Message, event.Post{Room: "other", Image: &event.Image{Name: strings.Repeat("я", event.MaxImageName+1), Data: png}}, event.CodeInvalid)
+	refused(carol, event.Message, event.Post{Room: "other", Text: strings.Repeat("я", event.MaxText+1), Image: &event.Image{Data: png}}, event.CodeInvalid)
+	ask(carol, event.Message, event.Post{Room: "other", Text: strings.Repeat("я", event.MaxText), Image: &event.Image{Name: strings.Repeat("я", event.MaxImageName), Data: png}})
 
 	// Bob leaves the room, returns and then leaves the chat.
 	ask(bob, event.Leave, "lobby")
@@ -253,7 +256,7 @@ func TestChat(t *testing.T) {
 
 	metrics := get(t, url+"/metrics")
 	for _, want := range []string{
-		`socketio_events_received_total{event="message",nsp="/chat",result="ok"} 2`,
+		`socketio_events_received_total{event="message",nsp="/chat",result="ok"} 3`,
 		"go_memstats_heap_inuse_bytes ",
 	} {
 		if !strings.Contains(metrics, "\n"+want) {

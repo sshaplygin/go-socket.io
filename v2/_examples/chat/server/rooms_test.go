@@ -92,15 +92,15 @@ func TestHistoryKeepsTheLast(t *testing.T) {
 		}
 	}
 	join()
-	for i := range event.MaxHistory + 2 {
+	for i := range 52 {
 		if _, err := event.Message.EmitWithAck(ctx, cl, event.Post{Room: "lobby", Text: strconv.Itoa(i)}); err != nil {
 			t.Fatal(err)
 		}
 	}
 	ask(ctx, t, cl, event.Leave, "lobby", "")
 	messages := join().Messages
-	if len(messages) != event.MaxHistory {
-		t.Fatalf("%d messages, want %d", len(messages), event.MaxHistory)
+	if len(messages) != 50 { // the contract of the stage, and not what the constant is
+		t.Fatalf("%d messages, want 50", len(messages))
 	}
 	for i, m := range messages {
 		if m.Text != strconv.Itoa(i+2) {
@@ -158,6 +158,37 @@ func TestRoomLimit(t *testing.T) {
 	if len(r.byName) != maxRooms || r.byName["7"] != nil {
 		t.Errorf("%d rooms, the empty one among them: %t", len(r.byName), r.byName["7"] != nil)
 	}
+}
+
+// TestFullRoom: a room has at most 500 members, and a client that leaves gives its place to another one.
+func TestFullRoom(t *testing.T) {
+	ctx := bounded(t)
+	r, url := start(ctx, t)
+	full := &room{users: 499, members: map[socketio.SocketID]event.User{}}
+	for i := range full.users {
+		id := socketio.SocketID(strconv.Itoa(i))
+		full.members[id] = event.User{ID: id, Nickname: "user"}
+	}
+	r.byName["lobby"] = full // nobody uses it yet
+	first, histories := connect(ctx, t, url)
+	late, _ := connect(ctx, t, url)
+	ask(ctx, t, first, event.Join, "lobby", "")
+	select {
+	case h := <-histories:
+		if len(h.Members) != 500 {
+			t.Errorf("%d members, want 500", len(h.Members))
+		}
+	case <-ctx.Done():
+		t.Fatal("no history")
+	}
+	ask(ctx, t, late, event.Join, "lobby", event.CodeRoomFull)
+	r.mu.Lock()
+	if full.users != 500 {
+		t.Errorf("the room counts %d users, want 500", full.users)
+	}
+	r.mu.Unlock()
+	ask(ctx, t, first, event.Leave, "lobby", "")
+	ask(ctx, t, late, event.Join, "lobby", "")
 }
 
 // TestRoomsOfAClient: one client does not take the places of all rooms, and a room gives its place back when

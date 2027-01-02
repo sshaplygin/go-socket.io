@@ -12,6 +12,7 @@ import (
 	"strings"
 	"sync/atomic"
 	"testing"
+	"testing/iotest"
 	"time"
 	"unicode"
 
@@ -481,6 +482,25 @@ func ownID(t *testing.T, out queue, enter func(string)) socketio.SocketID {
 	enter("/who")
 	id, _, _ := strings.Cut(strings.TrimPrefix(out.until(t, " gopher"), "* "), " ")
 	return socketio.SocketID(id)
+}
+
+// TestInput: a line that is too long is reported and not taken for the end of the input, whose error is that of
+// the program.
+func TestInput(t *testing.T) {
+	_, url := start(t)
+	broken := errors.New("broken")
+	out := make(queue, 1024)
+	input := io.MultiReader(strings.NewReader("one\n"+strings.Repeat("x", 3*maxLine)+"\nthree\n"), iotest.ErrReader(broken))
+	if err := run(t.Context(), input, out, url, "gopher", "lobby"); !errors.Is(err, broken) {
+		t.Errorf("got %v", err)
+	}
+	out.until(t, "* sent at")
+	out.until(t, "* the line is too long")
+	out.until(t, "* sent at")
+	if err := run(t.Context(), strings.NewReader(strings.Repeat("x", 3*maxLine)), out, url, "gopher", "lobby"); err != nil {
+		t.Errorf("the last line is too long: %v", err)
+	}
+	out.until(t, "* the line is too long")
 }
 
 // TestEnds: the program ends without an error when its input or its context does, and with one when the

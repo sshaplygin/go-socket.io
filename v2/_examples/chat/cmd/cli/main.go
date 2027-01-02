@@ -40,10 +40,14 @@ const help = `/join <room>         go to another room
 // online are the commands that need a connection, as a message does.
 var online = []string{"/join", "/who", "/to", "/image"}
 
+// maxLine bounds a line of the input, in bytes. A message has at most event.MaxText characters.
+const maxLine = 64 << 10
+
 var (
-	errQuit    = errors.New("quit") // the result of /quit
-	errOffline = errors.New("there is no connection to the server, so the line was not sent")
-	errLost    = errors.New("the connection was lost before the answer: the server may have the line or not")
+	errLongLine = errors.New("the line is too long, so it was not sent")
+	errQuit     = errors.New("quit") // the result of /quit
+	errOffline  = errors.New("there is no connection to the server, so the line was not sent")
+	errLost     = errors.New("the connection was lost before the answer: the server may have the line or not")
 )
 
 func main() {
@@ -138,30 +142,66 @@ func run(ctx context.Context, in io.Reader, out io.Writer, addr, nickname, room 
 	}
 
 	// Reading the terminal cannot be stopped, so this goroutine can outlive run.
-	lines := make(chan string)
-	go func() {
-		defer close(lines)
-		for input := bufio.NewScanner(in); input.Scan(); {
-			select {
-			case lines <- input.Text():
-			case <-ctx.Done():
-				return
-			}
-		}
-	}()
+	lines := make(chan input)
+	go read(ctx, in, lines)
 	for {
 		select {
-		case line, more := <-lines:
-			if !more {
-				return nil
+		case next := <-lines:
+			if next.end {
+				return next.err
 			}
-			if err := c.command(line); errors.Is(err, errQuit) {
+			err := next.err
+			if err == nil {
+				err = c.command(next.line)
+			}
+			if errors.Is(err, errQuit) {
 				return nil
 			} else if err != nil && ctx.Err() == nil {
 				c.out.Printf("* %v", err)
 			}
 		case <-ctx.Done():
 			return cause()
+		}
+	}
+}
+
+// input is a line, the error of a line, or the end of the input with its error.
+type input struct {
+	line string
+	err  error
+	end  bool
+}
+
+// read sends the lines of in and then its end to lines, until ctx is done.
+func read(ctx context.Context, in io.Reader, lines chan<- input) {
+	send := func(next input) bool {
+		select {
+		case lines <- next:
+			return true
+		case <-ctx.Done():
+			return false
+		}
+	}
+	for r := bufio.NewReaderSize(in, maxLine); ; {
+		line, long, err := r.ReadLine() // a line or an error
+		if err == nil {
+			next := input{line: string(line)}
+			if long {
+				next = input{err: errLongLine}
+			}
+			for long && err == nil {
+				_, long, err = r.ReadLine()
+			}
+			if !send(next) {
+				return
+			}
+		}
+		if err != nil {
+			if errors.Is(err, io.EOF) {
+				err = nil
+			}
+			send(input{err: err, end: true})
+			return
 		}
 	}
 }

@@ -2,6 +2,7 @@ package internal
 
 import (
 	"io"
+	"net/http"
 	"time"
 )
 
@@ -33,3 +34,12 @@ var Closed func(session io.Closer) bool
 // ReleaseUpgrade returns the reservation of an upgrade whose connection was not
 // accepted. Package session sets it; engineio.Server calls it.
 var ReleaseUpgrade func(session io.Closer)
+
+// Serving returns the connection of session, or nil when that serves no requests, and the name of
+// its transport, both of one moment: an upgrade can replace them at any time. Only a request that
+// names this transport is for this connection. Package session sets it; engineio.Server calls it.
+var Serving func(session io.Closer) (conn http.Handler, transport string)
+
+// BoundPost calls BoundBody for r, a POST of session, with the read deadline of the session. Package
+// session sets it; engineio.Server calls it for a connection that does not bound its requests.
+var BoundPost func(session io.Closer, w http.ResponseWriter, r *http.Request)

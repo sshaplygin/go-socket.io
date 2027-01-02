@@ -36,7 +36,7 @@ srv := engineio.NewServer(&engineio.Options{
 | --- | --- | --- |
 | `HandshakeStart` | for a request without `sid` that is no `OPTIONS`, before any check | of the request |
 | `HandshakeEnd` | once for each `HandshakeStart`, with the result | that `HandshakeStart` returned; it can be done, because the request can have ended |
-| `RequestRejected` | for each request answered with an error and each handshake that failed, unless the session was closed after `OPEN` was written or code of the application panicked; a handshake has its `HandshakeEnd` after it | of `HandshakeStart` for a handshake, of the request otherwise |
+| `RequestRejected` | for each request answered with an error and each handshake that failed, unless the session was closed after `OPEN` was written or code of the application panicked; a handshake that fails has its `HandshakeEnd` after it | of `HandshakeStart` for a handshake, of the request otherwise |
 | `SessionOpen` | after a `HandshakeEnd` with `ok`, before `Accept` returns the session | of the session |
 | `SessionClose` | once for each `SessionOpen`, with the reason, the error of a `transport error` and the time since the open | of the session |
 | `UpgradeStart` | for an upgrade that the session can make, before the transport accepts the request | of the session |
@@ -47,7 +47,10 @@ srv := engineio.NewServer(&engineio.Options{
 | `PongReceived` | for a `PONG` that answers a `PING`, with the time since that write | of the session |
 
 A request that names a session is no handshake: its failure is a `RequestRejected` only, and one
-that is no possible upgrade (`bad upgrade`) has no `UpgradeStart`.
+that is no possible upgrade (`bad upgrade`) has no `UpgradeStart`. The same holds for the request of a
+handshake that has ended with `ok`: when `ConnInitor` runs until the client has upgraded the session, the
+`RequestRejected` of that request (`bad upgrade`) comes after the `HandshakeEnd`, with the context of the
+request.
 
 A handshake ends exactly once in every case. A session whose `OPEN` is not in the answer to the
 request that opens it cannot be fetched by another request: when that request ends first, because
@@ -182,7 +185,7 @@ The reason of `RequestRejected`, one of the `Reject...` constants, is the `reaso
 | `accept` | the transport refused a handshake or an upgrade | WARN |
 | `no hijacker` | the `ResponseWriter` of a websocket request has no `http.Hijacker` | WARN |
 | `init` | the session could not be created or opened | WARN |
-| `bad upgrade` | the session cannot make this upgrade: it is on that transport or a later one, or an upgrade runs | WARN |
+| `bad upgrade` | the session cannot make this upgrade: it is on that transport or a later one, or an upgrade runs; also a polling request that an upgrade overtakes before the polling connection has begun to serve it, and the request of the handshake that an upgrade overtakes | WARN |
 | `bad method` | a polling request with another method than `GET`, `POST` and `OPTIONS` | WARN |
 | `flush` | a poll that overlaps another one, or that fails because the deadline of the application for writes has passed | WARN |
 | `flush again` | a later poll with that failure, or one after the close | DEBUG |

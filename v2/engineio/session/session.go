@@ -40,6 +40,11 @@ type peerCloser interface {
 	PeerClosed() bool
 }
 
+// replaceable is a connection, polling, that is told when an upgrade replaces it: a request that still
+// reaches it gets another answer than before, and than after the end of the session. SetReplaced is
+// called under the lock of the session, at the moment of the switch, so it must not block.
+type replaceable interface{ SetReplaced() }
+
 type Session struct {
 	conn      transport.Conn
 	params    transport.ConnParameters
@@ -135,6 +140,15 @@ func init() {
 	}
 	internal.ReleaseUpgrade = func(s io.Closer) { s.(*Session).releaseUpgrade() }
 	internal.Closed = func(s io.Closer) bool { return s.(*Session).isClosed() }
+	internal.Serving = func(s io.Closer) (http.Handler, string) {
+		conn, transport := s.(*Session).current()
+		h, _ := conn.(http.Handler)
+		return h, transport
+	}
+	internal.BoundPost = func(s io.Closer, w http.ResponseWriter, r *http.Request) {
+		// It fails only on a connection that has ended.
+		_ = internal.BoundBody(w, r, time.Time{}, s.(*Session).readDeadline())
+	}
 }
 
 // New creates a session over conn. log receives errors the session cannot
@@ -771,19 +785,6 @@ func (s *Session) stopPongTimer() {
 	}
 }
 
-func (s *Session) ServeHTTP(w http.ResponseWriter, r *http.Request) {
-	conn, _ := s.current()
-	if _, ok := conn.(Pauser); !ok && r.Method == http.MethodPost {
-		// An upgrade has switched the session since the server chose this transport for r, so
-		// nothing reads the body.
-		_ = internal.BoundBody(w, r, time.Time{}, s.readDeadline())
-	}
-
-	if h, ok := conn.(http.Handler); ok {
-		h.ServeHTTP(w, r)
-	}
-}
-
 func (s *Session) nextReader() (frame.Type, packet.Type, io.ReadCloser, error) {
 	for {
 		s.upgradeLocker.RLock()
@@ -1152,6 +1153,9 @@ func (s *Session) switchTransport(t string, conn transport.Conn, log *slog.Logge
 			s.logger().DebugContext(s.LifetimeContext(), "engineio: close connection failed", "err", err)
 		}
 		return false
+	}
+	if old, ok := s.conn.(replaceable); ok {
+		old.SetReplaced()
 	}
 	s.conn = conn
 	s.transport = t

@@ -6,7 +6,6 @@ import (
 	"io"
 	"net"
 	"net/http"
-	"net/http/httptest"
 	"net/url"
 	"strings"
 	"sync"
@@ -16,6 +15,7 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"github.com/sshaplygin/go-socket.io/v2/engineio/frame"
+	"github.com/sshaplygin/go-socket.io/v2/engineio/internal"
 	"github.com/sshaplygin/go-socket.io/v2/engineio/packet"
 	"github.com/sshaplygin/go-socket.io/v2/engineio/transport"
 )
@@ -312,49 +312,65 @@ func transportParams(sid string) transport.ConnParameters {
 
 // handlerConn is a scriptConn that also serves HTTP, as the polling
 // transport does.
-type handlerConn struct {
-	scriptConn
-	served int
+type handlerConn struct{ scriptConn }
+
+func (*handlerConn) ServeHTTP(http.ResponseWriter, *http.Request) {}
+
+// TestSessionServing: the server gets the connection of the session together with the transport of
+// that very connection, also when an upgrade has replaced it, and nil for one that serves no requests.
+func TestSessionServing(t *testing.T) {
+	old := &handlerConn{}
+	s := newTestSession(t, old, "polling")
+	conn, transport := internal.Serving(s)
+	require.Same(t, old, conn)
+	require.Equal(t, "polling", transport)
+
+	next := &handlerConn{}
+	switchTo(s, next)
+	conn, transport = internal.Serving(s)
+	require.Same(t, next, conn)
+	require.Equal(t, "websocket", transport)
+
+	conn, transport = internal.Serving(newTestSession(t, &scriptConn{}, "websocket"))
+	require.Nil(t, conn)
+	require.Equal(t, "websocket", transport)
 }
 
-func (c *handlerConn) ServeHTTP(http.ResponseWriter, *http.Request) {
-	c.mu.Lock()
-	c.served++
-	c.mu.Unlock()
-}
-
-func TestSessionServeHTTPDelegatesToConn(t *testing.T) {
-	conn := &handlerConn{}
-	s := newTestSession(t, conn, "polling")
-	r := httptest.NewRequest(http.MethodGet, "/", nil)
-	s.ServeHTTP(httptest.NewRecorder(), r)
-	require.Equal(t, 1, conn.served)
-
-	// A connection that is not an http.Handler is ignored.
-	newTestSession(t, &scriptConn{}, "websocket").ServeHTTP(httptest.NewRecorder(), r)
-}
-
-// deadlineRecorder keeps the read deadline that is set on it.
-type deadlineRecorder struct {
-	*httptest.ResponseRecorder
-	deadline time.Time
-}
-
-func (w *deadlineRecorder) SetReadDeadline(d time.Time) error { w.deadline = d; return nil }
-
-// TestSessionServeHTTPAfterUpgrade: a POST that reaches the session when an upgrade has just replaced its
-// polling connection is read by nobody, so it gets the read deadline of the session. The request of
-// the handshake has a connection of its own and is left alone.
-func TestSessionServeHTTPAfterUpgrade(t *testing.T) {
-	s := newTestSession(t, &handlerConn{}, "websocket")
-	for method, want := range map[string]time.Time{
-		http.MethodPost: s.readDeadline(),
-		http.MethodGet:  {},
-	} {
-		w := &deadlineRecorder{ResponseRecorder: httptest.NewRecorder()}
-		s.ServeHTTP(w, httptest.NewRequest(method, "/", strings.NewReader("4a")))
-		require.True(t, want.Equal(w.deadline), "%s: %v, not %v", method, w.deadline, want)
+// TestSessionServingOneMoment: the connection and the name of its transport are those of one moment, also
+// when an upgrade comes at any point of the look-up. The session moves without a pause between two
+// connections meanwhile. Each time it gives the lock free it takes it again, and a look-up that
+// waits for the lock twice gets the two halves of its answer on the two sides of a move.
+func TestSessionServingOneMoment(t *testing.T) {
+	polls, moved := &handlerConn{}, &handlerConn{}
+	s := newTestSession(t, polls, "polling")
+	done := make(chan struct{})
+	mixed := 0
+	go func() {
+		defer close(done)
+		for range 1000 {
+			if conn, transport := internal.Serving(s); (conn == http.Handler(polls)) != (transport == "polling") {
+				mixed++
+			}
+		}
+	}()
+	for running := true; running; {
+		s.upgradeLocker.Lock()
+		if s.transport == "polling" {
+			s.conn, s.transport = moved, "websocket"
+		} else {
+			s.conn, s.transport = polls, "polling"
+		}
+		s.upgradeLocker.Unlock()
+		select {
+		case <-done:
+			running = false
+		default:
+		}
 	}
+	s.upgradeLocker.Lock()
+	s.conn, s.transport = polls, "polling"
+	s.upgradeLocker.Unlock()
+	require.Zero(t, mixed, "of 1000 look-ups")
 }
 
 func TestSessionUpgradeRunsAsync(t *testing.T) {

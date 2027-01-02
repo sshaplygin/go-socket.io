@@ -330,6 +330,9 @@ func (p *Payload) answer(ctx context.Context, w io.Writer, opens bool, noop *boo
 	defer admitNext()
 
 	if ok := p.pauser.Working(); !ok {
+		if opens {
+			return newOpError("write", errPaused)
+		}
 		admitNext()
 		return p.writeNoop(w, noop)
 	}
@@ -353,6 +356,9 @@ func (p *Payload) answer(ctx context.Context, w io.Writer, opens bool, noop *boo
 			return err
 		}
 		if paused && opens {
+			if ctx.Err() == nil {
+				return newOpError("write", errPaused)
+			}
 			return newOpError("write", errNotOpened)
 		}
 		if paused {

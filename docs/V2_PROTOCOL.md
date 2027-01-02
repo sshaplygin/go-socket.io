@@ -241,6 +241,11 @@ described in [PROTOCOL.md](PROTOCOL.md#engineio-protocol-v3).
   session refuses can end later than `ReadTimeout` by the time that its head took. Over HTTP/2 the answer
   leaves at once, and a bound ends its own stream only.
 
+  On a transport of the application the server bounds the body of each POST of a session, whether the
+  connection serves requests (`http.Handler`) or not: by the read deadline that the session has when the
+  POST comes, or by `ReadTimeout` when that is earlier. It does not do so for a connection that serves
+  requests and can be paused (`session.Pauser`), which has to bound its requests itself, as polling does.
+
   A middleware can replace `Request.Body` with one that ends before the request does. The POST is then
   accepted, and the rest of the request has `RequestBodyTimeout` and the read deadline of the session.
 
@@ -347,6 +352,14 @@ server->>server: close old conn
   when it ends, or HTTP 408 (*Time of a polling POST body*, above), where the Node server destroys the
   request. `engine.io-client` sends `UPGRADE` only
   after the answers to its POSTs.
+  A polling request that the server has begun to serve when `UPGRADE` switches the session never goes to
+  the websocket connection. It is refused with HTTP 400 and code 3, as a request after the switch is. If the
+  polling connection has begun to serve it, a poll gets a `NOOP`, and a POST whose body the server has not
+  begun to read gets HTTP 400; its packets are dropped. The Node server answers a poll that waits when
+  `UPGRADE` arrives with `CLOSE` (`1`), unless its check of every 100 ms has answered it with `NOOP` before.
+  The request of a handshake whose `ConnInitor` runs until the client has upgraded the session gets HTTP 400
+  with code 3 too, from the switch on, because its answer has no `OPEN`. The server reports each of these
+  errors like its other rejections, that of the handshake as `bad upgrade`.
 
   If the session closes during the upgrade (for example on a ping timeout), it ends at once with its
   polling connection and is not switched. The websocket connection is closed with it before the

@@ -187,11 +187,22 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	// A request of the session's transport is served by the session, except a request of
-	// the transport named "websocket": it would be a second connection of the session.
-	current := reqSession.Transport()
+	// A request of the session's transport is served by the connection of the session, except a
+	// request of the transport named "websocket": it would be a second connection of the session.
+	// An upgrade can move the session at any time, so the connection and its transport are those
+	// of one moment.
+	conn, current := internal.Serving(reqSession)
 	if current == reqTransport && reqTransport != "websocket" {
-		reqSession.ServeHTTP(w, r)
+		// Only polling bounds the body of a POST itself. The connection of an application can serve no
+		// requests, or return before the end of the body.
+		if r.Method == http.MethodPost {
+			if _, polls := conn.(session.Pauser); !polls {
+				internal.BoundPost(reqSession, w, r)
+			}
+		}
+		if conn != nil {
+			conn.ServeHTTP(w, r)
+		}
 		return
 	}
 
@@ -275,7 +286,10 @@ func (s *Server) serveNew(w http.ResponseWriter, r *http.Request, hs *handshake,
 	internal.SetHandshake(conn, r)
 	s.connInitor(r, newSession)
 	inited <- true
-	newSession.ServeHTTP(w, r)
+	// Not the connection of the session: once that has its ID, an upgrade can move it.
+	if handler, ok := conn.(http.Handler); ok {
+		handler.ServeHTTP(w, r)
+	}
 	returned = true
 	internal.RequestEnded(newSession)
 }

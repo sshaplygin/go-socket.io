@@ -133,3 +133,38 @@ func TestServerWriteDeadlineClockStep(t *testing.T) {
 		})
 	}
 }
+
+// readDeadline is a ResponseWriter that keeps the read deadline of the request.
+type readDeadline struct {
+	*httptest.ResponseRecorder
+	d time.Time
+}
+
+func (w *readDeadline) SetReadDeadline(d time.Time) error { w.d = d; return nil }
+
+// TestServerLatePostClockStep: a step of the system clock does not move the read deadline that the body
+// of a refused POST gets when an upgrade has replaced the polling connection: that of the session.
+func TestServerLatePostClockStep(t *testing.T) {
+	const passed, ahead = -time.Second, 10 * time.Second // before the end of RequestBodyTimeout
+	for _, tc := range []struct {
+		name       string
+		left, step time.Duration
+	}{
+		{"ahead, the clock steps forward", ahead, 3 * time.Hour},
+		{"ahead, the clock steps back", ahead, -3 * time.Hour},
+		{"passed, the clock steps forward", passed, 3 * time.Hour},
+		{"passed, the clock steps back", passed, -3 * time.Hour},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			conn := handshakeConn()
+			require.NoError(t, conn.SetReadDeadline(wallstep.Before(t, time.Now().Add(tc.left), tc.step)))
+			conn.SetReplaced()
+			require.NoError(t, conn.Close())
+			w := &readDeadline{ResponseRecorder: httptest.NewRecorder()}
+			conn.ServeHTTP(w, httptest.NewRequest(http.MethodPost, "/", strings.NewReader("4a")))
+			require.Equal(t, http.StatusBadRequest, w.Code)
+			require.JSONEq(t, `{"code":3,"message":"Bad request"}`, w.Body.String())
+			require.InDelta(t, tc.left, time.Until(w.d), float64(time.Hour))
+		})
+	}
+}

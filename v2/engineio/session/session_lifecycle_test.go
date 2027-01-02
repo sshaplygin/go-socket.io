@@ -336,6 +336,43 @@ func TestSessionServing(t *testing.T) {
 	require.Equal(t, "websocket", transport)
 }
 
+// TestSessionServingOneMoment: the connection and the name of its transport are those of one moment, also
+// when an upgrade comes at any point of the look-up. The session moves without a pause between two
+// connections meanwhile. Each time it gives the lock free it takes it again, and a look-up that
+// waits for the lock twice gets the two halves of its answer on the two sides of a move.
+func TestSessionServingOneMoment(t *testing.T) {
+	polls, moved := &handlerConn{}, &handlerConn{}
+	s := newTestSession(t, polls, "polling")
+	done := make(chan struct{})
+	mixed := 0
+	go func() {
+		defer close(done)
+		for range 1000 {
+			if conn, transport := internal.Serving(s); (conn == http.Handler(polls)) != (transport == "polling") {
+				mixed++
+			}
+		}
+	}()
+	for running := true; running; {
+		s.upgradeLocker.Lock()
+		if s.transport == "polling" {
+			s.conn, s.transport = moved, "websocket"
+		} else {
+			s.conn, s.transport = polls, "polling"
+		}
+		s.upgradeLocker.Unlock()
+		select {
+		case <-done:
+			running = false
+		default:
+		}
+	}
+	s.upgradeLocker.Lock()
+	s.conn, s.transport = polls, "polling"
+	s.upgradeLocker.Unlock()
+	require.Zero(t, mixed, "of 1000 look-ups")
+}
+
 func TestSessionUpgradeRunsAsync(t *testing.T) {
 	s := newTestSession(t, &pausableConn{}, "polling")
 	next := &scriptConn{reads: []scriptedPacket{

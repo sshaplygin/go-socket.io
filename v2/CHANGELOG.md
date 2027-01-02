@@ -407,7 +407,7 @@ are recorded in Git commits and PRs; see the [contribution policy](../CONTRIBUTI
   `ErrUnexpectedFrame`, `ErrAttachmentTimeout`. The codec comes from the
   `_experiments/sio5-codec` module, which this change deletes together with its tests,
   fuzz targets and Node oracle (now `parser/testdata/oracle`, pinned to
-  `socket.io-parser` 4.2.7). The sessions of `Server` use it.
+  `socket.io-parser` 4.2.8). The sessions of `Server` use it.
 - `make conformance` also runs `socket.io-client` 4.8.4 against `Server` (roadmap 2.3, stage
   SN), over polling, over websocket and with the upgrade: how a client connects, authenticates,
   is rejected and leaves, and when it connects again.

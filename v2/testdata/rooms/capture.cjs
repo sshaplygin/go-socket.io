@@ -90,7 +90,7 @@ async function main() {
   await add("volatile-and-compress-are-forwarded", base, ["shared"], [], { volatile: true, compress: false });
   await add("explicit-false-volatile-is-forwarded", base, [], ["c"], { volatile: false, compress: true });
   await add("empty-and-unicode-room-names", [connect("a", ["", "комната"]), connect("b", [""])], ["", "комната"]);
-  const corpus = { schema: 1, adapter: "2.5.5", parser: "4.2.7", cases };
+  const corpus = { schema: 1, adapter: "2.5.5", parser: "4.2.8", cases };
   const target = path.join(__dirname, "rooms.json");
   const canonical = JSON.stringify(corpus, null, 2) + "\n";
   if (process.argv.includes("--write")) fs.writeFileSync(target, canonical);

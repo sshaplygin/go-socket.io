@@ -2,7 +2,7 @@
 
 `rooms.json` records 22 cases captured from the Node in-memory `Adapter` of
 [`socket.io-adapter@2.5.5`](https://www.npmjs.com/package/socket.io-adapter/v/2.5.5), with
-packets encoded by `socket.io-parser@4.2.7`; `package-lock.json` pins the whole Node
+packets encoded by `socket.io-parser@4.2.8`; `package-lock.json` pins the whole Node
 dependency tree. Each case replays membership actions (`connect`, `addAll`, `del`, `delAll`,
 `unregister`) and records the resulting `rooms`/`sids` maps and live socket IDs after every
 action, `sockets` queries, `socketRooms` results (`null` for an unknown ID) and the

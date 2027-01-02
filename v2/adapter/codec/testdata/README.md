@@ -35,7 +35,7 @@ Pinned upstream packages (integrity hashes in `reference/package-lock.json`):
 
 - `@socket.io/redis-adapter@8.3.0`
 - `socket.io-adapter@2.5.5`
-- `socket.io-parser@4.2.7`
+- `socket.io-parser@4.2.8`
 - `notepack.io@3.0.1`
 
 The capture program calls the installed adapter's broadcast and request methods. It

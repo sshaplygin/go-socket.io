@@ -413,7 +413,7 @@ server->>server: close old conn
 
 Package `v2/parser`, stage 2.3P. It converts packets to and from the wire format and has
 no runtime of its own; the server below uses it. The wire format is
-that of `socket.io-parser` 4.2.7 (protocol 5), checked against it by the Node oracle in
+that of `socket.io-parser` 4.2.8 (protocol 5), checked against it by the Node oracle in
 `v2/parser/testdata/oracle` (run by hand, see its README; CI does not run it).
 
 - A message is one text frame, the envelope, followed by as many binary frames as the
@@ -422,24 +422,26 @@ that of `socket.io-parser` 4.2.7 (protocol 5), checked against it by the Node or
   5 BINARY_EVENT, 6 BINARY_ACK. `parser.Type` holds 0 to 4 only; an EVENT or ACK with
   attachments is written as 5 or 6.
 - Binary values are replaced in the JSON by `{"_placeholder":true,"num":N}` and sent as
-  the following binary frames, in order.
+  the following binary frames, in order. N is an integer that names one of them; a fractional
+  index or one outside the count is rejected.
+- EVENT, ACK and CONNECT_ERROR need data. CONNECT may omit it; DISCONNECT must omit it.
 
 Deliberate differences from the Node.js parser:
 
-- Missing EVENT, ACK or CONNECT_ERROR data is rejected, although Node's decoder
-  accepts an absent payload. CONNECT may omit data; DISCONNECT must omit it.
 - A namespace in a header must start with `/` and contains no comma, NUL, CR or LF. The
   default namespace is returned as `/`. The comma behind a namespace that ends the envelope
   is written and, as by Node, not required.
-- Attachment counts are unsigned decimal digits and positive; `1.0` and `1e0` are
-  rejected, and so is a count of zero, as by 4.2.7.
+- Attachment counts are unsigned decimal digits and positive; `1.0` and `1e0`, which Node
+  reads as 1, are rejected. A count of zero is rejected, as by Node.
 - An acknowledgement ID above 2^53-1 is rejected. Leading zeros are accepted and
   written canonically.
-- A placeholder index must be an integer name of an attachment; a fractional index
-  is rejected where Node yields an undefined attachment value.
 - Envelopes must be valid UTF-8 and valid JSON of at most `MaxDepth` levels, 64 by default. The attachment
   count, byte and depth limits are checked here; Node's decoder waits for missing
-  attachments instead of failing, so the `Assembler` adds a deadline.
+  attachments instead of failing, so the `Assembler` adds a deadline. Node reads data of a
+  CONNECT or DISCONNECT that is not JSON as no data and takes the packet.
+- The elements of an EVENT or ACK are not counted. Node rejects more than 100, and it has a
+  depth limit of its own for a message with attachments; both are described with the
+  [limits of a session](#implemented-in-v2-socketio-sessions-of-the-server).
 - Unreferenced attachments and repeated placeholder indices are accepted, as by
   Node; each decoded reference owns its bytes where Node shares one buffer. Because
   that multiplies memory, `JSON[T]` decoding counts every reference, repeated ones
@@ -670,8 +672,8 @@ Differences from the Node server:
 - An inbound message is limited to `Options.MaxEventBytes` (1 MiB, attachments included) and
   `MaxAttachments` (64), and its attachments have to arrive within `AttachmentTimeout`
   (10 s). Node bounds a message by `maxHttpBufferSize` and by the limits of its parser, and waits
-  for attachments without a time limit. The parsers of the pinned versions, `socket.io-parser`
-  4.2.7 and 4.2.8, take at most 10 attachments; 4.2.8 also takes at most 100 elements of an event,
+  for attachments without a time limit. The parser of the pinned version, `socket.io-parser`
+  4.2.8, takes at most 10 attachments, as 4.2.7 does, and at most 100 elements of an event,
   its name included, or of an acknowledgement, which this server does not count.
 - The limits of the parser hold in `socket.io-client` too. When this server sends it an event with
   11 attachments, or with 100 arguments, the client disconnects with `parse error` and connects
@@ -683,8 +685,11 @@ Differences from the Node server:
   session of a client that sends more ends with `parse error`, and an event to send with more is
   refused with `parser.ErrDepth`, after which the session goes on. Node has no limit for a message
   without attachments. `socket.io-parser` 4.2.8, and not 4.2.7, refuses a message with attachments
-  whose arrays and objects nest deeper than 100 levels, the array of the event included, which is
-  above this limit.
+  in which a value other than `0`, `null`, `false` and `""` is inside more than 100 arrays and
+  objects, the array of the event or acknowledgement included; it does not look inside the
+  placeholder of an attachment. It takes 100 levels, and 101 when the deepest array or object is
+  empty, holds only those four values or is such a placeholder; both are above the 64 levels of
+  this server.
 - `Engine.MaxPayload` applies before these limits: over websocket to each message, the type
   byte included, and over polling to the body of a request, with attachments in base64. With
   the default options an envelope of 1 MiB therefore never reaches `MaxEventBytes`, and

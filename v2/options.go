@@ -114,8 +114,9 @@ import (
 // Binary. This limit has no option. A client that sends more levels ends its session with "parse
 // error"; an event to send that has more is refused with parser.ErrDepth, and the session goes on.
 // Node has no limit for a message without attachments; socket.io-parser 4.2.8, and not 4.2.7,
-// refuses a message with attachments whose arrays and objects nest deeper than 100 levels, the
-// array of the event included.
+// refuses a message with attachments in which a value other than 0, null, false and "" is inside
+// more than 100 arrays and objects, the array of the event or acknowledgement included; it does
+// not look inside the object that stands for a Binary.
 //
 // Engine.MaxPayload limits a message besides MaxEventBytes, and a larger MaxEventBytes alone
 // admits no larger envelope or attachment: a raised maxHttpBufferSize of a Node server

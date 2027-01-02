@@ -214,6 +214,14 @@ async function page({ url }) {
   dave.receive("presence", { room: "lobby", user, online: true });
   dave.receive("message", { room: "lobby", from: user, text: "late", time: new Date().toJSON() });
   other();
+
+  // After a refusal the user is in no room.
+  dave.join("dave", "lobby");
+  await shows("messages", "you are in lobby");
+  dave.join("dave", "   ");
+  await shows("messages", "not in");
+  assert.deepEqual(dave.entries("users"), []);
+  assert.deepEqual(dave.entries("to"), ["everyone"]);
   dave.socket.disconnect();
   erin.socket.disconnect();
 }

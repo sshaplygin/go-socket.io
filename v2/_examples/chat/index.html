@@ -106,8 +106,9 @@
   }
 
   function join() {
-    socket.emit("join", room, (err) => {
-      if (err) show(`not in ${room}: ${err.message}`, { note: true });
+    const name = room;
+    socket.emit("join", name, (err) => {
+      if (err) show(`not in ${name}: ${err.message}`, { note: true });
     });
   }
 
@@ -165,7 +166,10 @@
     event.preventDefault();
     const next = $("room").value;
     stopTyping();
-    if (socket?.connected && next !== room) socket.emit("leave", room, () => {});
+    if (next !== room) {
+      if (socket?.connected) socket.emit("leave", room, () => {});
+      clearRoom(); // the server can refuse the next one
+    }
     room = next;
     if (!socket) connect($("nickname").value); else if (socket.connected) join();
   });

@@ -612,8 +612,10 @@ jobs:
           } >> "$GITHUB_STEP_SUMMARY"
 
   # The examples of v2 with socket.io-client 4, those of the HTTP frameworks also with the Go client
-  # (TestFrameworkSmoke), and _examples/gradual-migration also with socket.io-client 2.5.0. That one
-  # requires both library modules, so a code change of either selects this job.
+  # (TestFrameworkSmoke), and _examples/gradual-migration also with socket.io-client 2.5.0. The tests of
+  # _examples/chat compare its vendored client with the pinned commit of socketio/socket.io, without a
+  # network, and use both of its namespaces with the Go client. gradual-migration requires both library
+  # modules, so a code change of either selects this job.
   examples-v2:
     name: Examples v2
     needs: changes

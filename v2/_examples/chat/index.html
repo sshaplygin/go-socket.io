@@ -1,0 +1,214 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>go-socket.io v2: chat</title>
+<style>
+  :root { color-scheme: light dark; --line: color-mix(in srgb, currentColor 25%, transparent); }
+  * { box-sizing: border-box; }
+  body { font: 16px/1.5 system-ui, sans-serif; height: 100dvh; margin: 0 auto; max-width: 60rem; padding: 1rem; display: flex; flex-direction: column; gap: .75rem; }
+  header, form { display: flex; flex-wrap: wrap; gap: .5rem; align-items: center; }
+  h1 { font-size: 1.1rem; margin: 0 auto 0 0; }
+  input, button, select { font: inherit; }
+  input[type=text] { min-width: 0; }
+  #text { flex: 1 1 12rem; }
+  #image { max-width: 14rem; }
+  main { flex: 1; min-height: 0; display: grid; grid-template-columns: 1fr 14rem; gap: 1rem; }
+  ul { list-style: none; margin: 0; padding: .5rem; overflow: auto; border: 1px solid var(--line); }
+  /* Only the first line of a message is at the edge, and its line feeds are spaces: no part of it looks like another message. */
+  #messages li { overflow-wrap: anywhere; padding-left: 1.5rem; text-indent: -1.5rem; }
+  #messages img { display: block; max-width: min(100%, 20rem); max-height: 15rem; }
+  .note { opacity: .7; }
+  #typing { min-height: 1.5em; margin: 0; }
+  @media (max-width: 40rem) { main { grid-template-columns: 1fr; grid-template-rows: 1fr 8rem; } }
+</style>
+</head>
+<body>
+<header>
+  <h1>Chat</h1>
+  <output id="state">disconnected</output>
+  <a href="/upstream/">upstream chat</a>
+  <a href="/metrics">metrics</a>
+</header>
+
+<form id="login">
+  <input id="nickname" type="text" aria-label="Nickname" placeholder="Nickname" maxlength="32" autocomplete="off" required autofocus>
+  <input id="room" type="text" aria-label="Room" placeholder="Room" value="lobby" maxlength="64" autocomplete="off" required>
+  <button id="enter">Join</button>
+  <button id="leave" type="button" disabled>Disconnect</button>
+</form>
+
+<main>
+  <ul id="messages" aria-label="Messages" aria-live="polite"></ul>
+  <ul id="users" aria-label="In the room"></ul>
+</main>
+<p id="typing" class="note"></p>
+
+<form id="compose">
+  <select id="to" aria-label="To"></select>
+  <input id="text" type="text" aria-label="Message" placeholder="Message" maxlength="2000" autocomplete="off">
+  <input id="image" type="file" aria-label="Image" accept="image/png,image/jpeg,image/gif,image/webp">
+  <button>Send</button>
+</form>
+
+<script src="https://cdn.jsdelivr.net/npm/socket.io-client@4.8.4/dist/socket.io.min.js"
+        integrity="sha384-fBrXvbDtHoeKWJ/hcA6M+YGueiDW+h45I7V6F2kD1S8bOkrF9rZYPLVkCR6BLR/1"
+        crossorigin="anonymous"></script>
+<script>
+  const $ = (id) => document.getElementById(id);
+  const MAX_IMAGE = 512 * 1024; // of the server
+  const TYPING_MS = 2000;
+
+  let socket; // one for each nickname, because the server reads it at the CONNECT
+  let room = "";
+  const users = new Map(); // the members of the room, by their socket ID
+  const typists = new Map();
+
+  function show(text, { note = false, time, image } = {}) {
+    const item = document.createElement("li");
+    if (note) item.className = "note";
+    item.textContent = (time ? new Date(time).toLocaleTimeString() + " " : "") + text;
+    if (image?.data) {
+      const picture = document.createElement("img");
+      picture.alt = image.name || "image";
+      picture.onload = () => { URL.revokeObjectURL(picture.src); item.scrollIntoView(); };
+      picture.src = URL.createObjectURL(new Blob([image.data], { type: image.type }));
+      item.append(picture);
+    } else if (image) {
+      item.append(` [image ${image.name || image.type}, ${image.size} bytes]`);
+    }
+    $("messages").append(item);
+    item.scrollIntoView();
+  }
+
+  const showMessage = ({ from, text, time, image }) => show(`${from.nickname}: ${text}`, { time, image });
+
+  function showUsers() {
+    const names = [...users.values()].sort((a, b) => a.nickname.localeCompare(b.nickname));
+    const label = (user) => user.nickname + (user.id === socket.id ? " (you)" : "");
+    $("users").replaceChildren(...names.map((user) => Object.assign(document.createElement("li"), { textContent: label(user) })));
+    const selected = $("to").value;
+    $("to").replaceChildren(new Option("everyone", ""),
+      ...names.filter((user) => user.id !== socket.id).map((user) => new Option(`only ${user.nickname}`, user.id)));
+    $("to").value = users.has(selected) ? selected : "";
+  }
+
+  function showTypists() {
+    const names = [...typists.values()].map((user) => user.nickname);
+    $("typing").textContent = names.length ? names.join(", ") + (names.length > 1 ? " are typing" : " is typing") : "";
+  }
+
+  function clearRoom() {
+    users.clear();
+    typists.clear();
+    showUsers();
+    showTypists();
+  }
+
+  function join() {
+    const name = room;
+    socket.emit("join", name, (err) => {
+      if (err) show(`not in ${name}: ${err.message}`, { note: true });
+    });
+  }
+
+  function connect(nickname) {
+    socket = io("/chat", { auth: { nickname } });
+    socket.on("connect", () => {
+      $("state").value = `connected as ${nickname}`;
+      join(); // each connection is a new user for the server
+    });
+    // The server refuses the nickname, or cannot be reached. The client tries again only after the latter.
+    socket.on("connect_error", (err) => {
+      $("state").value = (socket.active ? "connecting: " : "refused: ") + err.message;
+      if (!socket.active) disconnect();
+    });
+    socket.on("disconnect", (reason) => {
+      $("state").value = `disconnected: ${reason}`;
+      clearRoom();
+    });
+    // An event of another room was on its way when the user left that room.
+    const here = (listener) => (event) => { if (event.room === room) listener(event); };
+    // The whole state of a room, after each join.
+    socket.on("history", here(({ members, messages }) => {
+      $("messages").replaceChildren();
+      clearRoom();
+      for (const user of members) users.set(user.id, user);
+      showUsers();
+      messages.forEach(showMessage);
+      show(`you are in ${room}`, { note: true });
+    }));
+    socket.on("presence", here(({ user, online }) => {
+      if (online) users.set(user.id, user); else users.delete(user.id);
+      typists.delete(user.id);
+      showUsers();
+      showTypists();
+      show(`${user.nickname} ${online ? "joined" : "left"}`, { note: true });
+    }));
+    socket.on("typing", here(({ user, active }) => {
+      if (active) typists.set(user.id, user); else typists.delete(user.id);
+      showTypists();
+    }));
+    socket.on("message", here(showMessage));
+    socket.on("direct", ({ from, ...message }) => showMessage({ from: { nickname: `${from.nickname}, to you only` }, ...message }));
+    $("nickname").disabled = true;
+    $("leave").disabled = false;
+  }
+
+  function disconnect() {
+    socket.disconnect();
+    socket = undefined;
+    $("nickname").disabled = false;
+    $("leave").disabled = true;
+  }
+
+  $("login").addEventListener("submit", (event) => {
+    event.preventDefault();
+    const next = $("room").value;
+    stopTyping();
+    if (next !== room) {
+      if (socket?.connected) socket.emit("leave", room, () => {});
+      clearRoom(); // the server can refuse the next one
+    }
+    room = next;
+    if (!socket) connect($("nickname").value); else if (socket.connected) join();
+  });
+  $("leave").addEventListener("click", disconnect);
+
+  let typing = 0; // the timer that ends it
+  function stopTyping() {
+    if (!typing) return;
+    clearTimeout(typing);
+    typing = 0;
+    socket?.emit("typing", { room, active: false });
+  }
+  $("text").addEventListener("input", () => {
+    if (!socket?.connected || $("to").value) return;
+    if (!typing) socket.emit("typing", { room, active: true });
+    clearTimeout(typing);
+    typing = setTimeout(stopTyping, TYPING_MS);
+  });
+
+  $("compose").addEventListener("submit", async (event) => {
+    event.preventDefault();
+    const text = $("text").value;
+    const file = $("image").files[0];
+    const to = $("to").value;
+    if (!socket?.connected || (!text.trim() && !file)) return;
+    if (file && file.size > MAX_IMAGE) return show("not sent: the image is larger than 512 KiB", { note: true });
+    event.target.reset();
+    $("to").value = to;
+    stopTyping();
+    const image = file && { name: file.name.slice(-100), data: await file.arrayBuffer() };
+    const name = users.get(to)?.nickname;
+    // The answer is error-first: err is null or {code, message}.
+    const sent = (err, receipt) => {
+      if (err) return show(`not sent: ${err.message}`, { note: true });
+      show(`you${to ? `, to ${name} only` : ""}: ${text}`, { time: receipt.time, image: image && { ...image, type: file.type } });
+    };
+    if (to) socket?.emit("direct", { to, text, image }, sent); else socket?.emit("message", { room, text, image }, sent);
+  });
+</script>
+</body>
+</html>

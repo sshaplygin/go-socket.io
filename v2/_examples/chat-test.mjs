@@ -12,7 +12,9 @@ import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { basename, join, resolve } from "node:path";
 import { createInterface } from "node:readline";
+import { setTimeout as sleep } from "node:timers/promises";
 import { io } from "socket.io-client-4";
+import { Page } from "./page.mjs";
 import { SilentClient } from "./polling.mjs";
 
 // How long a step may take before it has failed. No step waits for it otherwise.
@@ -27,8 +29,8 @@ const DRAIN_MS = 10_000;
 // The arguments besides -addr, the path of the page where it is not "/", and the check of what else an
 // example shows, whose result, a function too, is called after SIGTERM. alice is a client that is connected.
 const flags = { "graceful-shutdown": ["-delay", `${DELAY_MS}ms`], pprof: ["-debug-addr", "127.0.0.1:0"] };
-const pages = { gf: "/public/", "gin-cors": "/public/", "gin-gonic": "/public/" };
-const extras = { "graceful-shutdown": notReady, pprof: profiles };
+const pages = { chat: "/upstream/", gf: "/public/", "gin-cors": "/public/", "gin-gonic": "/public/" };
+const extras = { chat: rooms, "graceful-shutdown": notReady, pprof: profiles };
 
 function within(promise, what, ms = DEADLINE_MS) {
   let timer;
@@ -43,8 +45,8 @@ class Client {
   #events = [];
   #wake = () => {};
 
-  constructor(url, transports) {
-    this.socket = io(url, { transports, forceNew: true, reconnection: false });
+  constructor(url, transports, auth) {
+    this.socket = io(url, { transports, auth, forceNew: true, reconnection: false });
     this.socket.onAny((name, data) => {
       this.#events.push([name, data]);
       this.#wake();
@@ -141,6 +143,87 @@ async function notReady({ url }) {
     const served = performance.now() - start;
     assert.ok(served >= DELAY_MS, `the shutdown came ${served} ms after SIGTERM`);
   };
+}
+
+// rooms uses the namespace /chat of the example chat: the events, the error-first answers and the images
+// that its page relies on.
+async function rooms({ url }) {
+  const user = async (nickname, ...transports) => {
+    const client = new Client(url + "/chat", transports, { nickname });
+    await client.connected();
+    return client;
+  };
+  // The answer is (err, result). emitWithAck resolves with err only, as no answer here is a PlainAck.
+  const ask = ({ socket }, name, data) => within(
+    new Promise((done) => socket.emit(name, data, (err, result) => done([err, result]))), `answer to ${name}`);
+
+  await assert.rejects(user("", "websocket"), { message: "a nickname of 1 to 32 characters is required", data: { code: "invalid" } });
+  const dave = await user("dave", "polling");
+  const erin = await user("erin", "websocket");
+  const [d, e] = [dave, erin].map(({ socket }, i) => ({ id: socket.id, nickname: ["dave", "erin"][i] }));
+  assert.deepEqual(await ask(dave, "join", "lobby"), [null, undefined]);
+  await dave.expect("history", { room: "lobby", members: [d], messages: [] });
+  const data = Buffer.from("89504e470d0a1a0a00ff", "hex");
+  const [err, { id, time }] = await ask(dave, "message", { room: "lobby", text: "look", image: { name: "dot.png", data } });
+  assert.equal(err, null);
+  const image = { name: "dot.png", type: "image/png", size: data.length };
+  await ask(erin, "join", "lobby");
+  await erin.expect("history", { room: "lobby", members: [d, e], messages: [{ id, time, room: "lobby", from: d, text: "look", image }] });
+  await dave.expect("presence", { room: "lobby", user: e, online: true });
+  erin.socket.emit("typing", { room: "lobby", active: true });
+  await dave.expect("typing", { room: "lobby", user: e, active: true });
+  const [, sent] = await ask(erin, "direct", { to: d.id, text: "", image: { data } });
+  await dave.expect("direct", { ...sent, from: e, text: "", image: { type: "image/png", size: data.length, data } });
+  const [refusal] = await ask(erin, "message", { room: "other", text: "x" });
+  assert.equal(refusal.code, "not_a_member");
+  erin.socket.disconnect();
+  await dave.expect("presence", { room: "lobby", user: e, online: false });
+  dave.socket.disconnect();
+  await page({ url });
+}
+
+// page checks what the page of the example chat shows of a room that its user leaves, where erin types.
+async function page({ url }) {
+  const erin = new Client(url + "/chat", ["websocket"], { nickname: "erin" });
+  await erin.connected();
+  const user = { id: erin.socket.id, nickname: "erin" };
+  await within(new Promise((done) => erin.socket.emit("join", "lobby", done)), "answer to join");
+  const dave = await Page.open(url, io);
+  const shows = async (id, text) => {
+    for (const end = performance.now() + DEADLINE_MS; !dave.text(id).includes(text); await sleep(5)) {
+      assert.ok(performance.now() < end, `the page has no "${text}", but "${dave.text(id)}"`);
+    }
+  };
+  dave.join("dave", "lobby");
+  await shows("messages", "you are in lobby");
+  assert.deepEqual(dave.entries("users"), ["dave (you)", "erin"]);
+  erin.socket.emit("typing", { room: "lobby", active: true });
+  await shows("typing", "erin is typing");
+
+  dave.join("dave", "other");
+  await shows("messages", "you are in other");
+  const other = () => {
+    assert.equal(dave.text("typing"), "");
+    assert.deepEqual(dave.entries("users"), ["dave (you)"]);
+    assert.deepEqual(dave.entries("to"), ["everyone"]);
+    assert.doesNotMatch(dave.text("messages"), /erin/);
+  };
+  other();
+  // Events of the old room that were on their way when the page left it.
+  dave.receive("typing", { room: "lobby", user, active: true });
+  dave.receive("presence", { room: "lobby", user, online: true });
+  dave.receive("message", { room: "lobby", from: user, text: "late", time: new Date().toJSON() });
+  other();
+
+  // After a refusal the user is in no room.
+  dave.join("dave", "lobby");
+  await shows("messages", "you are in lobby");
+  dave.join("dave", "   ");
+  await shows("messages", "not in");
+  assert.deepEqual(dave.entries("users"), []);
+  assert.deepEqual(dave.entries("to"), ["everyone"]);
+  dave.socket.disconnect();
+  erin.socket.disconnect();
 }
 
 // stillServing checks that graceful-shutdown is not ready after SIGTERM and serves its clients all the same.

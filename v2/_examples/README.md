@@ -21,6 +21,7 @@ Start an example in its own directory, because the chat takes its page from `../
 | `client` | the [Go client](#the-go-client) in the chat of another example |
 | [`gradual-migration`](gradual-migration/README.md) | one server for the clients of v1 and v2, for an application that cannot update all clients at once |
 | [`admin`](admin/README.md) | a server with the official Socket.IO Admin UI beside it |
+| [`chat`](chat/README.md) | a chat with rooms, history, presence, direct messages and images, a client for the terminal and one that measures the latency under load |
 | [`observability`](observability/README.md) | OpenTelemetry traces, metrics and trace IDs in the log records |
 
 `smoke` has no program, but a [test](#tests) of the others.
@@ -35,7 +36,7 @@ The chat is a port of the
 [Socket.IO chat example](https://github.com/socketio/socket.io/tree/main/examples/chat) (MIT license; the
 headers of the files have the commit). Its examples differ in how they mount the server and end it.
 Open <http://localhost:8000> in two tabs, or <http://localhost:8000/public/> for `gin-gonic`, `gin-cors`
-and `gf`.
+and `gf`. The example `chat` has it at <http://localhost:8090/upstream/>, with the page of a later commit.
 
 - `chat.go` has the events and payloads of `index.js` of the original, in the function `registerChat`.
 - `lifecycle.go` opens the addresses, waits for SIGINT or SIGTERM and shuts down Socket.IO and then HTTP.
@@ -84,7 +85,8 @@ make examples        # vet, format, lint and tests of every example
 websocket and with the upgrade, and ends it with SIGTERM, when a client over polling has a message that it has
 not fetched. It then starts each example again with such a client that never fetches its message: the example
 ends with status 0 after the 10 seconds of its shutdown and a warning. It also checks `/ready` of
-`graceful-shutdown` and the profiles of `pprof`. For one example:
+`graceful-shutdown`, the profiles of `pprof`, and the namespace `/chat` of `chat` with the script of its page, which it
+runs without a browser. For one example:
 
 ```sh
 node v2/_examples/chat-test.mjs v2/_examples/gin-gonic

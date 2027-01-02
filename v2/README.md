@@ -47,7 +47,8 @@ No v2 release is tagged yet; follow `master`:
 go get github.com/sshaplygin/go-socket.io/v2@master
 ```
 
-The application examples are in [_examples/](_examples/README.md). API reference:
+The application examples are in [_examples/](_examples/README.md); [_examples/chat](_examples/chat/README.md)
+is the largest, a chat with rooms, images, a Go client and a load test. API reference:
 [pkg.go.dev](https://pkg.go.dev/github.com/sshaplygin/go-socket.io/v2).
 
 ## Contributing

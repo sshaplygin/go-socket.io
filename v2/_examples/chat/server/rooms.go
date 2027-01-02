@@ -22,7 +22,8 @@ import (
 const maxRooms = 500
 
 // roomPrefix separates the rooms of the chat from the room that each socket has under its ID. Without it
-// a client could join the room of another one and read its direct messages.
+// a client could join the room of another one, which would then get no direct message: direct takes a room
+// with two sockets for no user.
 const roomPrefix = "room:"
 
 func socketRoom(name string) socketio.Room { return socketio.Room(roomPrefix + name) }

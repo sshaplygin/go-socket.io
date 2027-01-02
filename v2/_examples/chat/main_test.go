@@ -262,6 +262,25 @@ func TestChat(t *testing.T) {
 	}
 }
 
+// TestRoomOfAnID: a client can join a room that is called like the socket ID of another one. That is not the room
+// that the other socket has under its ID: the direct messages still reach their user, and nobody else.
+func TestRoomOfAnID(t *testing.T) {
+	ctx := bounded(t)
+	url := start(ctx, t)
+	alice, a := enter(ctx, t, url, "alice")
+	bob, _ := enter(ctx, t, url, "bob")
+	eve, e := enter(ctx, t, url, "eve")
+	ask(eve, event.Join, string(a.ID))
+	equal(t, next[event.RoomHistory](eve), event.RoomHistory{Room: string(a.ID), Members: []event.User{e}, Messages: []event.Delivery{}})
+	ask(eve, event.Message, event.Post{Room: string(a.ID), Text: "to nobody"})
+	for _, to := range []*peer{alice, eve} {
+		ask(bob, event.Direct, event.DirectPost{To: to.ID(), Text: "for " + string(to.ID())})
+		if got := next[event.Delivery](to); got.Text != "for "+string(to.ID()) {
+			t.Errorf("got %+v", got)
+		}
+	}
+}
+
 // TestNickname: the server refuses a client without a nickname and says why.
 func TestNickname(t *testing.T) {
 	ctx := bounded(t)

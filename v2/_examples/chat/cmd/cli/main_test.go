@@ -496,13 +496,18 @@ func TestJoinAgain(t *testing.T) {
 	out.until(t, "* sent at")
 }
 
+// patient is bounds.answer for a server that answers.
+func patient(ctx context.Context) (context.Context, context.CancelFunc) {
+	return context.WithTimeout(ctx, deadline)
+}
+
 // TestNoHistory: a server that accepts each Join without a History does not stop the input.
 func TestNoHistory(t *testing.T) {
 	seen := make(chan string, 16)
 	site := newSite(t)
 	site.start(answers(seen, func(int, *socketio.Socket) error { return nil }))
 	out, enter := beginWith(t, func(in io.Reader, out io.Writer) error {
-		return runWithin(t.Context(), in, out, site.url, "gopher", "lobby", bounds{history: time.Millisecond})
+		return runWithin(t.Context(), in, out, site.url, "gopher", "lobby", bounds{history: time.Millisecond, answer: patient})
 	})
 	out.until(t, "* you are in lobby")
 	enter("hello")
@@ -520,6 +525,59 @@ func TestNoHistory(t *testing.T) {
 	enter("hello")
 	out.until(t, "* sent at")
 	expect(t, seen, "join other", "message to other")
+}
+
+// TestNoAnswer: the program ends when a Join or a Leave has no answer in time and the connection goes on.
+func TestNoAnswer(t *testing.T) {
+	for i, silent := range []string{"join of the room lobby", "join of the room other", "leave of the room lobby"} {
+		t.Run(silent, func(t *testing.T) {
+			site := newSite(t)
+			site.start(func(ctx context.Context, srv *socketio.Server) error {
+				nsp, err := srv.Namespace(ctx, event.Namespace)
+				if err != nil {
+					return err
+				}
+				answer := func(s *socketio.Socket, e, room string) error {
+					if e+" of the room "+room == silent {
+						<-s.Context().Done()
+						return s.Context().Err()
+					}
+					if e == event.Join.Name() {
+						return history(s, room)
+					}
+					return nil
+				}
+				return errors.Join(
+					event.Join.Handle(nsp, func(_ context.Context, s *socketio.Socket, room string) (struct{}, error) {
+						return struct{}{}, answer(s, event.Join.Name(), room)
+					}),
+					event.Leave.Handle(nsp, func(_ context.Context, s *socketio.Socket, room string) (struct{}, error) {
+						return struct{}{}, answer(s, event.Leave.Name(), room)
+					}),
+				)
+			})
+			var asked atomic.Int32
+			b := bounds{history: deadline, answer: func(ctx context.Context) (context.Context, context.CancelFunc) {
+				if int(asked.Add(1)) <= i {
+					return patient(ctx)
+				}
+				return context.WithTimeout(ctx, 10*time.Millisecond) // of the one without an answer
+			}}
+			open, keyboard := io.Pipe()
+			defer func() { _ = keyboard.Close() }()
+			in := io.MultiReader(strings.NewReader("/join other\n"), open) // without an end
+			ended := make(chan error, 1)
+			go func() { ended <- runWithin(t.Context(), in, make(queue, 1024), site.url, "gopher", "lobby", b) }()
+			select {
+			case err := <-ended:
+				if err == nil || !strings.Contains(err.Error(), "not answered the "+silent) {
+					t.Errorf("got %v", err)
+				}
+			case <-time.After(deadline):
+				t.Fatal("the program does not end")
+			}
+		})
+	}
 }
 
 // TestDisconnectedWhileJoining: the server disconnects the client in place of an answer to its first Join, and

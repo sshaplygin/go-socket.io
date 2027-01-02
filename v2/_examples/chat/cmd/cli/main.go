@@ -48,6 +48,8 @@ var (
 	errQuit     = errors.New("quit") // the result of /quit
 	errOffline  = errors.New("there is no connection to the server, so the line was not sent")
 	errLost     = errors.New("the connection was lost before the answer: the server may have the line or not")
+	// errNoAnswer ends the program: it could not tell in which room the client is.
+	errNoAnswer = errors.New("the server has not answered")
 )
 
 func main() {
@@ -85,7 +87,8 @@ func (t terminal) Write(line []byte) (int, error) {
 
 // bounds are how long the program waits for the server.
 type bounds struct {
-	history time.Duration // for the History of a Join that is answered
+	history time.Duration                                               // for the History of a Join that is answered
+	answer  func(context.Context) (context.Context, context.CancelFunc) // the context of a Join or a Leave
 }
 
 type chat struct {
@@ -105,11 +108,17 @@ type chat struct {
 	moved  chan struct{} // closed by the next enter, and then nil
 }
 
-// run is in the chat until ctx is done, the input ends, or the server refuses or disconnects the client.
+// run is in the chat until ctx is done, the input ends, the server refuses or disconnects the client, or a Join
+// or a Leave has had no answer for 30 s on a connection that goes on, the first Join of a connection included.
 // When the connection is lost, the client connects again and returns to the room. What is typed meanwhile is
 // refused.
 func run(ctx context.Context, in io.Reader, out io.Writer, addr, nickname, room string) error {
-	return runWithin(ctx, in, out, addr, nickname, room, bounds{history: 2 * time.Second})
+	return runWithin(ctx, in, out, addr, nickname, room, bounds{
+		history: 2 * time.Second,
+		answer: func(ctx context.Context) (context.Context, context.CancelFunc) {
+			return context.WithTimeout(ctx, 30*time.Second)
+		},
+	})
 }
 
 func runWithin(ctx context.Context, in io.Reader, out io.Writer, addr, nickname, room string, b bounds) error {
@@ -239,7 +248,7 @@ func (c *chat) handle() error {
 		}
 		moved := c.moved
 		c.mu.Unlock()
-		_, err := event.Join.EmitWithAck(ctx, cl, room)
+		err := c.ask(ctx, event.Join, room)
 		if refused := new(socketio.AckError); errors.As(err, &refused) { // the user can go to another room
 			c.mu.Lock()
 			defer c.mu.Unlock()
@@ -349,6 +358,9 @@ func (c *chat) command(line string) error {
 	if errors.Is(err, socketio.ErrSocketClosed) || errors.Is(err, context.Canceled) {
 		return errLost
 	}
+	if errors.Is(err, errNoAnswer) {
+		c.end(err)
+	}
 	return err
 }
 
@@ -404,15 +416,14 @@ func (c *chat) join(ctx context.Context, room string) error {
 	}
 	c.moved = moved
 	c.mu.Unlock()
-	if _, err := event.Join.EmitWithAck(ctx, c.cl, room); err != nil {
-		return c.answered(err)
+	if err := c.ask(ctx, event.Join, room); err != nil {
+		return err
 	}
 	c.settle(ctx, room, moved)
 	if ctx.Err() != nil || !member {
 		return ctx.Err()
 	}
-	_, err := event.Leave.EmitWithAck(ctx, c.cl, old)
-	return c.answered(err)
+	return c.ask(ctx, event.Leave, old)
 }
 
 // valid returns s as the JSON of an event has it, with U+FFFD for each byte that is no UTF-8. The server calls a
@@ -436,11 +447,15 @@ func (c *chat) settle(ctx context.Context, room string, moved chan struct{}) {
 	}
 }
 
-// answered returns err, the error of a Join or a Leave, and ends the program when there was no answer on a
-// connection that goes on: it could not tell then in which room the client is.
-func (c *chat) answered(err error) error {
-	if errors.Is(err, socketio.ErrAckTimeout) {
-		c.end(err)
+// ask sends a Join or a Leave on the connection of ctx. The error is an errNoAnswer when there is no answer in time
+// on a connection that goes on.
+func (c *chat) ask(ctx context.Context, e socketio.AckEvent[string, struct{}], room string) error {
+	bounded, cancel := c.bounds.answer(ctx)
+	defer cancel()
+	_, err := e.EmitWithAck(bounded, c.cl, room)
+	late := errors.Is(err, context.DeadlineExceeded) || errors.Is(err, socketio.ErrAckTimeout) // the bound of the client
+	if late && ctx.Err() == nil {
+		err = fmt.Errorf("%w the %s of the room %s", errNoAnswer, e.Name(), room)
 	}
 	return err
 }

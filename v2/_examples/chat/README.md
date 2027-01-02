@@ -33,7 +33,9 @@ What another user sends cannot control the terminal: each message is one line, a
 nickname, a text, or the name of a room or an image is printed as U+FFFD, the replacement character.
 
 When the connection is lost, the client connects again and returns to the room that it has shown last. It refuses
-what you type meanwhile and does not send it later.
+what you type meanwhile and does not send it later. It ends with an error when the server refuses or disconnects
+it, and when the server does not answer for 30 seconds that it has entered or left a room, although the connection
+goes on: it could not tell then in which room it is.
 
 **Limits.** Package [`event`](event/event.go) has the limits of what a client sends and of the rooms. The server
 keeps 500 rooms, and a new one takes the place, with the history, of one that nobody is in. A client is in at most

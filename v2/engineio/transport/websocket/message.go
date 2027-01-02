@@ -135,11 +135,41 @@ func (c *messageConn) readMessage() (ws.OpCode, []byte, error) {
 			return 0, nil, c.fail(ErrTooLarge)
 		}
 		c.total = h.Length
-		body, err := io.ReadAll(c.reader)
+		body, err := c.readBody(h.Length)
 		if err != nil {
 			return 0, nil, c.failRead(err)
 		}
 		return h.OpCode, body, nil
+	}
+}
+
+// preallocated is the most that the header of a frame makes readBody allocate before the
+// bytes that it announces have arrived.
+const preallocated = 64 << 10
+
+// readBody reads the data of the message whose first frame announces first bytes. A message
+// of one frame is read into one allocation of its size, up to preallocated. Past that, and
+// for the frames that continue a message, the buffer doubles when it is full of received
+// bytes, or grows to the size announced so far when that is less: a peer cannot make the
+// connection hold more than preallocated and twice the bytes it has sent.
+func (c *messageConn) readBody(first int64) ([]byte, error) {
+	body := make([]byte, 0, min(first, preallocated))
+	for {
+		n, err := c.reader.Read(body[len(body):cap(body)])
+		body = body[:len(body)+n]
+		if err == io.EOF {
+			return body, nil
+		}
+		if err != nil {
+			return nil, err
+		}
+		if len(body) == cap(body) {
+			size := max(2*cap(body), 512)
+			if c.total > int64(cap(body)) && c.total < int64(size) {
+				size = int(c.total) // OnContinuation has bounded it by maxBytes
+			}
+			body = append(make([]byte, 0, size), body...)
+		}
 	}
 }
 

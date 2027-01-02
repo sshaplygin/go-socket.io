@@ -2,6 +2,7 @@ package parser
 
 import (
 	"bytes"
+	"encoding/base64"
 	"encoding/json"
 	"errors"
 	"reflect"
@@ -255,6 +256,79 @@ func TestJSONDecode(t *testing.T) {
 		t.Fatalf("%v %v", p, err)
 	}
 	if _, err := JSON[json.Number](Limits{MaxEventBytes: 3}).Decode(Arguments{Values: raws(`12345`)}); !errors.Is(err, ErrTooLarge) {
+		t.Fatalf("%v", err)
+	}
+}
+
+// jsonBytes and textBytes are byte slices that decode themselves.
+type (
+	jsonBytes []byte
+	textBytes []byte
+)
+
+func (b *jsonBytes) UnmarshalJSON(raw []byte) error {
+	*b = append(jsonBytes("json:"), raw...)
+	return nil
+}
+func (b *textBytes) UnmarshalText(text []byte) error {
+	*b = append(textBytes("text:"), text...)
+	return nil
+}
+
+// lonePlaceholder decodes a value that is one placeholder into a T and compares the result
+// with what encoding/json makes of the base64 text of the attachment, or of null for a nil
+// one, which is the contract of Decode.
+func lonePlaceholder[T any](t *testing.T, attachment []byte) {
+	t.Helper()
+	a := Arguments{Values: raws(" " + string(Placeholder(0)) + "\n"), Attachments: [][]byte{attachment}}
+	got, err := JSON[T](Limits{}).Decode(a)
+	var want T
+	text := `"` + base64.StdEncoding.EncodeToString(attachment) + `"`
+	if attachment == nil {
+		text = "null"
+	}
+	wantErr := json.Unmarshal([]byte(text), &want)
+	if (err != nil) != (wantErr != nil) || (err != nil && !errors.Is(err, ErrInvalid)) {
+		t.Errorf("%T of %d bytes: %v, encoding/json: %v", want, len(attachment), err, wantErr)
+	}
+	if !reflect.DeepEqual(got, want) {
+		t.Errorf("%T of %d bytes: %#v, encoding/json: %#v", want, len(attachment), got, want)
+	}
+}
+
+// TestJSONDecodeLonePlaceholder: a value that is only a placeholder decodes as the base64
+// text of its attachment does, whatever takes it, and the result owns its bytes.
+func TestJSONDecodeLonePlaceholder(t *testing.T) {
+	for _, attachment := range [][]byte{nil, {}, {1, 2}, bytes.Repeat([]byte{0xa5}, 70000)} {
+		lonePlaceholder[[]byte](t, attachment)
+		lonePlaceholder[bin](t, attachment)
+		lonePlaceholder[jsonBytes](t, attachment)
+		lonePlaceholder[textBytes](t, attachment)
+		lonePlaceholder[string](t, attachment)
+		lonePlaceholder[any](t, attachment)
+		lonePlaceholder[*[]byte](t, attachment)
+		lonePlaceholder[[2]byte](t, attachment)
+		lonePlaceholder[[]int8](t, attachment)
+		lonePlaceholder[int](t, attachment)
+	}
+
+	a := Arguments{Values: raws(string(Placeholder(0))), Attachments: [][]byte{{1, 2}}}
+	got, err := JSON[bin](Limits{}).Decode(a)
+	if err != nil || len(got) != 2 {
+		t.Fatalf("%v %v", got, err)
+	}
+	got[0] = 9
+	if a.Attachments[0][0] != 1 {
+		t.Fatal("the result shares the bytes of the attachment")
+	}
+	// The reference counts against MaxEventBytes as every other one does.
+	value := string(Placeholder(0))
+	a = Arguments{Values: raws(value), Attachments: [][]byte{make([]byte, 100)}}
+	if _, err := JSON[[]byte](Limits{MaxEventBytes: len(value) + 100}).Decode(a); err != nil {
+		t.Fatal(err)
+	}
+	a.Values = raws("[" + value + "," + value + "]")
+	if _, err := JSON[[][]byte](Limits{MaxEventBytes: len(a.Values[0]) + 100}).Decode(a); !errors.Is(err, ErrTooLarge) {
 		t.Fatalf("%v", err)
 	}
 }

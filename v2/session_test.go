@@ -1143,19 +1143,55 @@ func TestInboundLimits(t *testing.T) {
 	t.Run("read of a message", func(t *testing.T) {
 		message := strings.NewReader(strings.Repeat("x", 4096))
 		ses := &session{srv: &Server{opts: Options{MaxEventBytes: 64}}, conn: oneMessage{r: message}}
-		_, data, err := ses.next()
+		_, data, r, err := ses.next()
 		require.NoError(t, err)
 		require.Len(t, data, 65)
+		require.NoError(t, r.Close())
+	})
+
+	// A message that its connection holds in one piece is lent, not read into a second buffer,
+	// and its reader is open until the caller has used it.
+	t.Run("message held by the connection", func(t *testing.T) {
+		held := &heldMessage{data: []byte(strings.Repeat("x", 4096))}
+		ses := &session{srv: &Server{opts: Options{MaxEventBytes: 64}}, conn: oneMessage{held: held}}
+		_, data, r, err := ses.next()
+		require.NoError(t, err)
+		require.Len(t, data, 65)
+		require.Same(t, &held.data[0], &data[0])
+		require.False(t, held.closed)
+		require.NoError(t, r.Close())
+		require.True(t, held.closed)
+
+		held = &heldMessage{data: []byte("2[]")}
+		ses = &session{srv: &Server{opts: Options{MaxEventBytes: math.MaxInt}}, conn: oneMessage{held: held}}
+		_, data, _, err = ses.next()
+		require.NoError(t, err)
+		require.Equal(t, "2[]", string(data))
 	})
 }
+
+// heldMessage is the reader of a message that its connection holds, as those of package
+// engineio are.
+type heldMessage struct {
+	io.Reader
+	data   []byte
+	closed bool
+}
+
+func (m *heldMessage) PacketData() []byte { return m.data }
+func (m *heldMessage) Close() error       { m.closed = true; return nil }
 
 // oneMessage is a connection with one message to read.
 type oneMessage struct {
 	engineConn
-	r io.Reader
+	r    io.Reader
+	held *heldMessage
 }
 
 func (c oneMessage) NextReader() (frame.Type, io.ReadCloser, error) {
+	if c.held != nil {
+		return frame.String, c.held, nil
+	}
 	return frame.String, io.NopCloser(c.r), nil
 }
 

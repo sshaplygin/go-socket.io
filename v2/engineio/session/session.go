@@ -325,6 +325,15 @@ func (r frameReader) Read(p []byte) (int, error) {
 
 func (r frameReader) Close() error { return r.s.fail(r.ReadCloser.Close()) }
 
+// PacketData returns the whole data of the message when its connection holds it, also after a
+// Read, else nil. It is valid until Close, and the caller must not change it.
+func (r frameReader) PacketData() []byte {
+	if p, ok := r.ReadCloser.(interface{ PacketData() []byte }); ok {
+		return p.PacketData()
+	}
+	return nil
+}
+
 type frameWriter struct {
 	io.WriteCloser
 	s *Session

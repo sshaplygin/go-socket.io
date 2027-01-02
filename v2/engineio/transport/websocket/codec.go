@@ -44,6 +44,11 @@ type Packet struct {
 // maxBytes must be positive and limits encoded contents, excluding WebSocket
 // headers. The result owns its bytes; errors never return partial contents.
 func Encode(p Packet, supportsBinary bool, maxBytes int) (frame.Type, []byte, error) {
+	return encode(p, supportsBinary, maxBytes, false)
+}
+
+// encode is Encode. With shared, the contents of a binary message are p.Data itself.
+func encode(p Packet, supportsBinary bool, maxBytes int, shared bool) (frame.Type, []byte, error) {
 	if maxBytes <= 0 {
 		return 0, nil, ErrInvalidLimit
 	}
@@ -59,6 +64,9 @@ func Encode(p Packet, supportsBinary bool, maxBytes int) (frame.Type, []byte, er
 			return 0, nil, ErrInvalidPacket
 		}
 		if supportsBinary {
+			if shared {
+				return frame.Binary, p.Data, nil
+			}
 			return frame.Binary, bytes.Clone(p.Data), nil
 		}
 		remaining := maxBytes - 1 // Binary prefix.
@@ -92,6 +100,12 @@ func Encode(p Packet, supportsBinary bool, maxBytes int) (frame.Type, []byte, er
 // their allocations. Results own their data; errors return the zero Packet.
 // As in the staged polling codec, base64 must be canonical and contain no whitespace.
 func Decode(messageType frame.Type, body []byte, maxBytes int) (Packet, error) {
+	return decode(messageType, body, maxBytes, false)
+}
+
+// decode is Decode. With owned, the caller gives body up, and the data of the packet is body
+// or a part of it, except that of the base64 fallback.
+func decode(messageType frame.Type, body []byte, maxBytes int, owned bool) (Packet, error) {
 	if maxBytes <= 0 {
 		return Packet{}, ErrInvalidLimit
 	}
@@ -100,7 +114,10 @@ func Decode(messageType frame.Type, body []byte, maxBytes int) (Packet, error) {
 	}
 	switch messageType {
 	case frame.Binary:
-		return Packet{Frame: frame.Binary, Type: packet.MESSAGE, Data: bytes.Clone(body)}, nil
+		if !owned {
+			body = bytes.Clone(body)
+		}
+		return Packet{Frame: frame.Binary, Type: packet.MESSAGE, Data: body}, nil
 	case frame.String:
 		if len(body) == 0 {
 			return Packet{}, ErrInvalidPacket
@@ -120,7 +137,11 @@ func Decode(messageType frame.Type, body []byte, maxBytes int) (Packet, error) {
 		if body[0] < '0' || body[0] > '6' || !utf8.Valid(body[1:]) {
 			return Packet{}, ErrInvalidPacket
 		}
-		return Packet{Frame: frame.String, Type: packet.Type(body[0] - '0'), Data: bytes.Clone(body[1:])}, nil
+		data := body[1:]
+		if !owned {
+			data = bytes.Clone(data)
+		}
+		return Packet{Frame: frame.String, Type: packet.Type(body[0] - '0'), Data: data}, nil
 	default:
 		return Packet{}, ErrInvalidPacket
 	}

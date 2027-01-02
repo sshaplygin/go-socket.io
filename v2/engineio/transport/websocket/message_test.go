@@ -7,6 +7,7 @@ import (
 	"io"
 	"net"
 	"os"
+	"runtime"
 	"sync"
 	"testing"
 	"time"
@@ -56,6 +57,72 @@ func TestMessageBothDirections(t *testing.T) {
 			if err := <-written; err != nil {
 				t.Fatal(err)
 			}
+		}
+	}
+}
+
+// TestReadSizes: a message is read whole at the sizes around the buffer that the header of
+// a frame makes the reader allocate, in one frame and in several, and a header that
+// announces more than its peer sends makes the reader allocate no more than that buffer and
+// about twice what has arrived.
+func TestReadSizes(t *testing.T) {
+	const limit = 64 << 20
+	reader := func(stream []byte) *messageConn {
+		c, err := newMessageConn(sourceConn{src: bytes.NewReader(stream)}, nil, false, limit, 0)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return c
+	}
+	pattern := func(n int) []byte {
+		data := make([]byte, n)
+		for i := range data {
+			data[i] = byte(i*7 + i>>8)
+		}
+		return data
+	}
+	for _, size := range []int{0, 1, 511, 512, 513, preallocated - 1, preallocated, preallocated + 1, 2 * preallocated, 5*preallocated + 3} {
+		want := pattern(size)
+		c := reader(peerFrames(true, ws.NewBinaryFrame(want)))
+		op, got, err := c.readMessage()
+		if err != nil || op != ws.OpBinary || !bytes.Equal(got, want) {
+			t.Fatalf("one frame of %d bytes: %v, %d bytes, %v", size, op, len(got), err)
+		}
+	}
+	for _, sizes := range [][]int{
+		{0, 1}, {1, 0}, {0, 0, 0}, {40000, 40000, 40000}, {preallocated, 1}, {1, preallocated},
+		{preallocated + 1, 3 * preallocated, 7}, {100, 2 * preallocated},
+	} {
+		var fs []ws.Frame
+		var want []byte
+		for i, size := range sizes {
+			part := pattern(size + i)[i:]
+			want = append(want, part...)
+			op := ws.OpContinuation
+			if i == 0 {
+				op = ws.OpBinary
+			}
+			fs = append(fs, ws.NewFrame(op, i == len(sizes)-1, part))
+		}
+		c := reader(peerFrames(true, fs...))
+		op, got, err := c.readMessage()
+		if err != nil || op != ws.OpBinary || !bytes.Equal(got, want) {
+			t.Fatalf("frames of %v bytes: %v, %d bytes, %v", sizes, op, len(got), err)
+		}
+	}
+
+	for _, sent := range []int{0, 1000, 3 * preallocated} {
+		stream := peerFrames(true, ws.NewBinaryFrame(make([]byte, limit)))
+		c := reader(stream[:len(stream)-limit+sent]) // the header, the mask and sent bytes
+		var before, after runtime.MemStats
+		runtime.ReadMemStats(&before)
+		_, _, err := c.readMessage()
+		runtime.ReadMemStats(&after)
+		if err == nil {
+			t.Fatalf("%d bytes of a frame of %d were read as a message", sent, limit)
+		}
+		if grown, most := after.TotalAlloc-before.TotalAlloc, uint64(preallocated+4*sent+64<<10); grown > most {
+			t.Fatalf("%d bytes of a frame of %d: %d bytes allocated, more than %d", sent, limit, grown, most)
 		}
 	}
 }

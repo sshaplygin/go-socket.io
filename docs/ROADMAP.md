@@ -2905,14 +2905,19 @@ the layout row of the module.
   from the auth payload; rooms; typed events `Message` (ack returns id and timestamp),
   `Typing`, `History` (ring buffer of 50 per room), `Presence` on join/leave; direct
   messages via the socket-id room; binary image attachment; graceful shutdown;
-  `/metrics` through `contrib/otel` and `otel/exporters/prometheus`.
+  `/metrics` through `contrib/otel` and `otel/exporters/prometheus`. Package `event` owns the
+  events, their limits and the codes of the refusals. A client reaches a room by `Join`, and the
+  name of its `socketio.Room` has a prefix, so nobody joins the room of a socket ID. `History` is
+  sent once to a client that joins, with the members; its messages have the name, type and size
+  of an image without the bytes, because a Node client takes at most 10 attachments of an event.
 - **Upstream parity**: the upstream chat connects with `io()`, so the parity check runs
   against the default namespace `/` and coexists with the richer `/chat` namespace on
   the same server; the two share no state (the default namespace has its own user
   counter, no rooms, no history, no `Auth`). Pinned source: `socketio/socket.io`
   commit `1eaa582d3b453e3e6f522300ed05b10da0a0799b`, directory
   `examples/chat/public` (`index.html`, `main.js`, `style.css`), vendored in
-  `_examples/chat/upstream/`.
+  `_examples/chat/upstream/` with the `LICENSE` of that commit and served at `/upstream/`; the
+  page asks for `/main.js`, which the server has there.
 - **Clients**: `index.html` with no build step on a pinned `socket.io-client@4` from
   CDN; Go CLI on `client/` and generic event descriptors; `cmd/load` (N Go clients,
   p50/p99 ack latency), with the documented error-first typed ack convention.
@@ -2936,15 +2941,19 @@ server on the default namespace with the upstream names and payloads: client to 
 `{username,message}`, `typing` and `stop typing` `{username}`; the sender is excluded
 from every broadcast. A CI test in the `examples` job (two Go clients, or a Node
 `socket.io-client` 4.x script) asserts this and diffs the vendored files against the
-pinned commit.
+pinned commit. `TestUpstreamParity` and `_examples/chat-test.mjs` assert the events, and
+`TestUpstreamFiles` compares the files, the script tag put back, with the Git blob IDs of the
+commit, which it records, so it needs no network.
 
 Acceptance: owner runs the single-server compose stack, opens two browser tabs,
 exchanges messages, sees typing and presence, uploads an image and verifies graceful
-shutdown; the owner also opens the vendored upstream client on the default namespace
+shutdown (`docker compose stop chat`); the owner also opens the vendored upstream client on the default namespace
 in two tabs and sees login count, join/leave, messages and typing as the upstream demo
-shows them, and confirms the parity CI test is green (the parity DoD line). Define the load rate as per-client (5000 messages/s total), fix message
-size, room/fan-out distribution and run duration, and record host/Go settings with
-latency, errors, queue peaks and memory; do not use an unspecified workload as a gate.
+shows them, and confirms the parity CI test is green (the parity DoD line). The load rate is
+per client (5000 messages/s total); the defaults of `cmd/load` fix the rest: 64 characters, rooms
+of 10 clients, each message to the other 9, and 30 s. Its report has the host and Go settings,
+latency, errors, queue peak and memory of the run, and `v2/CHANGELOG.md` the result; no workload
+is a gate.
 
 ## Stage 4b. Independent adapters: Redis and NATS
 

@@ -28,6 +28,7 @@ internal tests live beside the implementation they verify.
 | `v2/_examples/` | Applications on the v2 API, each a module of its own, listed in its `README.md`; the two Redis examples are written against the v1 API and do not build |
 | `v2/engineio/_examples/` | Engine.IO echo application in the v2 module |
 | `v2/_examples/admin/` | A server and the pinned Admin UI in Docker Compose; its own module |
+| `v2/_examples/chat/` | The realtime chat: `event/` has the events of its namespace `/chat`, `server/` the handlers and the options, `cmd/` a terminal client and a load client, `upstream/` the vendored client of the Socket.IO chat, which the default namespace serves; its own module |
 | `v2/_examples/observability/` | Chat on the v2 API with a collector, Jaeger and `/metrics`; its own module |
 
 ## Commands

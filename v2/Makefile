@@ -2,7 +2,7 @@
 # v2 module, where ./... leaves it out. The Redis examples are written against the v1 API and do not
 # build: they wait for the Redis adapter (stage 4b of docs/ROADMAP.md).
 EXAMPLES := $(filter-out _examples/redis-adapter%,$(patsubst %/go.mod,%,$(wildcard _examples/*/go.mod))) engineio/_examples
-# Those with a copy of chat.go and of lifecycle.go.
+# Those with a copy of chat.go, the chat of the default namespace, and of lifecycle.go.
 CHAT_EXAMPLES := $(filter $(EXAMPLES),$(patsubst %/chat.go,%,$(wildcard _examples/*/chat.go)))
 LIFECYCLE_EXAMPLES := $(patsubst %/lifecycle.go,%,$(wildcard _examples/*/lifecycle.go))
 EXPERIMENTS := $(patsubst %/go.mod,%,$(wildcard _experiments/*/go.mod))

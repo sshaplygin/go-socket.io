@@ -10,6 +10,15 @@ are recorded in Git commits and PRs; see the [contribution policy](../CONTRIBUTI
 
 ### Added
 
+- `_examples/chat` (roadmap stage 3): a chat on the namespace `/chat` with a nickname in the credentials, rooms,
+  a history of 50 messages per room, presence, typing, direct messages and images, a page without a build step,
+  a client for the terminal and Docker Compose with a collector and Jaeger. Its default namespace serves the chat
+  client of `socketio/socket.io` at commit `1eaa582d`, byte for byte but for one script tag. `make examples`
+  tests both with the Go client and with `socket.io-client` 4.8.4.
+  `cmd/load` with 500 clients in rooms of 10, each sending 10 messages of 64 characters a second for 30 s:
+  150 000 messages answered, 1 350 000 of 1 350 000 delivered, latency of the acknowledgement p50 1.3 ms and p99
+  8.5 ms, no write buffer overflow, at most 72 messages queued for all clients, 57 MiB resident. One run, client
+  and server on one Apple M1 Max, macOS 26.7.3, Go 1.26.0 darwin/arm64, GOMAXPROCS 2 and 1, load average 5.
 - `engineio.Options.RequestBodyTimeout` (roadmap 2.4): when positive, it replaces the `RequestBodyTimeout` of
   the server's polling transport, so a longer or shorter limit for the body of a polling POST needs no list
   of transports. Zero keeps the transport value, 30 s by default; `Normalize` rejects a negative value and

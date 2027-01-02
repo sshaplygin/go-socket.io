@@ -1,0 +1,36 @@
+# The chat with the memory adapter, and the backend of its traces: the server sends them to the collector,
+# which passes them on to Jaeger. CHAT_PORT and JAEGER_PORT move the two ports of the host.
+name: go-socket-io-chat
+services:
+  chat:
+    build:
+      context: ../.. # v2/, whose modules the example replaces
+      dockerfile_inline: |
+        FROM golang:1.27.1-alpine AS build
+        ENV CGO_ENABLED=0
+        WORKDIR /src
+        COPY . .
+        RUN go build -C _examples/chat -o /app/chat .
+        FROM scratch
+        COPY --from=build /app/chat /chat
+        ENTRYPOINT ["/chat"]
+    command: ["-addr=0.0.0.0:8090"]
+    environment:
+      OTEL_EXPORTER_OTLP_ENDPOINT: http://collector:4318
+      SOCKETIO_LOG_LEVEL: # that of the shell, if it is set
+    ports:
+      - "127.0.0.1:${CHAT_PORT:-8090}:8090"
+    stop_grace_period: 30s # longer than the shutdown, which waits 10 s for clients that fetch nothing
+    depends_on:
+      - collector
+  collector:
+    image: otel/opentelemetry-collector:0.167.0
+    command: ["--config=/etc/collector.yaml"]
+    volumes:
+      - ../observability/collector.yaml:/etc/collector.yaml:ro
+    depends_on:
+      - jaeger
+  jaeger:
+    image: jaegertracing/jaeger:2.23.0
+    ports:
+      - "127.0.0.1:${JAEGER_PORT:-16687}:16686" # the UI and its API

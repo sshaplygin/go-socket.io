@@ -281,6 +281,23 @@ func TestRoomOfAnID(t *testing.T) {
 	}
 }
 
+// TestLeave: who has left a room gets nothing of it any more.
+func TestLeave(t *testing.T) {
+	ctx := bounded(t)
+	url := start(ctx, t)
+	alice, _ := enter(ctx, t, url, "alice")
+	bob, _ := enter(ctx, t, url, "bob")
+	ask(alice, event.Join, "lobby")
+	ask(bob, event.Join, "lobby")
+	next[event.RoomHistory](bob)
+	ask(bob, event.Leave, "lobby")
+	ask(alice, event.Message, event.Post{Room: "lobby", Text: "to the room"})
+	ask(alice, event.Direct, event.DirectPost{To: bob.ID(), Text: "to bob"})
+	if got := next[event.Delivery](bob); got.Text != "to bob" {
+		t.Errorf("got %+v", got)
+	}
+}
+
 // TestNickname: the server refuses a client without a nickname and says why.
 func TestNickname(t *testing.T) {
 	ctx := bounded(t)

@@ -338,10 +338,15 @@ func (s *site) stop() {
 // begin runs the program in the room lobby. The result types a line.
 func begin(t *testing.T, url string) (out queue, enter func(line string)) {
 	t.Helper()
+	return beginWith(t, func(in io.Reader, out io.Writer) error { return run(t.Context(), in, out, url, "gopher", "lobby") })
+}
+
+func beginWith(t *testing.T, run func(io.Reader, io.Writer) error) (out queue, enter func(line string)) {
+	t.Helper()
 	in, keyboard := io.Pipe()
 	out = make(queue, 1024)
 	ended := make(chan error, 1)
-	go func() { ended <- run(t.Context(), in, out, url, "gopher", "lobby") }()
+	go func() { ended <- run(in, out) }()
 	t.Cleanup(func() {
 		_ = keyboard.Close()
 		if err := <-ended; err != nil {
@@ -476,6 +481,64 @@ func TestJoinWithoutAnswer(t *testing.T) {
 	enter("hello")
 	out.until(t, "* sent at")
 	expect(t, seen, "join lobby", "join other", "join other", "message to other")
+}
+
+// TestJoinAgain: the name of the room has bytes that are no UTF-8, and the program knows the room when the user
+// asks for it again. The server sends the History once, and the input goes on.
+func TestJoinAgain(t *testing.T) {
+	_, url := start(t)
+	out, enter := begin(t, url)
+	out.until(t, "* you are in lobby")
+	enter("/join caf\xe9\xff")
+	out.until(t, "* you are in caf\ufffd\ufffd with 0 others")
+	enter("/join caf\xe9\xff")
+	enter("hello")
+	out.until(t, "* sent at")
+}
+
+// TestNoHistory: a server that accepts each Join without a History does not stop the input.
+func TestNoHistory(t *testing.T) {
+	seen := make(chan string, 16)
+	site := newSite(t)
+	site.start(answers(seen, func(int, *socketio.Socket) error { return nil }))
+	out, enter := beginWith(t, func(in io.Reader, out io.Writer) error {
+		return runWithin(t.Context(), in, out, site.url, "gopher", "lobby", bounds{history: time.Millisecond})
+	})
+	out.until(t, "* you are in lobby")
+	enter("hello")
+	out.until(t, "* sent at")
+	enter("/join other")
+	out.until(t, "* you are in other")
+	enter("hello")
+	out.until(t, "* sent at")
+	expect(t, seen, "join lobby", "message to lobby", "join other", "leave lobby", "message to other")
+
+	site.stop()
+	out.until(t, "* disconnected")
+	site.start(answers(seen, func(int, *socketio.Socket) error { return nil }))
+	out.until(t, "* you are in other")
+	enter("hello")
+	out.until(t, "* sent at")
+	expect(t, seen, "join other", "message to other")
+}
+
+// TestDisconnectedWhileJoining: the server disconnects the client in place of an answer to its first Join, and
+// the program ends.
+func TestDisconnectedWhileJoining(t *testing.T) {
+	site := newSite(t)
+	site.start(answers(make(chan string, 16), func(_ int, s *socketio.Socket) error { return s.Disconnect() }))
+	silent, keyboard := io.Pipe()
+	defer func() { _ = keyboard.Close() }()
+	ended := make(chan error, 1)
+	go func() { ended <- run(t.Context(), silent, make(queue, 1024), site.url, "gopher", "lobby") }()
+	select {
+	case err := <-ended:
+		if err == nil || !strings.Contains(err.Error(), "disconnected the client") {
+			t.Errorf("got %v", err)
+		}
+	case <-time.After(deadline):
+		t.Fatal("the program does not end")
+	}
 }
 
 // ownID returns the socket ID of the program, which /who shows.

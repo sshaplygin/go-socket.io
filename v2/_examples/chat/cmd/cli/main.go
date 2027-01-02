@@ -83,26 +83,36 @@ func (t terminal) Write(line []byte) (int, error) {
 	return len(line), nil
 }
 
+// bounds are how long the program waits for the server.
+type bounds struct {
+	history time.Duration // for the History of a Join that is answered
+}
+
 type chat struct {
-	cl  *client.Client
-	out *log.Logger             // of a terminal
-	end context.CancelCauseFunc // ends the program
+	cl     *client.Client
+	out    *log.Logger             // of a terminal
+	end    context.CancelCauseFunc // ends the program
+	bounds bounds
 
 	mu sync.Mutex // the handlers of the events run beside the commands
 	// conn is the context of the last connection whose Join was answered. It is done when the connection is
 	// lost, and the client refuses to send an event with it then. With another context the event would wait
 	// for the next connection and come before the Join of that one.
 	conn   context.Context
-	room   string // that of the last History: each connection begins with its Join
+	room   string // the one that the program has shown last: each connection begins with its Join
 	member bool   // the server has accepted the last Join of room
 	users  map[socketio.SocketID]event.User
-	moved  chan struct{} // closed at the next History, or when the first Join of a connection is refused
+	moved  chan struct{} // closed by the next enter, and then nil
 }
 
 // run is in the chat until ctx is done, the input ends, or the server refuses or disconnects the client.
 // When the connection is lost, the client connects again and returns to the room. What is typed meanwhile is
 // refused.
 func run(ctx context.Context, in io.Reader, out io.Writer, addr, nickname, room string) error {
+	return runWithin(ctx, in, out, addr, nickname, room, bounds{history: 2 * time.Second})
+}
+
+func runWithin(ctx context.Context, in io.Reader, out io.Writer, addr, nickname, room string, b bounds) error {
 	auth, err := json.Marshal(event.Credentials{Nickname: nickname})
 	if err != nil {
 		return err
@@ -116,7 +126,7 @@ func run(ctx context.Context, in io.Reader, out io.Writer, addr, nickname, room 
 	defer end(nil)
 	defer context.AfterFunc(ctx, func() { _ = cl.Close() })() // so that no command waits for an answer
 	entered := make(chan struct{})
-	c := &chat{cl: cl, out: log.New(terminal{out}, "", 0), end: end, room: room, moved: entered}
+	c := &chat{cl: cl, out: log.New(terminal{out}, "", 0), end: end, bounds: b, room: valid(room), moved: entered}
 	if err := c.handle(); err != nil {
 		return err
 	}
@@ -224,6 +234,10 @@ func (c *chat) handle() error {
 		c.out.Printf("* connected as %s", cl.ID())
 		c.mu.Lock()
 		room := c.room
+		if c.moved == nil {
+			c.moved = make(chan struct{})
+		}
+		moved := c.moved
 		c.mu.Unlock()
 		_, err := event.Join.EmitWithAck(ctx, cl, room)
 		if refused := new(socketio.AckError); errors.As(err, &refused) { // the user can go to another room
@@ -233,10 +247,15 @@ func (c *chat) handle() error {
 			c.enter(ctx, room, false, nil)
 			return nil
 		}
-		if err != nil && ctx.Err() == nil { // otherwise the client connects again
-			c.end(err)
+		if ctx.Err() != nil { // OnDisconnect follows, which it does not after an error
+			return nil
 		}
-		return err // without one the History follows
+		if err != nil {
+			c.end(err)
+			return err
+		}
+		go c.settle(ctx, room, moved) // the handler of the History runs after this function
+		return nil
 	})
 	c.cl.OnDisconnect(func(_ context.Context, _ *client.Client, reason string) {
 		c.out.Printf("* disconnected: %s", reason)
@@ -375,6 +394,7 @@ func (c *chat) sent(r event.Receipt, err error) error {
 // join goes to another room and then leaves the old one. When the connection is lost meanwhile, the next one
 // begins with the room that the program shows, and the client is in no other.
 func (c *chat) join(ctx context.Context, room string) error {
+	room = valid(room)
 	moved := make(chan struct{})
 	c.mu.Lock()
 	old, member := c.room, c.member
@@ -387,16 +407,33 @@ func (c *chat) join(ctx context.Context, room string) error {
 	if _, err := event.Join.EmitWithAck(ctx, c.cl, room); err != nil {
 		return c.answered(err)
 	}
-	select {
-	case <-moved: // the History came before the answer, but its handler runs beside this function
-	case <-ctx.Done():
+	c.settle(ctx, room, moved)
+	if ctx.Err() != nil || !member {
 		return ctx.Err()
-	}
-	if !member {
-		return nil
 	}
 	_, err := event.Leave.EmitWithAck(ctx, c.cl, old)
 	return c.answered(err)
+}
+
+// valid returns s as the JSON of an event has it, with U+FFFD for each byte that is no UTF-8. The server calls a
+// room so, and the program compares the name with what the user types.
+func valid(s string) string { return string([]rune(s)) }
+
+// settle waits until the program is in the room of a Join that the server has accepted. The History came before
+// the answer, but its handler runs beside this function. A server sends no History to a client that is in the
+// room already, so the wait has a bound: the program is in the room then, and does not know the others.
+func (c *chat) settle(ctx context.Context, room string, moved chan struct{}) {
+	select {
+	case <-moved:
+	case <-ctx.Done():
+	case <-time.After(c.bounds.history):
+		c.mu.Lock()
+		defer c.mu.Unlock()
+		if c.moved == moved && ctx.Err() == nil {
+			c.out.Printf("* you are in %s, and the server does not tell who else is", room)
+			c.enter(ctx, room, true, nil)
+		}
+	}
 }
 
 // answered returns err, the error of a Join or a Leave, and ends the program when there was no answer on a

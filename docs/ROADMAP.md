@@ -2947,7 +2947,8 @@ from every broadcast. A CI test in the `examples` job (two Go clients, or a Node
 `socket.io-client` 4.x script) asserts this and diffs the vendored files against the
 pinned commit. `TestUpstreamParity` and `_examples/chat-test.mjs` assert the events, and
 `TestUpstreamFiles` compares the files, the script tag put back, with the Git blob IDs of the
-commit, which it records, so it needs no network.
+commit, which it records, so it needs no network. `chat-test.mjs` also runs the script of
+`index.html` in Node, without a browser.
 
 Acceptance: owner runs the single-server compose stack, opens two browser tabs,
 exchanges messages, sees typing and presence, uploads an image and verifies graceful

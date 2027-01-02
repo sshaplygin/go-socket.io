@@ -85,7 +85,8 @@ make examples        # vet, format, lint and tests of every example
 websocket and with the upgrade, and ends it with SIGTERM, when a client over polling has a message that it has
 not fetched. It then starts each example again with such a client that never fetches its message: the example
 ends with status 0 after the 10 seconds of its shutdown and a warning. It also checks `/ready` of
-`graceful-shutdown`, the profiles of `pprof` and the namespace `/chat` of `chat`. For one example:
+`graceful-shutdown`, the profiles of `pprof`, and the namespace `/chat` of `chat` with the script of its page, which it
+runs without a browser. For one example:
 
 ```sh
 node v2/_examples/chat-test.mjs v2/_examples/gin-gonic

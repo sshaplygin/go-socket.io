@@ -10,6 +10,8 @@ import (
 	"net/http/httptest"
 	"runtime"
 	"strings"
+	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -19,8 +21,12 @@ import (
 	"github.com/sshaplygin/go-socket.io/v2/_examples/chat/server"
 )
 
-// start starts the server of the chat with its metrics. Each session has a queue of groups messages.
-func start(t *testing.T, groups int) (url string) {
+// deadline is only how long a failed test waits.
+const deadline = 5 * time.Minute
+
+// start starts the server of the chat with its metrics. Each session has a queue of groups messages. between runs
+// once, after the first answer with the metrics and before the second one.
+func start(t *testing.T, groups int, between func()) (url string) {
 	t.Helper()
 	telemetry, err := server.NewTelemetry(t.Context())
 	if err != nil {
@@ -28,6 +34,7 @@ func start(t *testing.T, groups int) (url string) {
 	}
 	options := server.Options(server.NewLogger(t.Output()), telemetry)
 	options.OutboundQueueGroups = groups
+	options.Engine.PingInterval = time.Hour // a client that reads nothing stays until its queue is full
 	srv, err := socketio.NewServer(options)
 	if err != nil {
 		t.Fatal(err)
@@ -37,11 +44,18 @@ func start(t *testing.T, groups int) (url string) {
 	}
 	mux := http.NewServeMux()
 	mux.Handle("/socket.io/", srv)
-	mux.Handle("/metrics", telemetry.Metrics)
+	var scrapes atomic.Int32
+	var once sync.Once
+	mux.HandleFunc("/metrics", func(w http.ResponseWriter, r *http.Request) {
+		if scrapes.Add(1) > 1 {
+			once.Do(between)
+		}
+		telemetry.Metrics.ServeHTTP(w, r)
+	})
 	ts := httptest.NewServer(mux)
 	t.Cleanup(ts.Close)
 	t.Cleanup(func() { // Shutdown waits for the functions of the server, which write to the log of the test
-		end, cancel := context.WithTimeout(context.Background(), time.Minute)
+		end, cancel := context.WithTimeout(context.Background(), deadline)
 		defer cancel()
 		if err := srv.Shutdown(end); err != nil {
 			t.Errorf("shutdown: %v", err)
@@ -52,10 +66,10 @@ func start(t *testing.T, groups int) (url string) {
 
 // TestLoad: every message of a small run is answered, reaches the others in the room and is in the report.
 func TestLoad(t *testing.T) {
-	url := start(t, 0)
+	url := start(t, 0, func() {})
 
 	// 12 clients in rooms of 5, 5 and 2, each with 10 messages.
-	r, err := run(t.Context(), config{addr: url, clients: 12, roomSize: 5, rate: 50, size: 64, duration: 200 * time.Millisecond, settle: time.Minute})
+	r, err := run(t.Context(), config{addr: url, clients: 12, roomSize: 5, rate: 50, size: 64, duration: 200 * time.Millisecond, settle: deadline, metrics: deadline})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -77,7 +91,7 @@ func TestLoad(t *testing.T) {
 	}
 
 	// The clients end in the background, and nothing of the program remains.
-	for end := time.Now().Add(time.Minute); ; time.Sleep(time.Millisecond) {
+	for end := time.Now().Add(deadline); ; time.Sleep(time.Millisecond) {
 		stacks := make([]byte, 1<<20)
 		stacks = stacks[:runtime.Stack(stacks, true)]
 		if !bytes.Contains(stacks, []byte("/cmd/load.(")) {
@@ -90,12 +104,12 @@ func TestLoad(t *testing.T) {
 }
 
 // silent joins a room of the chat over polling and then polls no more, so what the server sends to it waits.
-func silent(t *testing.T, url, room string) {
+func silent(ctx context.Context, t *testing.T, url, room string) {
 	t.Helper()
 	url += "/socket.io/?EIO=4&transport=polling"
 	request := func(method, body string) string {
 		t.Helper()
-		req, err := http.NewRequestWithContext(t.Context(), method, url, strings.NewReader(body))
+		req, err := http.NewRequestWithContext(ctx, method, url, strings.NewReader(body))
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -115,33 +129,65 @@ func silent(t *testing.T, url, room string) {
 		t.Fatal(err)
 	}
 	url += "&sid=" + open.SID
-	request(http.MethodPost, `40/chat,{"nickname":"silent"}`)
-	request(http.MethodPost, `42/chat,["join","`+room+`"]`)
-	for !strings.Contains(request(http.MethodGet, ""), `["history",`) {
+	ask := func(packet, answer string) {
+		t.Helper()
+		request(http.MethodPost, packet)
+		for !strings.Contains(request(http.MethodGet, ""), answer) {
+		}
 	}
+	ask(`40/chat,{"nickname":"silent"}`, `40/chat,{"sid":`) // the server ignores an event before its answer
+	ask(`42/chat,["join","`+room+`"]`, `42/chat,["history",`)
 }
 
-// TestPeaks: the report has an overflow that the server has counted during the run and the messages that it
-// has queued and not written. A client that reads nothing makes both.
+// TestPeaks: the report has an overflow that the server has counted during the run, and the messages that it has
+// queued and not written. A client that reads nothing makes both. What it gets comes from a client that waits for
+// each answer, and the client of the load sends one message, so no other queue can be full.
 func TestPeaks(t *testing.T) {
 	const queue = 64
-	url := start(t, queue)
-	silent(t, url, room(0, 2))
-	r, err := run(t.Context(), config{addr: url, clients: 2, roomSize: 2, rate: 500, size: 1, duration: 400 * time.Millisecond, settle: time.Minute})
+	ctx, cancel := context.WithTimeout(t.Context(), deadline)
+	defer cancel()
+	var fill func()
+	url := start(t, queue, func() { fill() })
+
+	peer, err := (&load{result: result{config: config{addr: url, roomSize: 1}, failures: map[string]int{}}}).client(0)
 	if err != nil {
 		t.Fatal(err)
 	}
-	// The 400 messages do not fit in the queue of the third client, and no session has more than a full queue.
-	if r.server == nil || r.server.overflows < 1 || r.server.queued < queue/2 || r.server.queued > 3*queue {
-		t.Errorf("the metrics of the server are %+v", r.server)
+	defer func() { _ = peer.Close() }()
+	if err := peer.Connect(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := event.Join.EmitWithAck(ctx, peer, "wall"); err != nil {
+		t.Fatal(err)
+	}
+	silent(ctx, t, url, "wall")
+	var sent atomic.Int64
+	fill = func() { // one message more than the server can hold for the silent client, whose writer has up to a queue
+		for range 2*queue + 1 {
+			if _, err := event.Message.EmitWithAck(ctx, peer, event.Post{Room: "wall", Text: "x"}); err != nil {
+				t.Errorf("message %d: %v", sent.Load(), err)
+				return
+			}
+			sent.Add(1)
+		}
+	}
+
+	r, err := run(ctx, config{addr: url, clients: 1, roomSize: 1, rate: 1, size: 1, duration: time.Millisecond, settle: deadline, metrics: deadline})
+	if err != nil {
+		t.Fatal(err)
+	}
+	// The silent client had at least a full queue and at most all messages. The rest is for what the counters,
+	// which the server reads one after another, are off.
+	if p := r.server; p == nil || p.overflows != 1 || p.queued < queue/2 || p.queued > float64(sent.Load()+queue/2) {
+		t.Errorf("%d messages, the metrics of the server are %+v, failures %v", sent.Load(), p, r.failures)
 	}
 }
 
 // TestLatency: the latency counts from the time at which the message was due, and not from its start.
 func TestLatency(t *testing.T) {
-	ctx, cancel := context.WithTimeout(t.Context(), time.Minute)
+	ctx, cancel := context.WithTimeout(t.Context(), deadline)
 	defer cancel()
-	l := &load{result: result{config: config{addr: start(t, 0), roomSize: 1}, failures: map[string]int{}}}
+	l := &load{result: result{config: config{addr: start(t, 0, func() {}), roomSize: 1}, failures: map[string]int{}}}
 	cl, err := l.client(0)
 	if err != nil {
 		t.Fatal(err)

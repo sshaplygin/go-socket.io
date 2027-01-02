@@ -41,6 +41,7 @@ type config struct {
 	size     int     // characters of a message
 	duration time.Duration
 	settle   time.Duration // how long to wait for messages that have not arrived after the last answer
+	metrics  time.Duration // how long to wait for the metrics of the server, each time
 }
 
 func main() {
@@ -52,7 +53,7 @@ func main() {
 	flag.IntVar(&c.size, "size", 64, "characters of a message")
 	flag.DurationVar(&c.duration, "duration", 30*time.Second, "time in which messages are sent")
 	flag.Parse()
-	c.settle = 10 * time.Second
+	c.settle, c.metrics = 10*time.Second, 5*time.Second
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
 	r, err := run(ctx, c)
@@ -97,7 +98,7 @@ func run(ctx context.Context, c config) (*result, error) {
 	}
 
 	// The metrics are of the whole process, so they are those of the run only when nobody else uses it.
-	first, err := scrape(ctx, c.addr)
+	first, err := c.scrape(ctx)
 	if err == nil {
 		l.server = &peaks{}
 		l.server.add(first, first)
@@ -108,7 +109,7 @@ func run(ctx context.Context, c config) (*result, error) {
 	go func() {
 		defer close(watched)
 		if l.server != nil {
-			l.server.watch(watching, c.addr, first)
+			l.server.watch(watching, c, first)
 		}
 	}()
 
@@ -120,7 +121,7 @@ func run(ctx context.Context, c config) (*result, error) {
 	unwatch()
 	<-watched
 	if l.server != nil {
-		if last, err := scrape(context.WithoutCancel(ctx), c.addr); err == nil {
+		if last, err := c.scrape(context.WithoutCancel(ctx)); err == nil {
 			l.server.add(first, last)
 		} else {
 			l.failed(err)
@@ -287,10 +288,10 @@ type metrics map[string]float64
 // series is a line of the text format. The labels are only read where a part of the series counts.
 var series = regexp.MustCompile(`(?m)^(\w+)(?:\{(.*)\})? (\S+)$`)
 
-func scrape(ctx context.Context, addr string) (metrics, error) {
-	ctx, cancel := context.WithTimeout(ctx, 5*time.Second)
+func (c config) scrape(ctx context.Context) (metrics, error) {
+	ctx, cancel := context.WithTimeout(ctx, c.metrics)
 	defer cancel()
-	req, err := http.NewRequestWithContext(ctx, http.MethodGet, strings.TrimSuffix(addr, "/")+"/metrics", nil)
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, strings.TrimSuffix(c.addr, "/")+"/metrics", nil)
 	if err != nil {
 		return nil, err
 	}
@@ -321,13 +322,13 @@ func scrape(ctx context.Context, addr string) (metrics, error) {
 	return m, nil
 }
 
-func (p *peaks) watch(ctx context.Context, addr string, first metrics) {
+func (p *peaks) watch(ctx context.Context, c config, first metrics) {
 	tick := time.NewTicker(time.Second)
 	defer tick.Stop()
 	for {
 		select {
 		case <-tick.C:
-			if now, err := scrape(ctx, addr); err == nil {
+			if now, err := c.scrape(ctx); err == nil {
 				p.add(first, now)
 			}
 		case <-ctx.Done():

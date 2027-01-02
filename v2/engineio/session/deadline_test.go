@@ -3,6 +3,9 @@ package session
 import (
 	"io"
 	"log/slog"
+	"net/http"
+	"net/http/httptest"
+	"strings"
 	"sync/atomic"
 	"testing"
 	"testing/synctest"
@@ -11,6 +14,7 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"github.com/sshaplygin/go-socket.io/v2/engineio/frame"
+	"github.com/sshaplygin/go-socket.io/v2/engineio/internal"
 	"github.com/sshaplygin/go-socket.io/v2/engineio/internal/logtest"
 	"github.com/sshaplygin/go-socket.io/v2/engineio/internal/wallstep"
 	"github.com/sshaplygin/go-socket.io/v2/engineio/packet"
@@ -163,8 +167,17 @@ func TestSessionDeadlineClassification(t *testing.T) {
 	}
 }
 
+// postDeadline is a ResponseWriter that keeps the read deadline of the request.
+type postDeadline struct {
+	*httptest.ResponseRecorder
+	read time.Time
+}
+
+func (w *postDeadline) SetReadDeadline(d time.Time) error { w.read = d; return nil }
+
 // TestSessionDeadlineClockStep: a step of the system clock does not move the read deadline of the
-// session, and so not the reason of a session whose read fails.
+// session: neither the reason of a session whose read fails nor the bound of a POST that the server
+// gives to the connection of an application.
 func TestSessionDeadlineClockStep(t *testing.T) {
 	const passed, ahead = -time.Second, time.Hour
 	for _, tc := range []struct {
@@ -199,6 +212,13 @@ func TestSessionDeadlineClockStep(t *testing.T) {
 			_, _, err := s.NextReader()
 			require.Error(t, err)
 			require.Equal(t, tc.reason, closeRecord(t, rec)["reason"])
+		})
+		t.Run(tc.name+"/POST", func(t *testing.T) {
+			s := newTestSession(t, &handlerConn{}, "app")
+			set(t, s)
+			w := &postDeadline{ResponseRecorder: httptest.NewRecorder()}
+			internal.BoundPost(s, w, httptest.NewRequest(http.MethodPost, "/", strings.NewReader("4a")))
+			require.InDelta(t, tc.left, time.Until(w.read), float64(time.Minute))
 		})
 	}
 }

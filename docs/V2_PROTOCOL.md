@@ -241,6 +241,11 @@ described in [PROTOCOL.md](PROTOCOL.md#engineio-protocol-v3).
   session refuses can end later than `ReadTimeout` by the time that its head took. Over HTTP/2 the answer
   leaves at once, and a bound ends its own stream only.
 
+  On a transport of the application the server bounds the body of each POST of a session, whether the
+  connection serves requests (`http.Handler`) or not: by the read deadline that the session has when the
+  POST comes, or by `ReadTimeout` when that is earlier. It does not do so for a connection that can be
+  paused (`session.Pauser`), which has to bound its requests itself, as polling does.
+
   A middleware can replace `Request.Body` with one that ends before the request does. The POST is then
   accepted, and the rest of the request has `RequestBodyTimeout` and the read deadline of the session.
 

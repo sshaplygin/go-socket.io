@@ -250,19 +250,78 @@ type bodyDeadline struct {
 
 func (w *bodyDeadline) SetReadDeadline(d time.Time) error { w.read = d; return nil }
 
-// TestPostToConnWithoutHandler: nobody reads the body of a POST for a session whose connection serves
-// no requests, as on a transport of an application, so the request has a read deadline when the server
-// returns: net/http reads on.
-func TestPostToConnWithoutHandler(t *testing.T) {
-	app := appTransport{func(*http.Request) (transport.Conn, error) { return newAppConn(nil), nil }}
-	srv := engineio.NewServer(&engineio.Options{Transports: []transport.Transport{app}, PingInterval: time.Hour, PingTimeout: time.Hour})
-	defer func() { _ = srv.Close() }()
-	srv.ServeHTTP(httptest.NewRecorder(), httptest.NewRequest(http.MethodGet, "/?EIO=4&transport=app", nil))
-	conn, err := srv.Accept()
-	require.NoError(t, err)
+// servingConn is an appConn that serves requests, and returns before the end of their body.
+type servingConn struct {
+	*appConn
+	deadline time.Time // that of the last request when the connection got it
+}
 
-	w := &bodyDeadline{ResponseRecorder: httptest.NewRecorder()}
-	srv.ServeHTTP(w, httptest.NewRequest(http.MethodPost, "/?EIO=4&transport=app&sid="+conn.ID(), strings.NewReader("4a")))
-	require.Equal(t, http.StatusOK, w.Code)
-	require.InDelta(t, 2*time.Hour, time.Until(w.read), float64(time.Minute))
+func (c *servingConn) ServeHTTP(w http.ResponseWriter, _ *http.Request) {
+	c.deadline = w.(*bodyDeadline).read
+}
+
+// pausableConn is a servingConn that can be paused. As on polling, the request that opens the session
+// returns once OPEN is written.
+type pausableConn struct {
+	*servingConn
+	opened chan struct{}
+}
+
+func newPausableConn(c *servingConn) pausableConn {
+	opened := make(chan struct{})
+	c.write = func(pt packet.Type) error {
+		if pt == packet.OPEN {
+			close(opened)
+		}
+		return nil
+	}
+	return pausableConn{c, opened}
+}
+
+func (pausableConn) Pause()  {}
+func (pausableConn) Resume() {}
+func (c pausableConn) ServeHTTP(w http.ResponseWriter, r *http.Request) {
+	<-c.opened
+	c.servingConn.ServeHTTP(w, r)
+}
+
+// TestPostToAppConn: a POST for a session on a transport of an application has the read deadline of the
+// session before the connection gets it, also when that serves no requests: net/http reads on when
+// the server has returned. A connection that can be paused bounds its requests itself, as polling
+// does, and a GET has no deadline.
+func TestPostToAppConn(t *testing.T) {
+	serving := &servingConn{appConn: newAppConn(nil)}
+	paused := &servingConn{appConn: newAppConn(nil)}
+	for _, tc := range []struct {
+		name, method string
+		conn         transport.Conn
+		serves       *servingConn // nil when conn serves no requests
+		bound        bool
+	}{
+		{"POST, no handler", http.MethodPost, newAppConn(nil), nil, true},
+		{"POST, handler", http.MethodPost, serving, serving, true},
+		{"GET, handler", http.MethodGet, serving, serving, false},
+		{"POST, handler that can be paused", http.MethodPost, newPausableConn(paused), paused, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			app := appTransport{func(*http.Request) (transport.Conn, error) { return tc.conn, nil }}
+			srv := engineio.NewServer(&engineio.Options{Transports: []transport.Transport{app}, PingInterval: time.Hour, PingTimeout: time.Hour})
+			defer func() { _ = srv.Close() }()
+			srv.ServeHTTP(&bodyDeadline{ResponseRecorder: httptest.NewRecorder()}, httptest.NewRequest(http.MethodGet, "/?EIO=4&transport=app", nil))
+			conn, err := srv.Accept()
+			require.NoError(t, err)
+
+			w := &bodyDeadline{ResponseRecorder: httptest.NewRecorder()}
+			srv.ServeHTTP(w, httptest.NewRequest(tc.method, "/?EIO=4&transport=app&sid="+conn.ID(), strings.NewReader("4a")))
+			require.Equal(t, http.StatusOK, w.Code)
+			if tc.bound {
+				require.InDelta(t, 2*time.Hour, time.Until(w.read), float64(time.Minute))
+			} else {
+				require.Zero(t, w.read)
+			}
+			if tc.serves != nil {
+				require.Equal(t, w.read, tc.serves.deadline)
+			}
+		})
+	}
 }

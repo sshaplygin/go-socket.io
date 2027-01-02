@@ -145,6 +145,10 @@ func init() {
 		h, _ := conn.(http.Handler)
 		return h, transport
 	}
+	internal.BoundPost = func(s io.Closer, w http.ResponseWriter, r *http.Request) {
+		// It fails only on a connection that has ended.
+		_ = internal.BoundBody(w, r, time.Time{}, s.(*Session).readDeadline())
+	}
 }
 
 // New creates a session over conn. log receives errors the session cannot

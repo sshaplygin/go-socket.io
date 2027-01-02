@@ -193,10 +193,15 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	// of one moment.
 	conn, current := internal.Serving(reqSession)
 	if current == reqTransport && reqTransport != "websocket" {
+		// Only polling bounds the body of a POST itself. The connection of an application can serve no
+		// requests, or return before the end of the body.
+		if r.Method == http.MethodPost {
+			if _, polls := conn.(session.Pauser); !polls {
+				internal.BoundPost(reqSession, w, r)
+			}
+		}
 		if conn != nil {
 			conn.ServeHTTP(w, r)
-		} else {
-			s.boundBody(w, r) // nothing reads it
 		}
 		return
 	}

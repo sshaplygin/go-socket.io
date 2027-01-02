@@ -6,7 +6,6 @@ import (
 	"io"
 	"net"
 	"net/http"
-	"net/http/httptest"
 	"net/url"
 	"strings"
 	"sync"
@@ -16,6 +15,7 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"github.com/sshaplygin/go-socket.io/v2/engineio/frame"
+	"github.com/sshaplygin/go-socket.io/v2/engineio/internal"
 	"github.com/sshaplygin/go-socket.io/v2/engineio/packet"
 	"github.com/sshaplygin/go-socket.io/v2/engineio/transport"
 )
@@ -312,49 +312,28 @@ func transportParams(sid string) transport.ConnParameters {
 
 // handlerConn is a scriptConn that also serves HTTP, as the polling
 // transport does.
-type handlerConn struct {
-	scriptConn
-	served int
-}
+type handlerConn struct{ scriptConn }
 
-func (c *handlerConn) ServeHTTP(http.ResponseWriter, *http.Request) {
-	c.mu.Lock()
-	c.served++
-	c.mu.Unlock()
-}
+func (*handlerConn) ServeHTTP(http.ResponseWriter, *http.Request) {}
 
-func TestSessionServeHTTPDelegatesToConn(t *testing.T) {
-	conn := &handlerConn{}
-	s := newTestSession(t, conn, "polling")
-	r := httptest.NewRequest(http.MethodGet, "/", nil)
-	s.ServeHTTP(httptest.NewRecorder(), r)
-	require.Equal(t, 1, conn.served)
+// TestSessionServing: the server gets the connection of the session together with the transport of
+// that very connection, also when an upgrade has replaced it, and nil for one that serves no requests.
+func TestSessionServing(t *testing.T) {
+	old := &handlerConn{}
+	s := newTestSession(t, old, "polling")
+	conn, transport := internal.Serving(s)
+	require.Same(t, old, conn)
+	require.Equal(t, "polling", transport)
 
-	// A connection that is not an http.Handler is ignored.
-	newTestSession(t, &scriptConn{}, "websocket").ServeHTTP(httptest.NewRecorder(), r)
-}
+	next := &handlerConn{}
+	switchTo(s, next)
+	conn, transport = internal.Serving(s)
+	require.Same(t, next, conn)
+	require.Equal(t, "websocket", transport)
 
-// deadlineRecorder keeps the read deadline that is set on it.
-type deadlineRecorder struct {
-	*httptest.ResponseRecorder
-	deadline time.Time
-}
-
-func (w *deadlineRecorder) SetReadDeadline(d time.Time) error { w.deadline = d; return nil }
-
-// TestSessionServeHTTPAfterUpgrade: a POST that reaches the session when an upgrade has just replaced its
-// polling connection is read by nobody, so it gets the read deadline of the session. The request of
-// the handshake has a connection of its own and is left alone.
-func TestSessionServeHTTPAfterUpgrade(t *testing.T) {
-	s := newTestSession(t, &handlerConn{}, "websocket")
-	for method, want := range map[string]time.Time{
-		http.MethodPost: s.readDeadline(),
-		http.MethodGet:  {},
-	} {
-		w := &deadlineRecorder{ResponseRecorder: httptest.NewRecorder()}
-		s.ServeHTTP(w, httptest.NewRequest(method, "/", strings.NewReader("4a")))
-		require.True(t, want.Equal(w.deadline), "%s: %v, not %v", method, w.deadline, want)
-	}
+	conn, transport = internal.Serving(newTestSession(t, &scriptConn{}, "websocket"))
+	require.Nil(t, conn)
+	require.Equal(t, "websocket", transport)
 }
 
 func TestSessionUpgradeRunsAsync(t *testing.T) {

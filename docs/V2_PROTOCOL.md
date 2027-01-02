@@ -347,6 +347,11 @@ server->>server: close old conn
   when it ends, or HTTP 408 (*Time of a polling POST body*, above), where the Node server destroys the
   request. `engine.io-client` sends `UPGRADE` only
   after the answers to its POSTs.
+  A polling request that the server has begun to serve when `UPGRADE` switches the session never goes to
+  the websocket connection. It is refused with HTTP 400 and code 3, as a request after the switch is. If the
+  polling connection has begun to serve it, a poll gets a `NOOP`, and a POST whose body the server has not
+  begun to read gets HTTP 400; its packets are dropped. The request of a handshake whose `ConnInitor` runs
+  until the client has upgraded the session gets HTTP 400 with code 3 too.
 
   If the session closes during the upgrade (for example on a ping timeout), it ends at once with its
   polling connection and is not switched. The websocket connection is closed with it before the

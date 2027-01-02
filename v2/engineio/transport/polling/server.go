@@ -50,6 +50,7 @@ type serverConn struct {
 
 	closed       atomic.Bool               // Close was called: the session or the server ended it
 	peerClosed   atomic.Bool               // NextReader returned the CLOSE of the client
+	replaced     atomic.Bool               // an upgrade has moved the session to another connection
 	reported     atomic.Bool               // a poll answered the failure that ended the payload with a 500
 	body         atomic.Pointer[bodyBound] // for the next POST; nil before the first one and during each
 	remoteHeader http.Header
@@ -102,6 +103,10 @@ func (c *serverConn) Close() error {
 	c.closed.Store(true)
 	return c.Payload.Close()
 }
+
+// SetReplaced tells the connection, before its Close, that an upgrade has moved the session to
+// another one.
+func (c *serverConn) SetReplaced() { c.replaced.Store(true) }
 
 // NextReader returns the next packet and records a CLOSE of the client.
 func (c *serverConn) NextReader() (frame.Type, packet.Type, io.ReadCloser, error) {
@@ -240,12 +245,17 @@ func (c *serverConn) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	}
 
 	// The session has ended but is still registered: the answer is that of an unknown sid,
-	// as on the Node server, which deletes a closed client.
+	// as on the Node server, which deletes a closed client. An upgrade that has overtaken the
+	// request has closed the connection too: the answer is that of a session on another transport.
 	if (r.Method == http.MethodGet || r.Method == http.MethodPost) && c.Payload.Closed() {
+		reason, code := internal.RejectUnknownSID, internal.CodeUnknownSID
+		if c.replaced.Load() {
+			reason, code = internal.RejectBadUpgrade, internal.CodeBadRequest
+		}
 		c.refuseBody(w, r)
 		c.SetHeaders(w, r)
-		c.onRejected(r, internal.RejectUnknownSID, nil)
-		internal.WriteError(w, http.StatusBadRequest, internal.CodeUnknownSID)
+		c.onRejected(r, reason, nil)
+		internal.WriteError(w, http.StatusBadRequest, code)
 		return
 	}
 
@@ -496,9 +506,10 @@ func (b *bodyBound) check() (*http.Request, error) {
 
 // servePoll answers a poll with the packets of the session. A poll that waits when the
 // session ends is answered with a last packet: NOOP when the client sent CLOSE, CLOSE
-// otherwise; a client that has gone does not receive it. An overlapping poll and a cancelled
-// poll end the session. opens is true for the request that opens the session: without the OPEN
-// packet its answer is an error, whatever has ended the session.
+// otherwise; a client that has gone does not receive it. A poll that an upgrade has overtaken gets
+// NOOP too: the session goes on. An overlapping poll and a cancelled poll end the session. opens is
+// true for the request that opens the session: without the OPEN packet its answer is an error,
+// whatever has ended the session.
 func (c *serverConn) servePoll(w http.ResponseWriter, r *http.Request, opens bool) {
 	w.Header().Set("Content-Type", contentType)
 
@@ -527,7 +538,7 @@ func (c *serverConn) servePoll(w http.ResponseWriter, r *http.Request, opens boo
 
 	case c.Payload.Closed() && !c.writeExpired():
 		last := packet.CLOSE
-		if c.peerClosed.Load() {
+		if c.peerClosed.Load() || c.replaced.Load() {
 			last = packet.NOOP
 		}
 		if c.sink != nil {

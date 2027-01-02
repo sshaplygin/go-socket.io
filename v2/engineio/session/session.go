@@ -40,6 +40,10 @@ type peerCloser interface {
 	PeerClosed() bool
 }
 
+// replaceable is a connection, polling, that is told before its Close that an upgrade has replaced
+// it: a request that still reaches it gets another answer than after the end of the session.
+type replaceable interface{ SetReplaced() }
+
 type Session struct {
 	conn      transport.Conn
 	params    transport.ConnParameters
@@ -135,6 +139,11 @@ func init() {
 	}
 	internal.ReleaseUpgrade = func(s io.Closer) { s.(*Session).releaseUpgrade() }
 	internal.Closed = func(s io.Closer) bool { return s.(*Session).isClosed() }
+	internal.Serving = func(s io.Closer) (http.Handler, string) {
+		conn, transport := s.(*Session).current()
+		h, _ := conn.(http.Handler)
+		return h, transport
+	}
 }
 
 // New creates a session over conn. log receives errors the session cannot
@@ -771,19 +780,6 @@ func (s *Session) stopPongTimer() {
 	}
 }
 
-func (s *Session) ServeHTTP(w http.ResponseWriter, r *http.Request) {
-	conn, _ := s.current()
-	if _, ok := conn.(Pauser); !ok && r.Method == http.MethodPost {
-		// An upgrade has switched the session since the server chose this transport for r, so
-		// nothing reads the body.
-		_ = internal.BoundBody(w, r, time.Time{}, s.readDeadline())
-	}
-
-	if h, ok := conn.(http.Handler); ok {
-		h.ServeHTTP(w, r)
-	}
-}
-
 func (s *Session) nextReader() (frame.Type, packet.Type, io.ReadCloser, error) {
 	for {
 		s.upgradeLocker.RLock()
@@ -1042,6 +1038,9 @@ func (s *Session) probed(t string, conn transport.Conn, expire *time.Timer) erro
 		_ = s.Close()
 	}
 
+	if r, ok := old.(replaceable); ok {
+		r.SetReplaced()
+	}
 	if closeErr := old.Close(); closeErr != nil {
 		debug("engineio: close connection failed", closeErr)
 	}

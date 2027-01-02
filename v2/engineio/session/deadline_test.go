@@ -3,9 +3,6 @@ package session
 import (
 	"io"
 	"log/slog"
-	"net/http"
-	"net/http/httptest"
-	"strings"
 	"sync/atomic"
 	"testing"
 	"testing/synctest"
@@ -166,9 +163,8 @@ func TestSessionDeadlineClassification(t *testing.T) {
 	}
 }
 
-// TestSessionDeadlineClockStep: a step of the system clock does not move the read deadline of the session:
-// neither the reason of a session whose read fails nor the bound of a POST that comes when an upgrade
-// has replaced the polling connection.
+// TestSessionDeadlineClockStep: a step of the system clock does not move the read deadline of the
+// session, and so not the reason of a session whose read fails.
 func TestSessionDeadlineClockStep(t *testing.T) {
 	const passed, ahead = -time.Second, time.Hour
 	for _, tc := range []struct {
@@ -203,13 +199,6 @@ func TestSessionDeadlineClockStep(t *testing.T) {
 			_, _, err := s.NextReader()
 			require.Error(t, err)
 			require.Equal(t, tc.reason, closeRecord(t, rec)["reason"])
-		})
-		t.Run(tc.name+"/POST after an upgrade", func(t *testing.T) {
-			s := newTestSession(t, &handlerConn{}, "websocket")
-			set(t, s)
-			w := &deadlineRecorder{ResponseRecorder: httptest.NewRecorder()}
-			s.ServeHTTP(w, httptest.NewRequest(http.MethodPost, "/", strings.NewReader("4a")))
-			require.InDelta(t, tc.left, time.Until(w.deadline), float64(time.Minute))
 		})
 	}
 }

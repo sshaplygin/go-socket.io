@@ -734,6 +734,9 @@ are recorded in Git commits and PRs; see the [contribution policy](../CONTRIBUTI
 
 ### Removed
 
+- `engineio/session`: the method `Session.ServeHTTP`. It gave a request to whatever connection the session had
+  at that moment, also when the request named another transport. `engineio.Server` serves the requests of its
+  sessions, and nothing else in the module called the method.
 - `parser`: the Socket.IO v4 packet codec of the v1 runtime (`Header`, `Payload`, `Encoder`,
   `Decoder`, `FrameReader`, `FrameWriter`, `Buffer`, `BufferData` and `ErrInvalidPacketType`).
   Nothing in the module used it after stage 2.0; it stays in the v1 module at the repository root. `parser.Type`
@@ -750,6 +753,12 @@ are recorded in Git commits and PRs; see the [contribution policy](../CONTRIBUTI
 
 ### Fixed
 
+- A polling request that the Engine.IO server had begun to serve when `UPGRADE` moved its session went to
+  the new connection. It got an empty HTTP 200, and the messages of a POST were lost. It is now refused
+  with HTTP 400 and code 3, as a request after the switch is. The same happened to the request of a
+  handshake whose `ConnInitor` ran until the client had upgraded the session. A poll that the replaced
+  polling connection had begun to serve was answered with `CLOSE`, as if the session had ended, and now
+  gets a `NOOP`. `engine.io-client` sends no polling request at that time.
 - A step of the system clock, by NTP or when it is set by hand, no longer moves the deadlines that the
   Engine.IO server keeps. After a step forward past the read deadline of a session, a lost connection was
   recorded as `ping timeout` in place of `transport error` or `transport close`; after a step back, a read

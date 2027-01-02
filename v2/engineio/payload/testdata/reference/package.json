@@ -5,8 +5,8 @@
     "test": "node verify.cjs && node --test verify-reader.cjs && node verify-batch.cjs"
   },
   "dependencies": {
-    "engine.io": "6.6.4",
-    "engine.io-client": "6.6.3",
+    "engine.io": "6.6.13",
+    "engine.io-client": "6.6.9",
     "engine.io-parser": "5.2.3"
   }
 }

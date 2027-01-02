@@ -19,7 +19,7 @@ described in [PROTOCOL.md](PROTOCOL.md#engineio-protocol-v3).
   in whatever step it is, and no further transport is tried. A connection that opens nevertheless is
   closed, on polling with a `CLOSE` packet when the client has read its `OPEN`; when the end comes
   between the answer of the server and that, the session lives there until its ping timeout. The Node client has no handshake bound of its own: `engine.io-client`
-  6.6.3, the version pinned in `v2/engineio/payload/testdata/reference`, passes no handshake
+  6.6.9, the version pinned in `v2/engineio/payload/testdata/reference`, passes no handshake
   timeout to `ws`, and its XHR polling sets `requestTimeout` on a request only when that
   option is given, which it is not by default.
 - Transports: `polling` (XHR only; the `j` JSONP parameter and the `b64` parameter are

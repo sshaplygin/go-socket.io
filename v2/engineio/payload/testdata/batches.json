@@ -6,8 +6,8 @@
   {"name":"unicode-split", "limit":9, "count":1, "nodeCount":1, "wire":"4€", "nodeWire":"4€", "packets":[{"type":4,"text":"€"},{"type":4,"text":"🙂"}]},
   {"name":"unicode-all", "limit":10, "count":2, "nodeCount":2, "wire":"4€\u001e4🙂", "nodeWire":"4€\u001e4🙂", "packets":[{"type":4,"text":"€"},{"type":4,"text":"🙂"}]},
   {"name":"binary-triplets", "limit":11, "count":2, "nodeCount":2, "wire":"bAQID\u001ebBAUG", "nodeWire":"bAQID\u001ebBAUG", "packets":[{"type":4,"binary":true,"base64":"AQID"},{"type":4,"binary":true,"base64":"BAUG"}]},
-  {"name":"binary-padding-estimate", "limit":7, "count":1, "nodeCount":2, "wire":"bAA==", "nodeWire":"bAA==\u001ebAQ==", "packets":[{"type":4,"binary":true,"base64":"AA=="},{"type":4,"binary":true,"base64":"AQ=="}]},
-  {"name":"empty-binary-estimate", "limit":1, "count":1, "nodeCount":2, "wire":"b", "nodeWire":"b\u001e4tail", "packets":[{"type":4,"binary":true,"base64":""},{"type":4,"text":"tail"}]},
+  {"name":"binary-padding", "limit":7, "count":1, "nodeCount":1, "wire":"bAA==", "nodeWire":"bAA==", "packets":[{"type":4,"binary":true,"base64":"AA=="},{"type":4,"binary":true,"base64":"AQ=="}]},
+  {"name":"empty-binary", "limit":1, "count":1, "nodeCount":1, "wire":"b", "nodeWire":"b", "packets":[{"type":4,"binary":true,"base64":""},{"type":4,"text":"tail"}]},
   {"name":"oversized-first", "limit":5, "count":0, "nodeCount":1, "tooLarge":true, "wire":"", "nodeWire":"4hello", "packets":[{"type":4,"text":"hello"},{"type":4,"text":""}]},
   {"name":"control-and-binary", "limit":11, "count":2, "nodeCount":2, "wire":"2\u001ebAQIDBA==", "nodeWire":"2\u001ebAQIDBA==", "packets":[{"type":2,"text":""},{"type":4,"binary":true,"base64":"AQIDBA=="}]}
 ]

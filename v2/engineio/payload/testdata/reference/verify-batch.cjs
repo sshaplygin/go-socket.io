@@ -2,12 +2,13 @@
 const assert = require("node:assert/strict");
 const fs = require("node:fs");
 const path = require("node:path");
-const { SocketWithoutUpgrade } = require("engine.io-client");
+const { Socket } = require("engine.io-client");
+const { version } = require("engine.io-client/package.json");
 const { encodePayload, decodePayload } = require("engine.io-parser");
 
 const types = ["open", "close", "ping", "pong", "message", "upgrade", "noop"];
 const fixtures = JSON.parse(fs.readFileSync(path.join(__dirname, "../batches.json"), "utf8"));
-const select = SocketWithoutUpgrade.prototype._getWritablePackets;
+const select = Socket.prototype._getWritablePackets;
 assert.equal(typeof select, "function", "pinned client batching method must be available");
 assert.ok(fixtures.length > 0, "batch fixture set must not be empty");
 
@@ -31,7 +32,7 @@ async function main() {
     assert.deepEqual(packets, original, `${fixture.name}: queue unchanged`);
 
     // Check the Go prefix's exact wire size using the independent JS encoder,
-    // including the fixtures where JS's estimated selection exceeds the limit.
+    // including the fixture where JS sends a first packet that exceeds the limit.
     const prefix = packets.slice(0, fixture.count);
     const wire = await encode(prefix);
     assert.equal(wire, fixture.wire, `${fixture.name}: Go prefix wire`);
@@ -47,7 +48,7 @@ async function main() {
       assert.equal(fixture.count, 0, `${fixture.name}: oversized head is a local error`);
     }
   }
-  console.log(`Verified ${fixtures.length} batch fixtures with engine.io-client@6.6.3 and the Node encoder.`);
+  console.log(`Verified ${fixtures.length} batch fixtures with engine.io-client@${version} and the Node encoder.`);
 }
 
 main().catch((err) => {

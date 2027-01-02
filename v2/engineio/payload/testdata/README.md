@@ -10,9 +10,11 @@ opaque to this codec; session-level validation belongs to the transport rewrite.
 
 `body-limits.json` records accepted and oversized polling bodies. Go exercises
 `DecodeReader` with one-byte reads; the Node check sends each case over HTTP to
-`engine.io@6.6.4`, with both Content-Length and chunked requests (including splits
-inside UTF-8 characters). It checks status 200/413, delivered message contents,
-and that oversized bodies dispatch nothing. These are fixture tests of the Node
+`engine.io@6.6.13`, with both Content-Length and chunked requests (including splits
+inside UTF-8 characters), while a poll of the session waits. It checks status 200/413,
+delivered message contents, that oversized bodies dispatch nothing, and that the server
+ends the session of an oversized body with `transport error` and answers the poll with
+`CLOSE`. These are fixture tests of the Node
 server and the isolated Go reader, not a claim of Go server interoperability.
 
 `batches.json` records ordered prefix selection for client polling POSTs using
@@ -38,30 +40,29 @@ go test ./engineio/payload -run '^$' -bench BenchmarkDecode -benchmem
 ```
 
 The reference dependencies are pinned to `engine.io-parser@5.2.3` (protocol 4) and
-`engine.io@6.6.4` and `engine.io-client@6.6.3`, including npm integrity hashes.
+`engine.io@6.6.13` and `engine.io-client@6.6.9`, including npm integrity hashes.
 The optional checks need Node
 18+ and loopback HTTP access. They are test tooling only: ordinary Go tests and
 the v2 module require neither Node nor npm. Both codec implementations independently
 encode packets to the expected wire body and decode that body to expected packets.
 
 The read-limit behavior was checked against the pinned
-[TS polling transport](https://github.com/socketio/socket.io/blob/engine.io%406.6.4/packages/engine.io/lib/transports/polling.ts):
-it checks incoming body bytes against `maxHttpBufferSize`, returns 413 on overflow,
-and decodes after the request ends. The Go reader preserves its existing strict
+[TS polling transport](https://github.com/socketio/socket.io/blob/engine.io%406.6.13/packages/engine.io/lib/transports/polling.ts):
+it checks incoming body bytes against `maxHttpBufferSize`, returns 413 on overflow and
+reports a transport error, and decodes after the request ends. The Go reader preserves its existing strict
 UTF-8 and base64 validation. Reader tests also cover I/O failures, read ownership,
 invalid limits and the largest positive int; `FuzzDecodeReader` checks chunk
 boundaries and consumed bytes against the complete-body decoder.
 
 Batching follows the ordered-prefix approach in the pinned
-[TS client](https://github.com/socketio/socket.io/blob/engine.io-client%406.6.3/packages/engine.io-client/lib/socket.ts),
-with deliberately stricter size handling consistent with the existing Go encoder.
-JS estimates binary expansion as `ceil(n * 1.33)` and allows an oversized first
-packet through; Go counts exact base64 padding and reports `ErrTooLarge` locally
-when the first packet cannot fit. The `binary-padding-estimate`,
-`empty-binary-estimate` and `oversized-first` fixtures explicitly record differing
-Go and JS selections. The empty Buffer case also exposes the reference size
-helper's `byteLength || size` expression producing `NaN`. Neither implementation
-splits a packet or reorders the queue. The Node verifier checks these differences
+[TS client](https://github.com/socketio/socket.io/blob/engine.io-client%406.6.9/packages/engine.io-client/lib/socket.ts).
+Both count the type bytes, the separators and the exact base64 length of binary
+data. One difference is deliberate: JS allows an oversized first packet through, and
+Go reports `ErrTooLarge` locally when the first packet cannot fit. The
+`oversized-first` fixture records the differing Go and JS selections; in the other
+fixtures, `binary-padding` and `empty-binary` included, the two select the same
+prefix. Neither implementation splits a packet or reorders the queue. The Node
+verifier checks the recorded JS selection of every fixture
 instead of claiming identical batching at every boundary.
 
 Malformed-input tests live in `codec_test.go`. The Go decoder deliberately rejects

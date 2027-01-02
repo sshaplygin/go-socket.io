@@ -40,8 +40,9 @@ type peerCloser interface {
 	PeerClosed() bool
 }
 
-// replaceable is a connection, polling, that is told before its Close that an upgrade has replaced
-// it: a request that still reaches it gets another answer than after the end of the session.
+// replaceable is a connection, polling, that is told when an upgrade replaces it: a request that still
+// reaches it gets another answer than before, and than after the end of the session. SetReplaced is
+// called under the lock of the session, at the moment of the switch, so it must not block.
 type replaceable interface{ SetReplaced() }
 
 type Session struct {
@@ -1038,9 +1039,6 @@ func (s *Session) probed(t string, conn transport.Conn, expire *time.Timer) erro
 		_ = s.Close()
 	}
 
-	if r, ok := old.(replaceable); ok {
-		r.SetReplaced()
-	}
 	if closeErr := old.Close(); closeErr != nil {
 		debug("engineio: close connection failed", closeErr)
 	}
@@ -1151,6 +1149,9 @@ func (s *Session) switchTransport(t string, conn transport.Conn, log *slog.Logge
 			s.logger().DebugContext(s.LifetimeContext(), "engineio: close connection failed", "err", err)
 		}
 		return false
+	}
+	if old, ok := s.conn.(replaceable); ok {
+		old.SetReplaced()
 	}
 	s.conn = conn
 	s.transport = t

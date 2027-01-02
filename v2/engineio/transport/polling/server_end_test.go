@@ -6,12 +6,14 @@ import (
 	"net/http/httptest"
 	"strings"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
 	"github.com/sshaplygin/go-socket.io/v2/engineio/frame"
+	"github.com/sshaplygin/go-socket.io/v2/engineio/internal"
 	"github.com/sshaplygin/go-socket.io/v2/engineio/packet"
 )
 
@@ -147,4 +149,48 @@ func TestServerCancelledPoll(t *testing.T) {
 	require.NoError(t, err)
 	defer func() { _ = resp.Body.Close() }()
 	assert.Equal(t, http.StatusBadRequest, resp.StatusCode)
+}
+
+// TestServerOpeningRequestRefused: the request that opens a session is an error for the client when its
+// answer cannot have the OPEN packet. The connection reports that only when an upgrade is the cause,
+// which an open session alone can have: the server reports a session that has failed to open.
+func TestServerOpeningRequestRefused(t *testing.T) {
+	for _, tc := range []struct {
+		name          string
+		before, while func(c *serverConn, endRequest func()) // called before the request, or while it waits
+		reasons       []string
+	}{
+		{name: "paused", before: func(c *serverConn, _ func()) { c.Pause() }, reasons: []string{"bad upgrade"}},
+		{name: "paused while it waits", while: func(c *serverConn, _ func()) { c.Pause() }, reasons: []string{"bad upgrade"}},
+		{name: "replaced and closed", before: func(c *serverConn, _ func()) { c.Pause(); c.SetReplaced(); _ = c.Close() },
+			reasons: []string{"bad upgrade"}},
+		{name: "closed", before: func(c *serverConn, _ func()) { _ = c.Close() }},
+		{name: "closed while it waits", while: func(c *serverConn, _ func()) { _ = c.Close() }},
+		{name: "the request ends while it waits", while: func(_ *serverConn, endRequest func()) { endRequest() }},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				var got rejections
+				conn := got.of(t, handshakeConn())
+				defer func() { _ = conn.Close() }()
+				ctx, cancel := context.WithCancel(context.Background())
+				defer cancel()
+				r := pollRequest(http.MethodGet).WithContext(ctx)
+				internal.SetHandshake(conn, r)
+				if tc.before != nil {
+					tc.before(conn, cancel)
+				}
+				w, done := httptest.NewRecorder(), make(chan struct{})
+				go func() { defer close(done); conn.ServeHTTP(w, r) }()
+				synctest.Wait()
+				if tc.while != nil {
+					tc.while(conn, cancel)
+				}
+				<-done
+				require.Equal(t, http.StatusBadRequest, w.Code)
+				require.JSONEq(t, `{"code":3,"message":"Bad request"}`, w.Body.String())
+				require.Equal(t, tc.reasons, got.reasons)
+			})
+		})
+	}
 }

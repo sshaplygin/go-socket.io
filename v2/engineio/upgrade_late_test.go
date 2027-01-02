@@ -52,28 +52,60 @@ func init() {
 	}
 }
 
+// heldSwitch is a websocket transport that holds the goroutine of an upgrade at point, once that is
+// armed: the session has moved to the websocket connection, and the polling connection is not closed yet.
+type heldSwitch struct {
+	*websocket.Transport
+	point *holdPoint
+}
+
+func (s heldSwitch) Accept(w http.ResponseWriter, r *http.Request) (transport.Conn, error) {
+	conn, err := s.Transport.Accept(w, r)
+	if err != nil {
+		return nil, err
+	}
+	return heldSwitchConn{conn, s.point}, nil
+}
+
+type heldSwitchConn struct {
+	transport.Conn
+	point *holdPoint
+}
+
+// SetReadDeadline is the first call that the session makes on the connection after the switch.
+func (c heldSwitchConn) SetReadDeadline(d time.Time) error {
+	c.point.pass()
+	return c.Conn.SetReadDeadline(d)
+}
+
 // TestUpgradeGuardLateRequest: a polling request that the server has begun to serve when UPGRADE
 // moves the session to WebSocket is not answered as if the session had taken it, or had ended. The
 // answer is that of a session on another transport when the polling connection has not looked at the
-// request yet; after that it is a NOOP for a poll, and an error for a POST.
+// request yet, also before the upgrade has closed that connection; after that it is a NOOP for a poll,
+// and an error for a POST.
 func TestUpgradeGuardLateRequest(t *testing.T) {
-	// Where the polling connection has the request, and has not begun to answer it.
-	var taken holdPoint
+	// Where the polling connection has the request, and has not begun to answer it; and where the
+	// session has moved, and has not closed the polling connection yet.
+	var taken, switched holdPoint
 	for _, tc := range []struct {
 		name, method string
 		point        *holdPoint
+		open         bool // the request goes on before the polling connection is closed
 		status       int
 		body, reason string
 	}{
-		{"poll, before the connection", http.MethodGet, &routed, http.StatusBadRequest, badRequest, "bad upgrade"},
-		{"POST, before the connection", http.MethodPost, &routed, http.StatusBadRequest, badRequest, "bad upgrade"},
-		{"poll, in the connection", http.MethodGet, &taken, http.StatusOK, "6", ""},
-		{"POST, in the connection", http.MethodPost, &taken, http.StatusBadRequest, "", "post"},
+		{"poll, before the connection", http.MethodGet, &routed, false, http.StatusBadRequest, badRequest, "bad upgrade"},
+		{"POST, before the connection", http.MethodPost, &routed, false, http.StatusBadRequest, badRequest, "bad upgrade"},
+		{"poll, before the connection, which is open", http.MethodGet, &routed, true, http.StatusBadRequest, badRequest, "bad upgrade"},
+		{"POST, before the connection, which is open", http.MethodPost, &routed, true, http.StatusBadRequest, badRequest, "bad upgrade"},
+		{"poll, in the connection", http.MethodGet, &taken, false, http.StatusOK, "6", ""},
+		{"POST, in the connection", http.MethodPost, &taken, false, http.StatusBadRequest, "", "post"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			var log hookLog
 			poll := &polling.Transport{CheckOrigin: func(*http.Request) bool { taken.pass(); return true }}
-			f := newGuardFixture(t, &engineio.Options{Hooks: log.hooks(), Transports: []transport.Transport{poll, &websocket.Transport{}}})
+			f := newGuardFixture(t, &engineio.Options{Hooks: log.hooks(),
+				Transports: []transport.Transport{poll, heldSwitch{&websocket.Transport{}, &switched}}})
 			conn := f.openPolling(t)
 			ws, err := f.dial(t, conn.ID(), nil)
 			require.NoError(t, err)
@@ -92,11 +124,23 @@ func TestUpgradeGuardLateRequest(t *testing.T) {
 				got <- answer{status, text}
 			}()
 			receive(t, held.arrived, "the late request")
-			writePacket(t, ws, packet.UPGRADE, "")
-			require.Equal(t, "ok", log.wait(t, "UpgradeEnd", 1)[0].result)
-			goOn()
+			var a answer
+			if tc.open {
+				upgrade := switched.arm()
+				closeOld := sync.OnceFunc(func() { close(upgrade.goOn) })
+				defer closeOld()
+				writePacket(t, ws, packet.UPGRADE, "")
+				receive(t, upgrade.arrived, "the switch")
+				goOn()
+				a = receive(t, got, "the answer")
+				closeOld()
+			} else {
+				writePacket(t, ws, packet.UPGRADE, "")
+				require.Equal(t, "ok", log.wait(t, "UpgradeEnd", 1)[0].result)
+				goOn()
+				a = receive(t, got, "the answer")
+			}
 
-			a := receive(t, got, "the answer")
 			require.Equal(t, tc.status, a.status, a.body)
 			if tc.body != "" {
 				require.Equal(t, tc.body, a.body)
@@ -129,35 +173,73 @@ func requireNext(t *testing.T, conn engineio.Conn, ws transport.Conn) {
 
 // TestUpgradeDuringConnInitor: a session has its ID while its ConnInitor runs, so a client that gets
 // it from the application can read OPEN with another poll and upgrade the session meanwhile. The
-// request of the handshake, which the server serves after that, is an error for the client: the answer
-// has no OPEN packet.
+// request of the handshake, which the server serves after that, is an error for the client, because the
+// answer has no OPEN packet: from the switch on, also before the upgrade has closed the polling
+// connection. The handshake has ended with ok, so the error is reported as that of a late request.
 func TestUpgradeDuringConnInitor(t *testing.T) {
-	sid, initiated := make(chan string, 1), make(chan struct{})
-	goOn := sync.OnceFunc(func() { close(initiated) })
-	var log hookLog
-	f := newGuardFixture(t, &engineio.Options{Hooks: log.hooks(), ConnInitor: func(_ *http.Request, c engineio.Conn) {
-		sid <- c.ID()
-		<-initiated
-	}})
-	defer goOn()
-	got := make(chan answer, 1)
-	go func() {
-		status, text := request(t, http.MethodGet, f.url+"/?EIO=4&transport=polling", "", nil)
-		got <- answer{status, text}
-	}()
-	id := receive(t, sid, "the session")
-	status, open := request(t, http.MethodGet, f.url+"/?EIO=4&transport=polling&sid="+id, "", nil)
-	require.Equal(t, http.StatusOK, status, open)
-	require.Contains(t, open, `"sid":"`+id+`"`)
-	ws, err := f.dial(t, id, nil)
-	require.NoError(t, err)
-	sendProbe(t, ws)
-	writePacket(t, ws, packet.UPGRADE, "")
-	require.Equal(t, "ok", log.wait(t, "UpgradeEnd", 1)[0].result)
-	goOn()
+	for _, open := range []bool{false, true} {
+		t.Run(map[bool]string{false: "the polling connection is closed", true: "the polling connection is open"}[open], func(t *testing.T) {
+			sid, initiated := make(chan string, 1), make(chan struct{})
+			goOn := sync.OnceFunc(func() { close(initiated) })
+			rejected := make(chan struct{}, 1)
+			log := hookLog{on: func(c hookCall) {
+				if c.name == "RequestRejected" {
+					select {
+					case rejected <- struct{}{}:
+					default:
+					}
+				}
+			}}
+			var switched holdPoint
+			f := newGuardFixture(t, &engineio.Options{Hooks: log.hooks(),
+				Transports: []transport.Transport{polling.Default, heldSwitch{websocket.Default, &switched}},
+				ConnInitor: func(_ *http.Request, c engineio.Conn) {
+					sid <- c.ID()
+					<-initiated
+				}})
+			defer goOn()
+			got := make(chan answer, 1)
+			go func() {
+				status, text := request(t, http.MethodGet, f.url+"/?EIO=4&transport=polling", "", nil)
+				got <- answer{status, text}
+			}()
+			id := receive(t, sid, "the session")
+			status, first := request(t, http.MethodGet, f.url+"/?EIO=4&transport=polling&sid="+id, "", nil)
+			require.Equal(t, http.StatusOK, status, first)
+			require.Contains(t, first, `"sid":"`+id+`"`)
+			ws, err := f.dial(t, id, nil)
+			require.NoError(t, err)
+			sendProbe(t, ws)
+			if open {
+				upgrade := switched.arm()
+				closeOld := sync.OnceFunc(func() { close(upgrade.goOn) })
+				defer closeOld()
+				writePacket(t, ws, packet.UPGRADE, "")
+				receive(t, upgrade.arrived, "the switch")
+				goOn()
+				select { // the polling connection has refused the request, whose answer leaves later
+				case <-rejected:
+				case a := <-got:
+					t.Fatalf("the handshake is answered without a rejection: %+v", a)
+				case <-time.After(10 * time.Second):
+					t.Fatal("the handshake is not rejected")
+				}
+				closeOld()
+			} else {
+				writePacket(t, ws, packet.UPGRADE, "")
+				require.Equal(t, "ok", log.wait(t, "UpgradeEnd", 1)[0].result)
+				goOn()
+			}
 
-	require.Equal(t, answer{http.StatusBadRequest, badRequest}, receive(t, got, "the answer to the handshake"))
-	requireNext(t, f.accept(t), ws)
+			require.Equal(t, answer{http.StatusBadRequest, badRequest}, receive(t, got, "the answer to the handshake"))
+			f.requireRejected(t, "bad upgrade")
+			calls := log.find("HandshakeEnd", "RequestRejected")
+			require.Len(t, calls, 2)
+			require.Equal(t, "ok", calls[0].result)
+			require.Equal(t, hookCall{name: "RequestRejected", result: "bad upgrade"}, calls[1])
+			requireNext(t, f.accept(t), ws)
+		})
+	}
 }
 
 // bodyDeadline is a ResponseWriter that keeps the read deadline of the request.

@@ -104,8 +104,7 @@ func (c *serverConn) Close() error {
 	return c.Payload.Close()
 }
 
-// SetReplaced tells the connection, before its Close, that an upgrade has moved the session to
-// another one.
+// SetReplaced tells the connection that an upgrade moves the session to another one. Close follows.
 func (c *serverConn) SetReplaced() { c.replaced.Store(true) }
 
 // NextReader returns the next packet and records a CLOSE of the client.
@@ -245,11 +244,11 @@ func (c *serverConn) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	}
 
 	// The session has ended but is still registered: the answer is that of an unknown sid,
-	// as on the Node server, which deletes a closed client. An upgrade that has overtaken the
-	// request has closed the connection too: the answer is that of a session on another transport.
-	if (r.Method == http.MethodGet || r.Method == http.MethodPost) && c.Payload.Closed() {
+	// as on the Node server, which deletes a closed client. Or an upgrade has overtaken the request,
+	// and closes the connection too: the answer is that of a session on another transport.
+	if (r.Method == http.MethodGet || r.Method == http.MethodPost) && (c.Payload.Closed() || c.replaced.Load()) {
 		reason, code := internal.RejectUnknownSID, internal.CodeUnknownSID
-		if c.replaced.Load() {
+		if c.replaced.Load() { // it is set before the payload closes
 			reason, code = internal.RejectBadUpgrade, internal.CodeBadRequest
 		}
 		c.refuseBody(w, r)
@@ -509,7 +508,7 @@ func (b *bodyBound) check() (*http.Request, error) {
 // otherwise; a client that has gone does not receive it. A poll that an upgrade has overtaken gets
 // NOOP too: the session goes on. An overlapping poll and a cancelled poll end the session. opens is
 // true for the request that opens the session: without the OPEN packet its answer is an error,
-// whatever has ended the session.
+// whatever has ended the session, and also when an upgrade has overtaken the request.
 func (c *serverConn) servePoll(w http.ResponseWriter, r *http.Request, opens bool) {
 	w.Header().Set("Content-Type", contentType)
 
@@ -529,6 +528,11 @@ func (c *serverConn) servePoll(w http.ResponseWriter, r *http.Request, opens boo
 		c.log.DebugContext(r.Context(), "engineio: poll response failed after it was started", "err", err)
 
 	case opens:
+		// The server reports a session that has failed to open. One that is upgraded is open: another
+		// poll has had its OPEN.
+		if c.replaced.Load() || paused(err) {
+			c.onRejected(r, internal.RejectBadUpgrade, nil)
+		}
 		internal.WriteError(w, http.StatusBadRequest, internal.CodeBadRequest)
 
 	case errors.Is(err, payload.ErrOverlap):
@@ -553,6 +557,12 @@ func (c *serverConn) servePoll(w http.ResponseWriter, r *http.Request, opens boo
 		c.onRejected(r, c.flushReason(), err)
 		http.Error(w, err.Error(), http.StatusInternalServerError)
 	}
+}
+
+// paused reports whether err is that of a payload which UPGRADE has paused.
+func paused(err error) bool {
+	e, ok := err.(payload.Error)
+	return ok && e.Temporary()
 }
 
 // writeExpired reports whether the deadline of SetWriteDeadline has passed.

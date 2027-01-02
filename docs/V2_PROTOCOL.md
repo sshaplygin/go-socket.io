@@ -351,7 +351,9 @@ server->>server: close old conn
   the websocket connection. It is refused with HTTP 400 and code 3, as a request after the switch is. If the
   polling connection has begun to serve it, a poll gets a `NOOP`, and a POST whose body the server has not
   begun to read gets HTTP 400; its packets are dropped. The request of a handshake whose `ConnInitor` runs
-  until the client has upgraded the session gets HTTP 400 with code 3 too.
+  until the client has upgraded the session gets HTTP 400 with code 3 too, from the switch on, because its
+  answer has no `OPEN`. The server reports each of these errors like its other rejections, that of the
+  handshake as `bad upgrade`.
 
   If the session closes during the upgrade (for example on a ping timeout), it ends at once with its
   polling connection and is not switched. The websocket connection is closed with it before the

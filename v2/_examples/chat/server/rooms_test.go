@@ -191,16 +191,17 @@ func TestFullRoom(t *testing.T) {
 	ask(ctx, t, late, event.Join, "lobby", "")
 }
 
-// TestRoomsOfAClient: one client does not take the places of all rooms, and a room gives its place back when
-// its last user leaves it or disconnects.
+// TestRoomsOfAClient: a client is in at most 10 of the 500 rooms of the server, and a room gives its place back
+// when its last user leaves it or disconnects.
 func TestRoomsOfAClient(t *testing.T) {
+	const own, all = 10, 500 // the contract of the stage, and not what the constants are
 	ctx := bounded(t)
 	_, url := start(ctx, t)
 	name := func(i, j int) string { return strconv.Itoa(i) + "-" + strconv.Itoa(j) }
-	clients := make([]*client.Client, maxRooms/event.MaxRooms)
+	clients := make([]*client.Client, all/own)
 	for i := range clients {
 		clients[i], _ = connect(ctx, t, url)
-		for j := range event.MaxRooms {
+		for j := range own {
 			ask(ctx, t, clients[i], event.Join, name(i, j), "")
 			ask(ctx, t, clients[i], event.Join, name(i, j), "") // has no effect
 		}

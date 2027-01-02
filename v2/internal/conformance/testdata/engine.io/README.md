@@ -25,8 +25,6 @@ of this directory, too.
 - A request that a suite sends after `UPGRADE`, on another TCP connection, leaves once the server has
   answered a ping frame sent behind `UPGRADE`, which it reads only after it has switched the session:
   the test expects the session to be on the websocket. It leaves after 400 ms without that answer.
-- A request that a suite sends after the cancellation of a poll leaves 55 ms later: the server sees
-  the cancellation on another TCP connection, and the test expects the session to have ended.
 - The waits of 5 ms that the suites give the server to see a poll are 55 ms.
 - The test of the ping timeout polls 550 ms after the handshake, not 500: after 500 ms, `pingInterval`
   plus `pingTimeout`, the session ends in the same millisecond, on the Node server too.
@@ -35,8 +33,8 @@ of this directory, too.
   a loaded machine in spite of the 55 ms. The output has a `retry` line with
   the error of each failed attempt. Every other test runs once.
 - What these waits let through: a green run does not show a switch of an upgrade that is up to
-  400 ms late, a session that outlives its ping timeout by up to 50 ms, or a cancelled poll that ends
-  its session up to 55 ms late. A retried test also passes when one attempt of several fails, so a
+  400 ms late, or a session that outlives its ping timeout by up to 50 ms. A retried test also passes
+  when one attempt of several fails, so a
   `retry` line in the output of a run deserves a look.
 - The echo server queues the messages of a `POST` before the server answers it, and sends the queue
   with `WriteBatch` in the response to one poll, as the Socket.IO server does. The tests with

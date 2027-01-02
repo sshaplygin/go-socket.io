@@ -96,6 +96,17 @@ var SetHandshake func(conn io.Closer, r *http.Request)
 // package polling calls it.
 var FlushOpen func(ctx context.Context, p io.Closer, w io.Writer) error
 
+// ErrClosedBeforeWait is matched, with errors.Is, by the error that FlushPoll returns when the
+// payload had already closed before the poll began to wait. Package payload returns it; package
+// polling answers that poll as for an unknown sid.
+var ErrClosedBeforeWait = errors.New("payload closed before the poll waited")
+
+// FlushPoll is the FlushOutContext of p, a *payload.Payload, for a poll that does not open the
+// session: where the payload had closed before the poll began to wait, it returns an error that
+// matches ErrClosedBeforeWait in place of the error of the payload. Package payload sets it;
+// package polling calls it.
+var FlushPoll func(ctx context.Context, p io.Closer, w io.Writer) error
+
 // The reasons of a rejected request; package engineio exports and documents them.
 const (
 	RejectBadEIO             = "bad eio"

@@ -19,14 +19,12 @@ const rebase = (url) => url.replace("localhost:3000", process.env.ENGINE_IO_HOST
 // websocket. It waits for the pong of a ping frame that leaves behind UPGRADE: the server reads that
 // frame only after it has switched the session. It waits 400 ms at most, so a server that is later than
 // that fails the test. A request that follows the cancellation of a poll is meant to find the session
-// closed. It waits 5 ms, because the server sees the cancellation when the other connection ends.
+// closed; it leaves at once, also when it reaches the server before the cancellation does.
 const ready = new Map(); // sid to the promise that its next request waits for
 const sidOf = (url) => new URL(url).searchParams.get("sid");
 globalThis.fetch = async (url, options) => {
   const sid = sidOf(url);
   await ready.get(sid);
-  options?.signal?.addEventListener("abort", () =>
-    ready.set(sid, new Promise((resolve) => setTimeout(resolve, 5))));
   if (options?.body === "1") await new Promise((resolve) => setTimeout(resolve, 5));
   return nodeFetch(rebase(url), options);
 };
@@ -55,7 +53,7 @@ globalThis.chai = chai;
 // The suites poll PING_INTERVAL + PING_TIMEOUT after the handshake and expect the session to have
 // ended. That is the millisecond in which it ends, on the Node server too, so either can be first.
 // They also give the server 5 ms to see a poll before they send another one or cancel it, which a
-// loaded machine can exceed. Both waits, and those of 5 ms above, are 50 ms longer here.
+// loaded machine can exceed. Both waits, and the 5 ms above before CLOSE, are 50 ms longer here.
 const { setTimeout: later } = globalThis;
 globalThis.setTimeout = (callback, delay, ...args) =>
   later(callback, delay === 5 || delay === 500 ? delay + 50 : delay, ...args);

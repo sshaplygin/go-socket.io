@@ -113,6 +113,43 @@ func TestServerWaitingPollAtEnd(t *testing.T) {
 	}
 }
 
+// TestPollThatStartsAfterTheEnd: a poll that passed the check at the top of ServeHTTP while the
+// session was open and whose session ended before the poll started to wait gets the answer of an
+// unknown sid, HTTP 400 with code 1, as on the Node server. The last packet belongs to a poll that
+// was waiting when the session ended.
+func TestPollThatStartsAfterTheEnd(t *testing.T) {
+	var got rejections
+	conn := got.of(t, handshakeConn())
+	t.Cleanup(func() { _ = conn.Close() })
+
+	// The writer ends the session when the response headers are first touched: after ServeHTTP
+	// found the session open and before the poll begins to wait.
+	w := &endOnHeader{ResponseRecorder: httptest.NewRecorder(), end: func() {
+		require.NoError(t, conn.Close())
+	}}
+	conn.ServeHTTP(w, pollRequest(http.MethodGet))
+
+	assert.Equal(t, http.StatusBadRequest, w.Code)
+	assert.JSONEq(t, unknownSID, w.Body.String())
+	assert.Equal(t, "application/json", w.Header().Get("Content-Type"))
+	assert.Equal(t, []string{"unknown sid"}, got.reasons)
+}
+
+// endOnHeader calls end the first time that Header is called, and is a recorder after that.
+type endOnHeader struct {
+	*httptest.ResponseRecorder
+	end   func()
+	ended bool
+}
+
+func (w *endOnHeader) Header() http.Header {
+	if !w.ended {
+		w.ended = true
+		w.end()
+	}
+	return w.ResponseRecorder.Header()
+}
+
 // TestServerCancelledPoll: a client that drops its waiting poll ends the session, as on the
 // Node server. Before, the poll kept waiting: it took the next packet, which was lost, and
 // every later poll was refused as overlapping.

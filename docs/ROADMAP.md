@@ -43,6 +43,7 @@ owning contract and consumer fixtures together.
 | 5C-A | M5, M3A | freeze the 5C additions to the 5L contracts: the node snapshot/watermark adapter interface, the broker encoding of remote commands and the shared-store implementation contract; 5L-A signatures do not change | 5C contract gate |
 | 5C-B | 5C-A | Redis/NATS capability implementations; cluster statistics and updates; mixed Go/Node fallback; cluster browser tests | integrate and run M6 acceptance |
 | 2R | M5 | 2.3R connection state recovery: R1 the Go client (`client/`); R2 the server (new root `recovery.go`, the CONNECT task, the end of a socket, the send paths, the memory adapter in `adapter.go`) and `contrib/otel`; R3 the Node cases of `internal/conformance/` and the `-recovery` flag of `_examples/chat`. R2 overlaps 5C-A and 5C-B in `adapter.go` and `observer.go`, where the later PR rebases; no other wave waits for it | 2.3R DoD and Acceptance |
+| 2J | `BenchmarkAckEcho` on `master`; D1 for J2, D2 for J3 and J4 | 2.3J JSON passes and copies of an event: J1 the scanner of `parser/`; J2 the parser border (`parser/`, a new package under `internal/`, the root `codec.go`, `dispatch.go`, `outbound.go` and `session.go`, `client/session.go`); J3 `_experiments/json` and the CI job; J4 `parser/json.go`; J5 `engineio/transport/websocket`. J1, J2 and J4 overlap 2M and 2R in `parser/` and the send paths, where the later PR rebases | 2.3J acceptance |
 | 6A | M6 | benchmark owner freezes versions, workload matrix, resource budgets and result schema | comparison contract and correctness checks pass |
 | 6B | 6A | our-v2, existing-Go and official-Node runners in separate directories; shared load generator owned by integrator | runners produce equivalent traffic/results |
 | 6C | 6B | measurements sequentially on reserved hosts; analysis/report follows complete raw results | M7 reproducibility and report acceptance |
@@ -2212,6 +2213,123 @@ message of the room without joining again. With `-recovery 2s` and the first tab
 for longer, it shows `recovered: false` and a new ID. The first case is repeated with the
 Go client of the example.
 
+### 2.3J JSON passes and copies of an event
+
+Entry: `BenchmarkAckEcho` and the direct decoding of a lone placeholder are on `master`. Exit:
+the Acceptance below. No gate of another stage waits for it. 2.3J changes no byte on the wire
+and, before the decision D2, no exported declaration: the text of a value stays that of
+`encoding/json`. It reduces what the server and the Go client spend on the JSON text and on
+the attachments of an event.
+
+**Measured.** Apple M1 Max, Go 1.26.0, `-cpu 1`, medians of 3, on a machine that ran other
+work. J1 repeats them with 10 samples as its base.
+
+| Benchmark | Result |
+| --- | --- |
+| `BenchmarkAckEcho/text`, a JSON string of 64 KiB with its acknowledgement | 2.6 ms, 2128 KiB, 149 allocs |
+| the same built with `GOEXPERIMENT=jsonv2`, no change of code | 1.1 ms |
+| `BenchmarkAckEcho/binary`, an attachment of 64 KiB | 0.12 ms, 601 KiB, 282 allocs: nine buffers of the size of the attachment |
+| `BenchmarkEventDispatch/no-hooks`, 64 characters with an acknowledgement, no transport | 9.4 us, 12.5 KiB, 101 allocs; `checkDepth` has 0.91 s of the 1.96 s of the benchmark loop |
+
+An event with its acknowledgement goes through a scanner of `encoding/json` twelve times.
+On arrival: `check` (`json.Valid`, then `checkDepth`, a walk of `json.Decoder.Token`),
+`EventArguments` (`json.Unmarshal` into raw elements: a validity scan and a decode),
+`Arguments.Validate` in the codec (`json.Valid`, `checkDepth`) and `json.Unmarshal` into the
+value (a validity scan and a decode). On the way out: `json.Marshal`, `json.Valid` in
+`AckPacket`, and `check` again in `Encode`. That is six validity scans, three depth walks,
+two decodes and one encode, where one scan, one decode and one encode are needed.
+
+An attachment is copied by `Assembler.Binary`, `EventArguments`, the codec on arrival, the
+codec on the way out, `AckPacket` and `Encode`: the exported contract of `parser` states each
+copy, and the runtime calls these functions one after the other. The other three buffers are
+the read of the message, the buffer of the packet writer and the buffer of `wsutil`, which
+its pool does not hold for a message above 65 522 bytes.
+
+Candidate packages, one run of 0.5 s each with a scratch program that is not in the
+repository, so these numbers are an observation and no measurement of the project; D2 is
+taken on the benchmarks that J3 commits first.
+
+| Package | `Valid` 64 KiB | `Unmarshal` 64 KiB | `Marshal` 64 KiB | `Valid` 110 B | `Unmarshal` 110 B | `Marshal` 110 B |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| `encoding/json`, Go 1.26.0 | 159 us | 294 us | 69 us | 350 ns | 1493 ns | 303 ns |
+| `github.com/go-json-experiment/json` v1.27.2 (`jsontext` for `Valid`) | 43 us | 53 us | 58 us | 176 ns | 578 ns | 532 ns |
+| `github.com/goccy/go-json` v0.12.0 | 18 us | 18 us | 13 us | 86 ns | 268 ns | 172 ns |
+| `github.com/bytedance/sonic` v1.16.0, `ConfigStd` | 3.7 us | 43 us | 45 us | 166 ns | 636 ns | 695 ns |
+| `github.com/json-iterator/go` v1.1.12, compatible configuration | 53 us | 65 us | 158 us | 230 ns | 398 ns | 378 ns |
+| `github.com/segmentio/encoding` v0.5.4 | 7.1 us | 16 us | 29 us | 97 ns | 375 ns | 215 ns |
+
+The depth walk by tokens took 332 us and 3943 ns with 81 allocations in `encoding/json`,
+77 us and 564 ns with 7 in `jsontext`. `encoding/json/v2` is behind `GOEXPERIMENT=jsonv2` in
+Go 1.26.12, 1.27.5 and 1.28rc1.
+
+- **J1. One scan.** No decision is needed. `parser` gets one unexported scanner: a single pass
+  over a value that accepts what `json.Valid` accepts and nothing else, returns `ErrDepth`
+  past `Limits.MaxDepth` and for the 10 000 levels that `validJSON` reports today, tells
+  whether the value can hold a placeholder, and gives the bounds of the elements of a
+  top-level array. `check`, `Arguments.Validate`, `arrayPacket`, `splitArray` and
+  `checkEventName` use it; `checkDepth` and the `json.Decoder` walks are removed. Every
+  exported function still validates what it is given, so an event has eight passes, five of
+  them of the scanner. No dependency is added.
+- **J2. One crossing of the parser border.** Decision D1. The server and the Go client get a
+  path on which a value that the assembler has accepted is not validated again, the text
+  that the codec has just written is not validated again, an attachment is copied once
+  between the transport and the handler and not at all between the handler's result and the
+  packet writer, and `client` takes the message of its connection from the buffer of the
+  connection, as the server does. The exported functions of `parser` keep their contracts and their
+  copies. D1 is how the runtime reaches that path: (a) the implementation moves to a new
+  package under `internal/`, which `parser`, the root and `client` import, and the exported
+  functions become its validating and copying callers, with no new exported declaration;
+  or (b) `parser` exports functions whose contract is the shared memory. Proposed: (a).
+- **J3. The package that converts a value.** Decision D2. Its first PR commits the comparison
+  above as benchmarks and as a differential test in `_experiments/json` (its own module, so
+  that no candidate enters `v2/go.mod`): a string of 64 KiB, an object of 110 bytes, a struct
+  with a `Binary`, and the values of the `parser` tests, for which each candidate has to give
+  the bytes and the errors of `encoding/json` (names of fields and their matching, `omitempty`,
+  the escaping, invalid UTF-8, duplicate keys, numbers, nil slices and maps, the `Marshaler`
+  and `TextMarshaler` types). The options:
+  - A. `encoding/json` stays. A job `make test-jsonv2` runs the module with
+    `GOEXPERIMENT=jsonv2`, as the root module has, and `v2/README.md` names the flag. No
+    dependency, no declaration. Proposed now, whatever else is chosen.
+  - B. The application gives the two functions: an option of the server and of the client with
+    `Marshal` and `Unmarshal`, `encoding/json` when it is nil. The module gets no dependency;
+    what a value looks like on the wire is then the application's choice.
+  - C. Another package becomes the default. Not proposed: a value of an application would
+    change where that package differs from `encoding/json`, `sonic` and `goccy/go-json` rest on
+    `unsafe` and on generated or assembly code, and J1 and J2 remove most of the cost without it.
+  - D. `encoding/json/v2`, or `go-json-experiment/json` until the standard package has left
+    its experiment, with the options that keep the behaviour of v1. Its unmarshalers of a
+    type give J4 a direct way. Proposed when the standard package needs no build flag.
+- **J4. An attachment inside a value.** After D2. A field, an element or a map value of bytes
+  still takes the base64 path that the lone placeholder had, about 0.5 ms for 64 KiB. With D
+  it is an unmarshaler of the byte slice types; with A or B the placeholders are replaced
+  before `json.Unmarshal` and the attachments assigned to the decoded value after it. The
+  first commit adds `BenchmarkAckEcho/binary-in-struct`.
+- **J5. The websocket write buffer.** No decision is needed. On a server connection with
+  `WriteBufferSize` zero, the packet writer reserves the room of the frame header before the
+  data and writes the message from its own buffer in one call, without the `wsutil` writer.
+  A client connection and a positive `WriteBufferSize` write as today.
+
+2.3M and 2.3R change `parser/` and the send paths of the root: the later PR rebases. The
+thresholds below are estimates from the shares above; the owner confirms them with D1 and D2.
+
+| Stage | Command (from `v2/`; benchmarks with `-count 10` and `benchstat` against the merge base) | Result |
+| --- | --- | --- |
+| J1 | `go test -race ./parser/`; `go test -run '^$' -fuzz '^FuzzScan$' -fuzztime 60s ./parser/`; `make conformance`; `BenchmarkEventDispatch/no-hooks`, `BenchmarkAckEcho`, `BenchmarkBroadcast` | `FuzzScan`: for every input the scanner gives the verdict of `json.Valid`, the depth error of the removed `checkDepth` and the elements of `json.Unmarshal` into raw messages; the other fuzz targets and the tests of `parser` pass unchanged; `EventDispatch/no-hooks` takes at most 75% of its time with fewer allocations, `AckEcho/text` at most 50%, and `AckEcho/binary` and `Broadcast` no more than 2% above their base |
+| J2 | `go test -race ./...`; `make g2`; `make conformance`; `make contrib`; the same benchmarks and `BenchmarkEmitWithAck` of `client` | no exported declaration changes with (a), `docs/API.md` lists the additions with (b); a handler and an `OnRaw` callback may change what they get without an effect on a later event, a hook or another recipient, which a test shows for a broadcast to two sockets; `AckEcho/text` takes at most 25% of the base of J1 and `AckEcho/binary` allocates at most 384 KiB; `EventDispatch/no-hooks` takes at most 60% of the base of J1 |
+| J3 | `make experiments`; with A `make test-jsonv2` in CI | the benchmarks and the differential test of every candidate are in `_experiments/json`, and its `README.md` has the table with host, versions and command; with A the job is part of `ci-ok` |
+| J4 | `go test -race ./parser/ .`; `BenchmarkAckEcho/binary-in-struct` | for the shapes of `TestJSONEncodeShapes` the decoded values equal those of the base64 path, errors included; the benchmark takes at most 50% of the time of its first commit |
+| J5 | `go test -race ./engineio/transport/websocket/`; `TestNodeOracle`; `BenchmarkWriteMessage`, `BenchmarkBroadcast` | the bytes on the wire are those of the `wsutil` writer for 0, 125, 126, 65 535 and 65 536 bytes of data; a failed write closes the connection as today; `WriteMessage/server/64KiB` allocates one buffer of the message |
+
+DoD for 2.3J: the commands of the stages pass under the common DoD; `CHANGELOG.md` has the
+benchmark results of each stage with host, versions and command; `docs/V2_PROTOCOL.md` and
+`docs/API.md` change only with D1 (b) or D2 B.
+
+Acceptance for 2.3J: on one host the owner runs `go test -run '^$' -bench
+'^(BenchmarkAckEcho|BenchmarkEventDispatch)$' -benchmem -count 10 .` on the merge base of J1
+and on the head of the last stage, and `benchstat` shows `AckEcho/text` at 25% of its time or
+less, `EventDispatch/no-hooks` at 60% or less and `AckEcho/binary` at 384 KiB or less;
+`make conformance` passes on that head.
+
 ### 2.4 Observability
 
 Depends on 2.1 (server ping ticker, close reasons), 2.2 (`Adapter`) and 2.3 (`Socket`
@@ -3732,7 +3850,7 @@ versions and the results.
 Each milestone takes the next root minor at its tag; the numbers above assume the
 order M3 with 5L merged, M4, M5, M6. 2.3M (wave 2M) is not a milestone and renumbers none: the first root
 minor tagged after its join gate carries it and repeats the 2.3M Acceptance command at tag
-time. The same holds for 2.3R (wave 2R) and the command of its stage R3. Acceptance checks run before tagging. Publication checks that require released
+time. The same holds for 2.3R (wave 2R) and the command of its stage R3. 2.3J (wave 2J) is no milestone either and needs no tag. Acceptance checks run before tagging. Publication checks that require released
 module versions run at tag time. Tags require the owner's explicit instruction;
 see [CONTRIBUTING.md](../CONTRIBUTING.md#releases). A reviewed M2 snapshot does not
 receive development PRs; topic branches continue to target `master`.

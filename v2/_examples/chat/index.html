@@ -98,6 +98,13 @@
     $("typing").textContent = names.length ? names.join(", ") + (names.length > 1 ? " are typing" : " is typing") : "";
   }
 
+  function clearRoom() {
+    users.clear();
+    typists.clear();
+    showUsers();
+    showTypists();
+  }
+
   function join() {
     socket.emit("join", room, (err) => {
       if (err) show(`not in ${room}: ${err.message}`, { note: true });
@@ -117,32 +124,31 @@
     });
     socket.on("disconnect", (reason) => {
       $("state").value = `disconnected: ${reason}`;
-      users.clear();
-      typists.clear();
-      showUsers();
-      showTypists();
+      clearRoom();
     });
+    // An event of another room was on its way when the user left that room.
+    const here = (listener) => (event) => { if (event.room === room) listener(event); };
     // The whole state of a room, after each join.
-    socket.on("history", ({ room, members, messages }) => {
+    socket.on("history", here(({ members, messages }) => {
       $("messages").replaceChildren();
-      users.clear();
+      clearRoom();
       for (const user of members) users.set(user.id, user);
       showUsers();
       messages.forEach(showMessage);
       show(`you are in ${room}`, { note: true });
-    });
-    socket.on("presence", ({ user, online }) => {
+    }));
+    socket.on("presence", here(({ user, online }) => {
       if (online) users.set(user.id, user); else users.delete(user.id);
       typists.delete(user.id);
       showUsers();
       showTypists();
       show(`${user.nickname} ${online ? "joined" : "left"}`, { note: true });
-    });
-    socket.on("typing", ({ user, active }) => {
+    }));
+    socket.on("typing", here(({ user, active }) => {
       if (active) typists.set(user.id, user); else typists.delete(user.id);
       showTypists();
-    });
-    socket.on("message", showMessage);
+    }));
+    socket.on("message", here(showMessage));
     socket.on("direct", ({ from, ...message }) => showMessage({ from: { nickname: `${from.nickname}, to you only` }, ...message }));
     $("nickname").disabled = true;
     $("leave").disabled = false;

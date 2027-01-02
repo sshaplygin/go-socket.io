@@ -12,7 +12,9 @@ import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { basename, join, resolve } from "node:path";
 import { createInterface } from "node:readline";
+import { setTimeout as sleep } from "node:timers/promises";
 import { io } from "socket.io-client-4";
+import { Page } from "./page.mjs";
 import { SilentClient } from "./polling.mjs";
 
 // How long a step may take before it has failed. No step waits for it otherwise.
@@ -177,6 +179,43 @@ async function rooms({ url }) {
   erin.socket.disconnect();
   await dave.expect("presence", { room: "lobby", user: e, online: false });
   dave.socket.disconnect();
+  await page({ url });
+}
+
+// page checks what the page of the example chat shows of a room that its user leaves, where erin types.
+async function page({ url }) {
+  const erin = new Client(url + "/chat", ["websocket"], { nickname: "erin" });
+  await erin.connected();
+  const user = { id: erin.socket.id, nickname: "erin" };
+  await within(new Promise((done) => erin.socket.emit("join", "lobby", done)), "answer to join");
+  const dave = await Page.open(url, io);
+  const shows = async (id, text) => {
+    for (const end = performance.now() + DEADLINE_MS; !dave.text(id).includes(text); await sleep(5)) {
+      assert.ok(performance.now() < end, `the page has no "${text}", but "${dave.text(id)}"`);
+    }
+  };
+  dave.join("dave", "lobby");
+  await shows("messages", "you are in lobby");
+  assert.deepEqual(dave.entries("users"), ["dave (you)", "erin"]);
+  erin.socket.emit("typing", { room: "lobby", active: true });
+  await shows("typing", "erin is typing");
+
+  dave.join("dave", "other");
+  await shows("messages", "you are in other");
+  const other = () => {
+    assert.equal(dave.text("typing"), "");
+    assert.deepEqual(dave.entries("users"), ["dave (you)"]);
+    assert.deepEqual(dave.entries("to"), ["everyone"]);
+    assert.doesNotMatch(dave.text("messages"), /erin/);
+  };
+  other();
+  // Events of the old room that were on their way when the page left it.
+  dave.receive("typing", { room: "lobby", user, active: true });
+  dave.receive("presence", { room: "lobby", user, online: true });
+  dave.receive("message", { room: "lobby", from: user, text: "late", time: new Date().toJSON() });
+  other();
+  dave.socket.disconnect();
+  erin.socket.disconnect();
 }
 
 // stillServing checks that graceful-shutdown is not ready after SIGTERM and serves its clients all the same.

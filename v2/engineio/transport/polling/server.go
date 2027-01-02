@@ -496,9 +496,11 @@ func (b *bodyBound) check() (*http.Request, error) {
 
 // servePoll answers a poll with the packets of the session. A poll that waits when the
 // session ends is answered with a last packet: NOOP when the client sent CLOSE, CLOSE
-// otherwise; a client that has gone does not receive it. An overlapping poll and a cancelled
-// poll end the session. opens is true for the request that opens the session: without the OPEN
-// packet its answer is an error, whatever has ended the session.
+// otherwise; a client that has gone does not receive it. A poll that begins after the
+// session ended, also when it passed the check in ServeHTTP before, is answered as for an
+// unknown sid. An overlapping poll and a cancelled poll end the session. opens is true for
+// the request that opens the session: without the OPEN packet its answer is an error,
+// whatever has ended the session.
 func (c *serverConn) servePoll(w http.ResponseWriter, r *http.Request, opens bool) {
 	w.Header().Set("Content-Type", contentType)
 
@@ -509,7 +511,7 @@ func (c *serverConn) servePoll(w http.ResponseWriter, r *http.Request, opens boo
 	if opens {
 		err = internal.FlushOpen(r.Context(), c.Payload, pw)
 	} else {
-		err = c.Payload.FlushOutContext(r.Context(), pw)
+		err = internal.FlushPoll(r.Context(), c.Payload, pw)
 	}
 	switch {
 	case err == nil:
@@ -519,6 +521,11 @@ func (c *serverConn) servePoll(w http.ResponseWriter, r *http.Request, opens boo
 
 	case opens:
 		internal.WriteError(w, http.StatusBadRequest, internal.CodeBadRequest)
+
+	case errors.Is(err, internal.ErrClosedBeforeWait):
+		c.refuseBody(w, r)
+		c.onRejected(r, internal.RejectUnknownSID, nil)
+		internal.WriteError(w, http.StatusBadRequest, internal.CodeUnknownSID)
 
 	case errors.Is(err, payload.ErrOverlap):
 		_ = c.Payload.Fail("write", errPollOverlap)

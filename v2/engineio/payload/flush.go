@@ -295,24 +295,29 @@ func (p *Payload) FlushOut(w io.Writer) error {
 // If write error while FlushOut, it returns write error and closes the payload, unless the
 // body held only NOOPs, whose loss does not matter.
 func (p *Payload) FlushOutContext(ctx context.Context, w io.Writer) error {
-	return p.flushOut(ctx, w, false)
+	return p.flushOut(ctx, w, false, nil)
 }
 
-// flushOut is FlushOutContext, or internal.FlushOpen when opens is true.
-func (p *Payload) flushOut(ctx context.Context, w io.Writer, opens bool) error {
+// flushOut is FlushOutContext, or internal.FlushOpen when opens is true, or internal.FlushPoll
+// when closed is not nil: a payload that had closed before this call returns closed in place of
+// its own error.
+func (p *Payload) flushOut(ctx context.Context, w io.Writer, opens bool, closed error) error {
 	noop := false
 	defer func() {
 		if noop && p.sink != nil { // the pauser does not wait for the hook
 			p.sink.Wait()
 		}
 	}()
-	return p.answer(ctx, w, opens, &noop)
+	return p.answer(ctx, w, opens, closed, &noop)
 }
 
 // answer does the work of flushOut and sets noop when it writes a NOOP of its own.
-func (p *Payload) answer(ctx context.Context, w io.Writer, opens bool, noop *bool) error {
+func (p *Payload) answer(ctx context.Context, w io.Writer, opens bool, closed error, noop *bool) error {
 	select {
 	case <-p.close:
+		if closed != nil {
+			return newOpError("write", closed)
+		}
 		return p.load()
 	default:
 	}

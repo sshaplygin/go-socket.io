@@ -2907,7 +2907,8 @@ the layout row of the module.
   messages via the socket-id room; binary image attachment; graceful shutdown;
   `/metrics` through `contrib/otel` and `otel/exporters/prometheus`. Package `event` owns the
   events, their limits and the codes of the refusals. A client reaches a room by `Join`, and the
-  name of its `socketio.Room` has a prefix, so nobody joins the room of a socket ID. `History` is
+  name of its `socketio.Room` has a prefix, so nobody joins the room of a socket ID. A client is in
+  at most 10 of the 500 rooms of the server at a time. `History` is
   sent once to a client that joins, with the members; its messages have the name, type and size
   of an image without the bytes, because a Node client takes at most 10 attachments of an event.
 - **Upstream parity**: the upstream chat connects with `io()`, so the parity check runs

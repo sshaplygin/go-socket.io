@@ -27,6 +27,17 @@ const roomPrefix = "room:"
 
 func socketRoom(name string) socketio.Room { return socketio.Room(roomPrefix + name) }
 
+// chatRooms returns the names of the rooms of the chat among the rooms of a socket.
+func chatRooms(all []socketio.Room) []string {
+	var names []string
+	for _, room := range all {
+		if name, ok := strings.CutPrefix(string(room), roomPrefix); ok {
+			names = append(names, name)
+		}
+	}
+	return names
+}
+
 // rooms is the state of the namespace. It belongs to this process.
 type rooms struct {
 	nsp *socketio.Namespace
@@ -48,12 +59,17 @@ type room struct {
 
 // Register creates the namespace /chat with its handlers.
 func Register(ctx context.Context, srv *socketio.Server) error {
+	_, err := register(ctx, srv)
+	return err
+}
+
+func register(ctx context.Context, srv *socketio.Server) (*rooms, error) {
 	n, err := srv.Namespace(ctx, event.Namespace)
 	if err != nil {
-		return err
+		return nil, err
 	}
 	r := &rooms{nsp: n, byName: map[string]*room{}}
-	return errors.Join(
+	return r, errors.Join(
 		n.Use(socketio.Auth(authenticate)),
 		event.Join.Handle(n, r.join),
 		event.Leave.Handle(n, r.leave),
@@ -66,10 +82,8 @@ func Register(ctx context.Context, srv *socketio.Server) error {
 			}
 		}),
 		n.OnDisconnect(func(ctx context.Context, s *socketio.Socket, _ string) {
-			for _, name := range s.LastRooms() {
-				if name, ok := strings.CutPrefix(string(name), roomPrefix); ok {
-					r.quit(ctx, s, name)
-				}
+			for _, name := range chatRooms(s.LastRooms()) {
+				r.quit(ctx, s, name)
 			}
 		}),
 	)
@@ -160,6 +174,11 @@ func (r *rooms) join(ctx context.Context, s *socketio.Socket, name string) (stru
 	none := struct{}{}
 	if !named(name, event.MaxRoomName) {
 		return none, invalid("a room has a name of 1 to 64 characters")
+	}
+	// The events of a socket come one after another, so no other Join of it runs. The bound keeps one client
+	// from taking the places of all rooms; one with many connections can still do that.
+	if in := chatRooms(s.Rooms()); len(in) >= event.MaxRooms && !slices.Contains(in, name) {
+		return none, &socketio.AckError{Code: event.CodeTooManyRooms, Message: "you are in too many rooms: leave one first"}
 	}
 	rm, err := r.enter(name)
 	if err != nil {

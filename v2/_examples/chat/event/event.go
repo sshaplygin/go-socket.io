@@ -24,6 +24,7 @@ const (
 	MaxImageName = 100
 	MaxImageSize = 512 << 10 // bytes
 	MaxMembers   = 500       // of a room
+	MaxRooms     = 10        // that a client is in at a time
 	MaxHistory   = 50        // messages that a room keeps
 )
 
@@ -33,7 +34,7 @@ const (
 	CodeNotMember    = "not_a_member"   // the client is not in the room
 	CodeNoUser       = "no_such_user"   // nobody has the socket ID
 	CodeRoomFull     = "room_full"      // the room has MaxMembers
-	CodeTooManyRooms = "too_many_rooms" // the server keeps no more rooms
+	CodeTooManyRooms = "too_many_rooms" // the client is in MaxRooms, or the server keeps no more rooms
 )
 
 // Credentials are the payload of the CONNECT: auth of the JavaScript client.

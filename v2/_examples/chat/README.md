@@ -35,6 +35,11 @@ nickname, a text, or the name of a room or an image is printed as U+FFFD, the re
 When the connection is lost, the client connects again and returns to the room that it has shown last. It refuses
 what you type meanwhile and does not send it later.
 
+**Limits.** Package [`event`](event/event.go) has the limits of what a client sends and of the rooms. The server
+keeps 500 rooms, and a new one takes the place, with the history, of one that nobody is in. A client is in at most
+10 rooms at a time. Nothing bounds the connections of one user: a public chat needs accounts, or a limit in front of
+the server.
+
 **Load.** 500 clients in rooms of 10 send 10 messages a second each for 30 seconds. The report has the latency
 of the acknowledgements, the messages that were lost, and the overflows, the queue and the memory of the
 server; `-help` lists the flags that change the load:

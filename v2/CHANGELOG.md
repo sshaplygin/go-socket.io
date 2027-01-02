@@ -18,7 +18,9 @@ are recorded in Git commits and PRs; see the [contribution policy](../CONTRIBUTI
   `cmd/load` with 500 clients in rooms of 10, each sending 10 messages of 64 characters a second for 30 s:
   150 000 messages answered, 1 350 000 of 1 350 000 delivered, latency of the acknowledgement p50 1.3 ms and p99
   8.5 ms, no write buffer overflow, at most 72 messages queued for all clients, 57 MiB resident. One run, client
-  and server on one Apple M1 Max, macOS 26.7.3, Go 1.26.0 darwin/arm64, GOMAXPROCS 2 and 1, load average 5.
+  and server on one Apple M1 Max, macOS 26.7.3, Go 1.26.0 darwin/arm64, GOMAXPROCS 2 and 1, load average 5. It was
+  made on the state of v2 before #370 and #372, which change the deadlines and the options of `engineio`, and not
+  repeated since.
 - `engineio.Options.RequestBodyTimeout` (roadmap 2.4): when positive, it replaces the `RequestBodyTimeout` of
   the server's polling transport, so a longer or shorter limit for the body of a polling POST needs no list
   of transports. Zero keeps the transport value, 30 s by default; `Normalize` rejects a negative value and
